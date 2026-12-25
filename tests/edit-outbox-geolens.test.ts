@@ -17,6 +17,7 @@ import {
 import {
   buildGeoLensChangeSet,
   createGeoLensSyncAdapter,
+  geolensFingerprint,
   geolensOutboxId,
   geolensOutboxTarget,
   reconcileGeoLensLayerAfterSync,
@@ -302,7 +303,7 @@ describe("GeoLens columns added after the layer was loaded", () => {
 
   it("syncs only the edits and leaves the new column alone", async () => {
     const { server, baseline } = seed();
-    const cleared = { ...building(2, 0), properties: { id: null } };
+    const cleared = { ...building(2, 0), properties: { id: null, height: null } };
     const entry = entryFor([building(1, 99), cleared, moved(3, 30)], baseline);
     addStatusColumn(server);
     const outcome = await syncOutboxEntry(
@@ -316,6 +317,17 @@ describe("GeoLens columns added after the layer was loaded", () => {
       { geometry: { type: "Point", coordinates: [3, 5] } },
     ]);
     for (const row of server.rows.values()) assert.equal(row.properties!.status, "checked");
+  });
+
+  it("queues nothing for a column only the baseline has", () => {
+    const { server, loaded } = seed();
+    addStatusColumn(server);
+    // A refresh and an undo leave the layer older than its baseline.
+    const baseline = captureFeatureBaseline({
+      type: "FeatureCollection",
+      features: [...server.rows.values()],
+    });
+    assert.deepEqual(buildGeoLensChangeSet(loaded, baseline), []);
   });
 
   it("still holds a changed value as a conflict, and keep mine spares the new column", async () => {
@@ -344,13 +356,22 @@ describe("GeoLens columns added after the layer was loaded", () => {
       type: "FeatureCollection",
       features: [...server.rows.values()],
     });
-    const entry = entryFor([building(1, 99), loaded.features[1], moved(3, null)], baseline);
-    for (const op of entry.ops) delete op.columns;
-    const outcome = await syncOutboxEntry(
-      entry,
-      createGeoLensSyncAdapter(entry, server.connection()),
+    const entry = entryFor([building(1, 99), building(2, 99), moved(3, null)], baseline);
+    entry.ops.forEach((op, index) => {
+      op.baseFingerprint = geolensFingerprint(server.rows.get(index + 1)!);
+    });
+    entry.ops[1].feature = loaded.features[1];
+    entry.ops[1].mineFingerprint = geolensFingerprint(loaded.features[1]);
+    const adapter = createGeoLensSyncAdapter(entry, server.connection());
+    const first = await syncOutboxEntry(entry, adapter);
+    assert.equal(first.alreadyApplied, 1, "the unedited feature is settled without a write");
+    // The recorded base holds the new column, so the real edits are reviewed.
+    assert.equal(first.kind, "conflict");
+    const resolved = applyConflictResolutions(
+      first.entry!,
+      new Map(first.entry!.ops.map((op) => [op.id, "mine" as const])),
     );
-    assert.equal(outcome.kind, "synced");
+    assert.equal((await syncOutboxEntry(resolved, adapter)).kind, "synced");
     assert.deepEqual(server.bodies, [
       { properties: { height: 99 } },
       { geometry: { type: "Point", coordinates: [3, 5] }, properties: { height: null } },

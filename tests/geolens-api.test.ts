@@ -948,9 +948,8 @@ describe("applyFeatureEdits", () => {
 
 describe("diffFeatures — null vs absent attributes", () => {
   // A GeoLens row exposes every column, so an empty feature loads as
-  // {"id": null, ...}; a GeoEditor round trip returns it as {}. Treating that
-  // as an edit made every feature in the layer look changed (540 no-op writes
-  // on the Las Vegas Buildings demo dataset).
+  // {"id": null, ...}. A copy without the key must not look edited (that was
+  // 540 no-op writes on the Las Vegas Buildings demo dataset).
   const loaded = collection([
     { type: "Feature", id: 1, geometry: point(0, 0), properties: { id: null, height: null } },
     { type: "Feature", id: 2, geometry: point(1, 1), properties: { id: null, height: 12 } },
@@ -989,15 +988,21 @@ describe("diffFeatures — null vs absent attributes", () => {
     assert.deepEqual(plan.updates, [{ gid: 1, properties: { height: 3 } }]);
   });
 
-  it("still reports a value that disappeared, which is genuine data loss", () => {
+  it("reports a value set to null, but never a key the layer does not have", () => {
     const plan = diffFeatures(
       collection([
         { type: "Feature", id: 1, geometry: point(0, 0), properties: {} },
-        { type: "Feature", id: 2, geometry: point(1, 1), properties: {} },
+        { type: "Feature", id: 2, geometry: point(1, 1), properties: { height: null } },
       ]),
       captureFeatureBaseline(loaded),
     );
     assert.deepEqual(plan.updates, [{ gid: 2, properties: { height: null } }]);
+    // A field deleted in the attribute table: the column stays on the server.
+    const withoutField = collection([
+      { type: "Feature", id: 1, geometry: point(0, 0), properties: { id: null } },
+      { type: "Feature", id: 2, geometry: point(1, 1), properties: { id: null } },
+    ]);
+    assert.ok(isEditPlanEmpty(diffFeatures(withoutField, captureFeatureBaseline(loaded))));
   });
 });
 

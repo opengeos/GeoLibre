@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { useAppStore } from "@geolibre/core";
+import { clearHistory, projectFromStore, undo, useAppStore } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
   normalizeBaseUrl,
@@ -552,6 +552,52 @@ describe("saveLayerEdits — deletions are confirmed", () => {
       calls.map((c) => c.method),
       ["GET", "DELETE"],
     );
+  });
+});
+
+describe("a column added on the server, with a baseline from this session", () => {
+  const itemsWithStatus = (): FeatureCollection => {
+    const items = serverItems();
+    for (const feature of items.features) feature.properties!.status = "checked";
+    return items;
+  };
+
+  /** Save the layer as the store holds it now, which must be without `status`. */
+  async function saveStoredLayer(layer: GeoLensEditableLayer) {
+    const { fetchImpl, calls } = stubServer([], itemsWithStatus);
+    const stored = { ...layer, geojson: layerGeojson(layer.id) };
+    assert.ok(stored.geojson.features.every((f) => !("status" in f.properties!)));
+    assert.deepEqual(pendingCountsFor(stored), { added: 0, changed: 0, deleted: 0 });
+    const outcome = await saveLayerEdits(CLIENT, stored, 10_000, fetchImpl, () => {});
+    assert.deepEqual(outcome, { written: 0, errors: [] });
+    assert.deepEqual(calls, []);
+  }
+
+  const refresh = (layer: GeoLensEditableLayer) =>
+    refreshLayerToExtent(
+      CLIENT,
+      layer,
+      10_000,
+      stubServer([], itemsWithStatus).fetchImpl,
+      undefined,
+      "current view",
+    );
+
+  it("is not cleared by a save after a refresh and an undo", async () => {
+    const layer = addEditedLayer(serverItems().features);
+    clearHistory();
+    await refresh(layer);
+    assert.equal(layerGeojson(layer.id).features[0].properties!.status, "checked");
+    undo();
+    await saveStoredLayer(layer);
+  });
+
+  it("is not cleared by a save after opening an older project file", async () => {
+    const layer = addEditedLayer(serverItems().features);
+    const project = structuredClone(projectFromStore(useAppStore.getState()));
+    await refresh(layer);
+    useAppStore.getState().loadProject(project, null);
+    await saveStoredLayer(layer);
   });
 });
 

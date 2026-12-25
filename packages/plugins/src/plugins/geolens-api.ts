@@ -997,48 +997,23 @@ function canonicalGeometry(geometry: import("geojson").Geometry | null | undefin
 }
 
 /**
- * Keep the attributes of a server row that a layer's own copy of the feature
- * carries. A column added on the server after the layer was loaded is missing
- * from the copy, which must not read as the user having cleared it.
+ * The attributes of `next` that differ from `original`, as the values to send.
+ * Undefined when none do.
  *
- * @param properties The server row's attributes.
- * @param columns The names the layer's copy carries.
- * @returns The attributes both sides have.
- */
-export function pickColumns(
-  properties: Record<string, unknown> | null | undefined,
-  columns: Iterable<string>,
-): Record<string, unknown> {
-  const known = new Set(columns);
-  return Object.fromEntries(Object.entries(properties ?? {}).filter(([key]) => known.has(key)));
-}
-
-/**
- * The attributes that differ between two versions of a feature, as the values
- * to send: `null` for one that `next` no longer has. Undefined when none do.
+ * A key missing from `next` is never a change. Clearing a value leaves the key
+ * with `null`, so a missing one is a column the layer's copy does not have:
+ * added on the server after the copy was loaded, or a field deleted from the
+ * layer. Neither may empty the column on the server.
  *
- * Keys holding `null` are treated as absent.
- *
- * A GeoLens row exposes every column, so a feature with nothing filled in comes
- * back as `{"id": null, "height": null}` — but a GeoEditor session returns it as
- * `{}`, because the editor drops null-valued keys on the round trip. Comparing
- * those literally makes **every** feature in such a dataset look edited the
- * moment the user opens the editor, and a 540-feature layer then issues 540
- * writes that set null columns to null (verified against the Las Vegas
- * Buildings demo dataset: geometry byte-identical, `{"id":null,…}` vs `{}`).
- *
- * Absent and null mean the same thing to the server here — both leave the
- * column NULL — so folding them together drops writes that could not change
- * anything. A key whose real value disappears still registers as a change,
- * which is the case that must not be masked.
+ * `null` equals a key missing from `original`: both mean the column is NULL.
  */
 export function changedProperties(
   original: Record<string, unknown>,
   next: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
-  const changed = [...new Set([...Object.keys(original), ...Object.keys(next)])]
-    .filter((key) => JSON.stringify(original[key] ?? null) !== JSON.stringify(next[key] ?? null))
-    .map((key) => [key, next[key] ?? null]);
+  const changed = Object.entries(next)
+    .map(([key, value]) => [key, value ?? null] as const)
+    .filter(([key, value]) => JSON.stringify(original[key] ?? null) !== JSON.stringify(value));
   return changed.length > 0 ? Object.fromEntries(changed) : undefined;
 }
 

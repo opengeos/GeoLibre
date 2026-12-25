@@ -50,7 +50,6 @@ import {
   datasetPageUrl,
   defaultGeoLensFetch,
   diffFeatures,
-  featureGid,
   fetchCapabilities,
   fetchDatasetFeatures,
   fetchDatasetFields,
@@ -61,7 +60,6 @@ import {
   mintTileToken,
   normalizeBaseUrl,
   normalizeTileColumns,
-  pickColumns,
   rasterTemplatesForServer,
   resolveRasterTiles,
   searchDatasets,
@@ -1476,9 +1474,6 @@ export function editableLayersForServer(baseUrl: string): GeoLensEditableLayer[]
  * the server. Reading it back is what makes "Save" work at all on a restored
  * project, and it is why a save then only writes what genuinely differs from
  * the server rather than re-writing every feature.
- *
- * A baseline read back can hold columns the layer has never seen. Those are
- * left out per feature, so they do not count as cleared.
  */
 async function ensureBaseline(
   client: GeoLensClientOptions,
@@ -1501,12 +1496,6 @@ async function ensureBaseline(
     layer.bbox,
   );
   const baseline = captureFeatureBaseline(data);
-  for (const feature of layer.geojson.features) {
-    const entry = baseline.get(String(featureGid(feature)));
-    if (entry) {
-      entry.properties = pickColumns(entry.properties, Object.keys(feature.properties ?? {}));
-    }
-  }
   editSessions.set(layer.id, { baseline });
   return baseline;
 }

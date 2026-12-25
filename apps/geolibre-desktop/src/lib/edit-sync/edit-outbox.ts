@@ -50,12 +50,6 @@ export interface OutboxOp {
   /** Fingerprint of my version, for inserts and updates. */
   mineFingerprint?: string;
   /**
-   * The attributes the feature was loaded with, for updates by an adapter that
-   * sends only what changed (GeoLens). Tells an attribute the user cleared from
-   * one that was added to the source after the load.
-   */
-  columns?: string[];
-  /**
    * Set when a write carrying this insert was sent but its outcome is unknown
    * (the response was lost). A retry first asks the adapter whether the row
    * already exists, instead of inserting it twice.

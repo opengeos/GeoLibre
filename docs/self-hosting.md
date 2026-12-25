@@ -417,7 +417,8 @@ saving as unavailable rather than offering a write that would fail halfway
 through.
 
 A save sends only the attributes and geometry that changed. A column added to
-the dataset after the layer was loaded keeps its values.
+the dataset after the layer was loaded keeps its values, and so does a column
+whose field you delete in the attribute table.
 
 ### How credentials are handled
 

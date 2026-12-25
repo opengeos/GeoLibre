@@ -8,8 +8,8 @@
  * sides as conflicts, and writes the rest one request per feature (GeoLens has
  * no bulk or transactional endpoint), so a feature the server refuses stays
  * queued with its message while the others land. An update sends only what
- * differs from the version just read, and a column the layer never had is
- * neither a conflict nor touched.
+ * differs from the version just read, and a column the queued feature does not
+ * have is neither a conflict nor touched.
  *
  * GeoLens offers no optimistic-concurrency token, so the check is "read, then
  * write" per feature: a change made in the instant between the two is not
@@ -26,7 +26,6 @@ import {
   fetchDatasetFeature,
   fetchDatasetFeatures,
   GeoLensHttpError,
-  pickColumns,
   updateFeature,
   type GeoLensClientOptions,
   type GeoLensFeatureBaseline,
@@ -113,6 +112,13 @@ export function withGeoLensLocalIds(collection: FeatureCollection): FeatureColle
   return changed ? { ...collection, features } : collection;
 }
 
+/** The attributes of a server row that the layer's copy of the feature has too. */
+function sharedProperties(server: Feature["properties"], mine: Feature["properties"]) {
+  return Object.fromEntries(
+    Object.entries(server ?? {}).filter(([key]) => Object.hasOwn(mine ?? {}, key)),
+  );
+}
+
 /**
  * Diff a GeoLens layer against its baseline into queued operations.
  *
@@ -124,9 +130,18 @@ export function buildGeoLensChangeSet(
   collection: FeatureCollection,
   baseline: GeoLensFeatureBaseline,
 ): OutboxOp[] {
+  const layerFeatures = new Map<string | null, Feature>();
+  for (const feature of collection.features) {
+    const key = gidKey(feature);
+    if (!layerFeatures.has(key)) layerFeatures.set(key, feature);
+  }
   const base = new Map<string, string>();
   for (const [key, entry] of baseline) {
-    base.set(key, geolensFingerprint({ geometry: entry.geometry!, properties: entry.properties }));
+    const mine = layerFeatures.get(key);
+    const properties = mine
+      ? sharedProperties(entry.properties, mine.properties)
+      : entry.properties;
+    base.set(key, geolensFingerprint({ geometry: entry.geometry!, properties }));
   }
   return buildChangeSet({
     baseline: base,
@@ -143,11 +158,7 @@ export function buildGeoLensChangeSet(
     stripKey: (feature) => ({ ...feature, id: `geolens-new-${crypto.randomUUID()}` }),
     fingerprint: geolensFingerprint,
     newId: () => crypto.randomUUID(),
-  }).map((op) =>
-    op.kind === "update"
-      ? { ...op, columns: Object.keys(baseline.get(op.key as string)!.properties) }
-      : op,
-  );
+  });
 }
 
 /**
@@ -159,17 +170,11 @@ export function buildGeoLensChangeSet(
  */
 function updateFor(op: OutboxOp, theirs: Feature): GeoLensFeatureUpdate {
   const mine = op.feature as Feature;
-  const properties = cleanProperties(mine.properties);
   const update: GeoLensFeatureUpdate = { gid: Number(op.key) };
   const shape = (feature: Feature) =>
     geolensFingerprint({ geometry: feature.geometry, properties: {} });
   if (mine.geometry && shape(mine) !== shape(theirs)) update.geometry = mine.geometry;
-  // An update queued before `columns` was recorded cannot tell a cleared
-  // attribute from a new column, so one it lacks is left as the server has it.
-  const known = op.columns
-    ? theirs.properties
-    : pickColumns(theirs.properties, Object.keys(properties));
-  const changed = changedProperties(known ?? {}, properties);
+  const changed = changedProperties(theirs.properties ?? {}, cleanProperties(mine.properties));
   if (changed) update.properties = changed;
   return update;
 }
@@ -256,12 +261,9 @@ export function createGeoLensSyncAdapter(
             Number(key),
             fetchImpl,
           );
-          const op = updates.get(key);
-          if (theirs && op?.columns) {
-            theirs.properties = pickColumns(theirs.properties, [
-              ...op.columns,
-              ...Object.keys(op.feature?.properties ?? {}),
-            ]);
+          const mine = updates.get(key)?.feature;
+          if (theirs && mine) {
+            theirs.properties = sharedProperties(theirs.properties, mine.properties);
           }
           byKey.set(key, theirs);
         }
@@ -335,7 +337,7 @@ export function createGeoLensSyncAdapter(
         for (const op of plan.updates) {
           const update = updateFor(op, plan.remote.byKey.get(op.key as string) as Feature);
           await run(op, async () => {
-            // GeoLens refuses an empty update; the server already has this one.
+            // Only the geometry was lost, which GeoLens cannot store.
             if (!update.geometry && !update.properties) return;
             await updateFeature(client, target.datasetId, update, fetchImpl);
           });
