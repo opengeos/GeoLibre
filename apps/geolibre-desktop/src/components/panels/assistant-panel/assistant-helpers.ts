@@ -9,7 +9,7 @@ import type { VoiceMode, VoiceStatus } from "../../../lib/assistant/voice-sessio
 export interface Turn {
   /** Stable, monotonic id — used as the React key and to target updates. */
   id: number;
-  role: "user" | "assistant" | "tool" | "error";
+  role: "user" | "assistant" | "tool" | "warning" | "error";
   text: string;
   /** Tool name for `role === "tool"`. */
   tool?: string;
