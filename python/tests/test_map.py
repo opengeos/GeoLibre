@@ -1047,6 +1047,27 @@ def test_add_xy_data_rejects_missing_or_invalid_coordinates(m):
         m.add_xy_data([{"longitude": 1, "latitude": float("inf")}])
 
 
+def test_add_csv_keeps_columns_named_like_coordinate_aliases(m):
+    # Only the chosen x/y columns are coordinates; x/y/lon/lat here are data.
+    m.add_csv("longitude,latitude,x,y,lon,lat,site\n-100,40,500000,4400000,E,N,A\n")
+    feature = _last_layer(m)["geojson"]["features"][0]
+    assert feature["geometry"]["coordinates"] == [-100.0, 40.0]
+    assert feature["properties"] == {
+        "x": "500000",
+        "y": "4400000",
+        "lon": "E",
+        "lat": "N",
+        "site": "A",
+    }
+
+
+def test_add_xy_data_strips_only_the_chosen_coordinate_columns(m):
+    m.add_xy_data([{"x": -100, "y": 40, "lng": 7, "lat": 99, "name": "B"}], x="x", y="y")
+    feature = _last_layer(m)["geojson"]["features"][0]
+    assert feature["geometry"]["coordinates"] == [-100.0, 40.0]
+    assert feature["properties"] == {"lng": 7, "lat": 99, "name": "B"}
+
+
 def test_add_csv_keeps_extra_fields_under_a_string_key(m):
     m.add_csv("longitude,latitude\n-100,40,spill\n")
     properties = _last_layer(m)["geojson"]["features"][0]["properties"]
