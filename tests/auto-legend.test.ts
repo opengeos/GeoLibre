@@ -4,6 +4,7 @@ import {
   DEFAULT_LAYER_STYLE,
   DEFAULT_LEGEND_CONFIG,
   getVectorColorRamp,
+  interpolateRampColors,
   type GeoLibreLayer,
   type LegendConfig,
 } from "../packages/core/src/index";
@@ -1056,6 +1057,45 @@ describe("buildAutoLegend — raster layers", () => {
     assert.equal(entry.gradient?.minLabel, "0");
     assert.equal(entry.gradient?.maxLabel, "3,000");
     assert.equal(entry.gradient?.colors[0], "#000000");
+  });
+
+  it("renders a Zarr layer as a gradient of its own colors and range", () => {
+    const gradient = (source: Record<string, unknown>) =>
+      buildAutoLegend(
+        [layer({ id: "wind", type: "zarr", source: { type: "raster", ...source } })],
+        config(),
+        EN,
+      )[0].gradient;
+    // As it is saved: the colors of the ramp, one by one.
+    const colormap = Array.from(
+      { length: 256 },
+      (_, i) => `#0000${i.toString(16).padStart(2, "0")}`,
+    );
+    assert.deepEqual(gradient({ colormap, clim: [-30, 40] }), {
+      colors: ["#000000", "#000033", "#000066", "#000099", "#0000cc", "#0000ff"],
+      minLabel: "-30",
+      maxLabel: "40",
+    });
+    // A project written by hand can name the ramp instead.
+    assert.deepEqual(
+      gradient({ colormap: "viridis" })?.colors,
+      interpolateRampColors("viridis", 6),
+      "named",
+    );
+    const plain = { colors: gradient({})?.colors, minLabel: null, maxLabel: null };
+    assert.deepEqual(gradient({ colormap: [1, null], clim: [0, "9"] }), plain, "nothing usable");
+  });
+
+  it("tells the ends of a small range apart", () => {
+    const labels = (clim: [number, number]) => {
+      const source = { type: "raster", colormap: ["#000000", "#ffffff"], clim };
+      const [{ gradient }] = buildAutoLegend([layer({ type: "zarr", source })], config(), EN);
+      return [gradient?.minLabel, gradient?.maxLabel];
+    };
+    assert.deepEqual(labels([0, 0.002]), ["0", "0.002"]);
+    assert.deepEqual(labels([101_300, 101_340]), ["101,300", "101,340"]);
+    assert.deepEqual(labels([0, 5e-9]), ["0", "5e-9"]);
+    assert.deepEqual(labels([98_000, 104_000]), ["98.0K", "104.0K"], "already apart");
   });
 
   it("reverses the gradient when rasterState.reversed is set", () => {

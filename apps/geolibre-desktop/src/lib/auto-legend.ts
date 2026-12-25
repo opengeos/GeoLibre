@@ -16,6 +16,7 @@
 import {
   effectiveVectorRules,
   heatmapRampColors,
+  interpolateRampColors,
   isHexColor,
   proportionalSizeRange,
   renderBivariateLegendSvg,
@@ -169,6 +170,28 @@ export function formatLegendNumber(value: number, locale?: string): string {
   if (abs >= 10_000) return `${(value / 1_000).toLocaleString(locale, one)}K`;
   if (Number.isInteger(value)) return value.toLocaleString(locale);
   return value.toLocaleString(locale, { maximumFractionDigits: 2 });
+}
+
+/**
+ * Labels for the two ends of a range, with more digits where both would read the
+ * same: precipitation from 0 to 0.002 as "0" and "0.002", not "0" and "0". As
+ * the MCP app's legend does it.
+ */
+function formatDistinctLegendPair(
+  [low, high]: readonly [number, number],
+  locale?: string,
+): [string, string] {
+  const compact: [string, string] = [
+    formatLegendNumber(low, locale),
+    formatLegendNumber(high, locale),
+  ];
+  if (low === high || compact[0] !== compact[1]) return compact;
+  for (const maximumFractionDigits of [0, 2, 4, 6]) {
+    const lowFull = low.toLocaleString(locale, { maximumFractionDigits });
+    const highFull = high.toLocaleString(locale, { maximumFractionDigits });
+    if (lowFull !== highFull) return [lowFull, highFull];
+  }
+  return [String(low), String(high)];
 }
 
 /**
@@ -618,6 +641,33 @@ function readRasterRenderState(layer: GeoLibreLayer): {
   };
 }
 
+/** The colors and range a Zarr layer is drawn with, which it keeps on its source. */
+function readZarrColors({ colormap, clim }: GeoLibreLayer["source"]): {
+  anchors: readonly string[];
+  range: [number, number] | null;
+} {
+  const colors = Array.isArray(colormap)
+    ? colormap.filter((color) => typeof color === "string")
+    : typeof colormap === "string" && colormap.trim()
+      ? interpolateRampColors(colormap.trim(), GRADIENT_SAMPLES)
+      : [];
+  const known = Array.isArray(clim) && clim.length === 2 && clim.every(Number.isFinite);
+  return {
+    anchors: colors.length > 0 ? colors : GRAYSCALE,
+    range: known ? [clim[0], clim[1]] : null,
+  };
+}
+
+/** A gradient bar of a ramp, labelled with the range it spans when that is known. */
+function rampGradient(
+  anchors: readonly string[],
+  range: readonly [number, number] | null,
+  locale: string | undefined,
+): AutoLegendGradient {
+  const [minLabel, maxLabel] = range ? formatDistinctLegendPair(range, locale) : [null, null];
+  return { colors: sampleColors(anchors, GRADIENT_SAMPLES), minLabel, maxLabel };
+}
+
 /** Raster entry parts: RAT / classified class rows, or a continuous gradient. */
 function rasterParts(
   layer: GeoLibreLayer,
@@ -634,6 +684,10 @@ function rasterParts(
     !symbology
   ) {
     return { rows: [], gradient: null };
+  }
+  if (layer.type === "zarr") {
+    const { anchors, range } = readZarrColors(layer.source);
+    return { rows: [], gradient: rampGradient(anchors, range, locale) };
   }
   const state = readRasterRenderState(layer);
 
@@ -678,14 +732,7 @@ function rasterParts(
   if ((state.mode === "single" && state.colormap !== "palette") || state.mode === "index") {
     const anchors = rasterRampColors(symbology, state.colormap, state.reversed, resolve);
     const rescale = state.rescale ?? (state.mode === "index" ? [-1, 1] : null);
-    return {
-      rows: [],
-      gradient: {
-        colors: sampleColors(anchors, GRADIENT_SAMPLES),
-        minLabel: rescale ? formatLegendNumber(rescale[0], locale) : null,
-        maxLabel: rescale ? formatLegendNumber(rescale[1], locale) : null,
-      },
-    };
+    return { rows: [], gradient: rampGradient(anchors, rescale, locale) };
   }
 
   return { rows: [], gradient: null };
