@@ -684,6 +684,25 @@ describe("kernel density", () => {
     );
   });
 
+  it("keeps the shape of the surface when the bandwidth is large", () => {
+    // One point: the density per km² at its centre is 3 / (π h²).
+    const surface = (bandwidth: number) =>
+      run(kernelDensityTool, pointLayer([[0, 0, {}]]), { bandwidth, cellSize: bandwidth / 10 })
+        .results[0].geojson.features;
+    const distinctNorms = (cells: Feature[]) =>
+      new Set(cells.map((f) => f.properties?.["density_norm"])).size;
+    const expected = distinctNorms(surface(1));
+    for (const bandwidth of [100, 1000, 3000]) {
+      const cells = surface(bandwidth);
+      // The densest cells touch the point, so they reach almost the full height.
+      const peak = Math.max(...cells.map((f) => f.properties?.["density"] as number));
+      const height = 3 / (Math.PI * bandwidth ** 2);
+      assert.ok(peak > 0.98 * height && peak <= height, `${bandwidth} km: peak ${peak}`);
+      assert.equal(Math.max(...cells.map((f) => f.properties?.["density_norm"] as number)), 1);
+      assert.ok(distinctNorms(cells) >= expected, `${bandwidth} km: ${distinctNorms(cells)} steps`);
+    }
+  });
+
   it("errors on a non-positive bandwidth", () => {
     const layer = pointLayer([
       [0, 0, {}],
