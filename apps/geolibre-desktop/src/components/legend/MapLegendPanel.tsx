@@ -20,6 +20,7 @@ import {
   useLayersWhen,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import { colormapColors, warmColormapColors } from "@geolibre/plugins/colormap-colors";
 import { cn, Select } from "@geolibre/ui";
 import {
@@ -187,6 +188,7 @@ export function MapLegendPanel({
   const storeLayers = useLayersWhen(legendPanelVisible);
   const storyPresenting = useAppStore((state) => state.ui.storymapPresenting);
   const storyOpacity = useAppStore((state) => state.ui.storymapLayerOpacity);
+  const { maxValueArrowLength } = useMapCapabilities(mapControllerRef);
   // During a story presentation the legend follows the chapters: a layer the
   // current chapter has faded fully out drops from the legend as well, so
   // the reader sees only the symbology on screen (discussion #2326).
@@ -283,10 +285,11 @@ export function MapLegendPanel({
           buffer: t("style.generator.typeBuffer"),
           arrow: t("style.generator.typeArrow"),
         },
+        maxArrowLength: maxValueArrowLength,
       }),
     // colormapGeneration re-derives once an async colormap sample lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layers, legend, i18n.language, colormapGeneration],
+    [layers, legend, i18n.language, colormapGeneration, maxValueArrowLength],
   );
 
   const close = () => setLegend({ ...legend, panelVisible: false });

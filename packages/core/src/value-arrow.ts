@@ -109,6 +109,12 @@ export const VALUE_ARROW_EDGE = 1;
 export const VALUE_ARROW_EDGE_COLOR = "rgba(255,255,255,0.9)";
 
 /**
+ * Longest arrow drawn by ArcGIS picture markers, so `2 * (length + edge)` stays
+ * within the ArcGIS SDK's 200 px symbol size limit while keeping steps proportional.
+ */
+export const ARCGIS_VALUE_ARROW_MAX_LENGTH = 100 - VALUE_ARROW_EDGE;
+
+/**
  * The outline of an arrow that starts at the origin and points up (so its tip
  * is at `[0, -length]`), as a closed ring of `[x, y]` pixels. Shaft and head
  * keep their size at every length, until the arrow gets too short for them. It

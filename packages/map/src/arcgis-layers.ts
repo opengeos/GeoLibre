@@ -20,6 +20,7 @@ import {
   resolveLayerTileAddress,
   styleValue,
   transformGeojsonElevation,
+  ARCGIS_VALUE_ARROW_MAX_LENGTH,
   VALUE_ARROW_EDGE,
   VALUE_ARROW_STEPS,
   valueArrowRotation,
@@ -1603,7 +1604,7 @@ function valueArrowParts(
   // ArcGIS caps PictureMarkerSymbol width and height at 200px, scaling larger
   // images down. Keep the longest arrow within that box so every step stays
   // proportional instead of flattening long arrows to the same length.
-  const maxLength = Math.min(settings.maxLength, 100 - VALUE_ARROW_EDGE);
+  const maxLength = Math.min(settings.maxLength, ARCGIS_VALUE_ARROW_MAX_LENGTH);
   const symbols = new Map<string, ArcgisSymbolJson>();
   const arrows: { step: number; feature: Feature }[] = [];
   for (const point of buildValueArrowPoints(source, settings).features) {

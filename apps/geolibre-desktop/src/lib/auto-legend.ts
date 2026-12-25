@@ -144,6 +144,8 @@ export interface AutoLegendOptions {
   resolveColormapColors?: (name: string) => readonly string[] | null;
   /** Localized names for derived centroid / polygon legend rows. */
   geometryGeneratorLabels?: Partial<GeometryGeneratorLegendLabels>;
+  /** Cap applied by the active renderer (e.g. ArcGIS's 99 px marker limit). */
+  maxArrowLength?: number;
 }
 
 /** Prefix for standalone custom-section ids (not tied to a layer). */
@@ -695,6 +697,7 @@ function vectorParts(
   shape: LayerSwatchShape,
   locale: string | undefined,
   geometryGeneratorLabels: Partial<GeometryGeneratorLegendLabels> | undefined,
+  maxArrowLength?: number,
 ): {
   rows: RawRow[];
   supplementalRows?: RawRow[];
@@ -715,6 +718,7 @@ function vectorParts(
     labels: geometryGeneratorLabels,
     formatValue: (value) => formatLegendNumber(value, locale),
     locale,
+    maxArrowLength,
   });
   // The fill's opacity does not apply to arrows on the map either.
   const arrows = styleValue(style, "geometryGenerator") === "arrow";
@@ -979,7 +983,13 @@ export function buildAutoLegend(
         !rawBiv || typeof rawBiv.expression !== "string" || rawBiv.expression === currentExpr;
       const isHeatmap =
         shape === "circle" && styleValue(layer.style, "pointRenderer") === "heatmap";
-      const parts = vectorParts(layer, shape, locale, options.geometryGeneratorLabels);
+      const parts = vectorParts(
+        layer,
+        shape,
+        locale,
+        options.geometryGeneratorLabels,
+        options.maxArrowLength,
+      );
       if (
         !isHeatmap &&
         styleValue(layer.style, "vectorStyleMode") === "expression" &&

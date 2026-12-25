@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import type { GeoLibreLayer, LegendConfig } from "@geolibre/core";
 import { loadMarkerSvgImage } from "@geolibre/map";
+import { useMapCapabilities } from "../../../hooks/useMapCapabilities";
 import {
   applyLegendConfig,
   buildLegend,
@@ -27,6 +28,7 @@ export function useLegendModel(
   setLegendConfig: (config: LegendConfig) => void,
   t: TFunction,
 ) {
+  const { maxValueArrowLength } = useMapCapabilities();
   const baseLegend = useMemo(
     () =>
       buildLegend(layers, {
@@ -37,8 +39,9 @@ export function useLegendModel(
           buffer: t("style.generator.typeBuffer"),
           arrow: t("style.generator.typeArrow"),
         },
+        maxArrowLength: maxValueArrowLength,
       }),
-    [layers, t],
+    [layers, t, maxValueArrowLength],
   );
   const legend = useMemo(
     () => applyLegendConfig(baseLegend, legendConfig),

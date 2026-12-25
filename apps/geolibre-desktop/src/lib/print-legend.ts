@@ -78,6 +78,8 @@ export interface GeometryGeneratorLegendOptions {
   formatValue?: (value: number) => string;
   /** For the arrow values that `formatValue` would round too far. */
   locale?: string;
+  /** Cap applied by the active renderer (e.g. ArcGIS's 99 px marker limit). */
+  maxArrowLength?: number;
 }
 
 /** Display-ready description of a geometry-generator symbol layer. */
@@ -325,10 +327,14 @@ export function geometryGeneratorLegendParts(
   if (arrows) {
     // Only the labels say what the lengths stand for, and `formatValue` may keep
     // just two decimals, which would turn 0.0012 into 0.
-    const swatches = valueArrowSwatches(arrows, derived, (value) =>
-      Math.abs(value) < 1
-        ? value.toLocaleString(options.locale ?? "en", { maximumSignificantDigits: 3 })
-        : formatValue(value),
+    const swatches = valueArrowSwatches(
+      arrows,
+      derived,
+      (value) =>
+        Math.abs(value) < 1
+          ? value.toLocaleString(options.locale ?? "en", { maximumSignificantDigits: 3 })
+          : formatValue(value),
+      options.maxArrowLength,
     );
     if (swatches.length === 0) return null;
     return { label, shape: "square", fieldLabel: arrows.property, swatches };
@@ -375,12 +381,15 @@ function valueArrowSwatches(
   settings: ValueArrowSettings,
   points: FeatureCollection,
   formatValue: (value: number) => string,
+  maxArrowLength?: number,
 ): LegendSwatch[] {
+  const maxLength =
+    maxArrowLength !== undefined ? Math.min(settings.maxLength, maxArrowLength) : settings.maxLength;
   const values = points.features
     .map((point) => point.properties?.[VALUE_ARROW_VALUE_PROPERTY] as number)
     .filter((value) => valueArrowStep(settings, value) > 0);
   const row = (sign: 1 | -1, share: number): LegendSwatch => {
-    const length = settings.maxLength * share;
+    const length = maxLength * share;
     const value = sign * settings.maxValue * share;
     const color = sign > 0 ? settings.positiveColor : settings.negativeColor;
     // Bearings differ from feature to feature, so those arrows lie along the row.
@@ -557,6 +566,9 @@ export function applyLegendConfig(base: LegendEntry[], config: LegendConfig): Le
         // Preserve proportional-symbol sizes so a customized size-ramp entry
         // still draws graduated circles in the print layout.
         size: swatch.size,
+        // Preserve geometry-generator identity so arrow swatches keep scaling
+        // apart from the layer's own proportional symbols in drawLegend.
+        ...(swatch.generated ? { generated: true } : {}),
       });
     });
     // Every class hidden: drop the whole entry rather than render an empty box.

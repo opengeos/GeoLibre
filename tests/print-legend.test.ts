@@ -1251,6 +1251,29 @@ describe("print legend follows the on-map Legend panel's class names (#3471)", (
       }),
     );
     assert.equal(appliedSingle[0].swatches[1].label, "Peak growth");
+    assert.equal(appliedSingle[0].swatches[1].generated, true);
+    assert.equal(appliedSingle[0].swatches[0].generated, undefined);
+
+    const capped = buildLegend(
+      [
+        makeLayer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 10,
+            geometryGeneratorArrowMaxLength: 200,
+          },
+        }),
+      ],
+      { maxArrowLength: 99 },
+    );
+    assert.deepEqual(
+      capped[0].swatches.slice(1).map((swatch) => swatch.size),
+      [49.5, 24.75],
+    );
 
     const graduatedArrow = makeLayer({
       geojson: polygonGeojson(),

@@ -3,7 +3,12 @@
 
 import type * as maplibregl from "maplibre-gl";
 import type { FeatureCollection } from "geojson";
-import type { GeoLibreLayer, MapPreferences, MapProjection } from "@geolibre/core";
+import {
+  ARCGIS_VALUE_ARROW_MAX_LENGTH,
+  type GeoLibreLayer,
+  type MapPreferences,
+  type MapProjection,
+} from "@geolibre/core";
 import {
   DEFAULT_BUILT_IN_CONTROL_POSITIONS,
   type BuiltInMapControl,
@@ -64,6 +69,7 @@ export const ARCGIS_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   featureCompare: true,
   controlLayerPanels: false,
   supportedLayerKinds: ARCGIS_SUPPORTED_LAYER_KINDS,
+  maxValueArrowLength: ARCGIS_VALUE_ARROW_MAX_LENGTH,
 });
 
 export const ARCGIS_DECK_CAPABILITIES: MapEngineCapabilities = Object.freeze({

@@ -206,6 +206,28 @@ describe("buildAutoLegend — vector layers", () => {
       ],
     );
     assert.ok(drawn.rows.every((row) => row.marker?.shape === "custom" && row.marker.svg));
+
+    const [capped] = buildAutoLegend(
+      [
+        layer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 10,
+            geometryGeneratorArrowMaxLength: 200,
+          },
+        }),
+      ],
+      config(),
+      { ...EN, maxArrowLength: 99 },
+    );
+    assert.deepEqual(
+      capped.rows.map((row) => row.size),
+      [49.5, 24.75],
+    );
   });
 
   it("shows value arrows as solid as the map draws them, with small values in full", () => {
