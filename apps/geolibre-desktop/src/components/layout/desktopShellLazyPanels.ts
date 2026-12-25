@@ -1,5 +1,6 @@
 // Code-split panels and dialogs mounted by DesktopShell. Each is loaded on
 // first render, with fallbacks that keep the shell usable if a chunk fails to load.
+import { loadCesiumCanvas } from "@geolibre/map";
 import { lazy } from "react";
 import { deferredComponent } from "../common/deferred-component";
 import { OgcProcessesLoadError } from "../processing/OgcProcessesLoadError";
@@ -23,7 +24,7 @@ export const PrimaryCesiumCanvas = deferredComponent(() =>
 
 /** The globe of a grid pane, which has none of the primary map's controls. */
 export const PaneCesiumCanvas = deferredComponent(() =>
-  import("@geolibre/map/cesium-canvas").then((module) => module.CesiumCanvas),
+  loadCesiumCanvas().then((module) => module.CesiumCanvas),
 );
 
 export const OgcProcessesDialog = lazy(() =>

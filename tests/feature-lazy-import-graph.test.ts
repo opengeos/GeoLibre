@@ -220,7 +220,7 @@ describe("first-view feature import graph", () => {
     assert.ok(graph.includes("packages/map/src/map-controller.ts"));
   });
 
-  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider"]) {
+  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider", "@cesium/engine"]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(

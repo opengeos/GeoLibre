@@ -3,9 +3,12 @@
 import "./geojson-vt-worker-factory";
 
 export { boundsCenter, focusSearchResult, searchBounds } from "./search-focus";
-// The Mapbox, ArcGIS and Cesium canvases are entry points of their own
-// (`@geolibre/map/mapbox-canvas` and so on). A value export of a canvas or its
-// engine here would put that engine's code into the app's first view.
+// The Mapbox, ArcGIS and Cesium canvases load when a map uses them. A value
+// export of a canvas or its engine here would put that engine's code into the
+// app's first view.
+export const loadMapboxCanvas = () => import("./MapboxCanvas");
+export const loadArcgisCanvas = () => import("./ArcgisCanvas");
+export const loadCesiumCanvas = () => import("./CesiumCanvas");
 export type { MapboxCanvasProps } from "./MapboxCanvas";
 export type { ArcgisCanvasProps } from "./ArcgisCanvas";
 export type { ArcgisEngine, ArcgisEngineMessages } from "./arcgis-engine";

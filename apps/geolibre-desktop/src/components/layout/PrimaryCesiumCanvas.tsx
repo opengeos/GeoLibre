@@ -1,11 +1,20 @@
-import type { CesiumWidgetControlLabels, MapDiagnosticEvent, MapEngine } from "@geolibre/map";
-import { CesiumCanvas } from "@geolibre/map/cesium-canvas";
+import {
+  loadCesiumCanvas,
+  type CesiumWidgetControlLabels,
+  type MapDiagnosticEvent,
+  type MapEngine,
+} from "@geolibre/map";
 import { useEffect, useMemo, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { popupRankLabels } from "../../hooks/desktop-shell/useIdentifyAllLabels";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
 import { CesiumTokenHint } from "./CesiumTokenHint";
+import { deferredComponent } from "../common/deferred-component";
+
+const CesiumCanvas = deferredComponent(() =>
+  loadCesiumCanvas().then((module) => module.CesiumCanvas),
+);
 
 export interface PrimaryCesiumCanvasProps {
   /**
