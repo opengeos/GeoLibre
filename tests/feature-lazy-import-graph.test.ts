@@ -182,6 +182,19 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  for (const implementation of [
+    "layout/BasemapExtractPanel.tsx",
+    "layout/OfflineDataPackagePanel.tsx",
+    "layout/StatusReadoutEditor.tsx",
+    "storymap/StoryMapPresenter.tsx",
+  ]) {
+    it(`loads ${implementation} only when it opens`, () => {
+      const file = path.join(root, "apps/geolibre-desktop/src/components", implementation);
+      assert.ok(existsSync(file));
+      assert.equal(firstViewGraph().includes(file), false);
+    });
+  }
+
   it("loads raster conversion only from a raster conversion callback", () => {
     const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
@@ -202,6 +215,19 @@ describe("first-view feature import graph", () => {
     const catalog = path.join(root, "apps/geolibre-desktop/src/lib/whitebox-menu-catalog.ts");
     assert.ok(existsSync(catalog));
     assert.equal(firstViewGraph().includes(catalog), false);
+  });
+
+  it("keeps the QGIS and ArcGIS project importers out of the first-view static import graph", () => {
+    const graph = firstViewGraph();
+    for (const name of [
+      "qgis-project-import",
+      "arcgis-project-import",
+      "arcgis-workspace-repair",
+    ]) {
+      const importer = path.join(root, `apps/geolibre-desktop/src/lib/${name}.ts`);
+      assert.ok(existsSync(importer));
+      assert.equal(graph.includes(importer), false, name);
+    }
   });
 
   it("keeps the vector control out of the chunk with its error helpers", () => {
@@ -265,7 +291,7 @@ describe("first-view feature import graph", () => {
     }
     assert.match(
       host,
-      /<MountWhenOpened open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/MountWhenOpened>/,
+      /<LazyDialogMount open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/LazyDialogMount>/,
     );
   });
 

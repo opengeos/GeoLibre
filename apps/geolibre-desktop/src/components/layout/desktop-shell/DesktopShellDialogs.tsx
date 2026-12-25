@@ -12,7 +12,6 @@ import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
 import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
 import { AddCommentDialog } from "../../comments/AddCommentDialog";
 import { CrsTransformWarningDialog } from "../../crs/CrsTransformWarningDialog";
-import { StoryMapPresenter } from "../../storymap/StoryMapPresenter";
 import { CreationTemplateDialog } from "../CreationTemplateDialog";
 import { CredentialStorageWarning } from "../CredentialStorageWarning";
 import { DesktopShellProcessingDialogs } from "../DesktopShellProcessingDialogs";
@@ -25,7 +24,7 @@ import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
 import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
 import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
 import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
-import { StoryMapPanel } from "../toolbar/LazyDialogs";
+import { StoryMapPanel, StoryMapPresenter } from "../toolbar/LazyDialogs";
 
 export interface DesktopShellDialogsProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -115,10 +114,14 @@ export function DesktopShellDialogs({
           <StoryMapPanel mapControllerRef={mapControllerRef} />
         </Suspense>
       </MountWhenOpened>
-      <StoryMapPresenter
-        mapControllerRef={mapControllerRef}
-        mapReadyGeneration={mapReadyGeneration}
-      />
+      <MountWhenOpened isOpen={(ui) => ui.storymapPresenting}>
+        <Suspense fallback={null}>
+          <StoryMapPresenter
+            mapControllerRef={mapControllerRef}
+            mapReadyGeneration={mapReadyGeneration}
+          />
+        </Suspense>
+      </MountWhenOpened>
       {isDraggingFiles ? <FileDropOverlay /> : null}
       <CredentialStorageWarning />
       {commentTool.pendingComment && (
