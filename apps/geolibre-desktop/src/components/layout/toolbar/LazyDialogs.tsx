@@ -8,8 +8,8 @@ import { notify } from "../../../lib/notify";
 // closed stay static imports in TopToolbar: Field Collection restores its
 // session pill from a device preference on mount. Settings and Processing
 // render their own toolbar button, so they load through useDeferredMenu instead.
-// The story map, offline map and status bar components are mounted elsewhere; they
-// live here to share loadLazyDialog's chunk-failure handling.
+// The panels and the dialogs that the shell, the layer list and the status bar mount
+// live here too, to share loadLazyDialog's chunk-failure handling.
 
 /**
  * Resolves a dialog chunk to the module shape `React.lazy` expects, falling
@@ -68,14 +68,39 @@ export const ArcgisImportReportDialog = lazy(() =>
     import("./ArcgisImportReportDialog").then((m) => m.ArcgisImportReportDialog),
   ),
 );
+export const AttributeTable = lazy(() =>
+  loadLazyDialog("AttributeTable", () =>
+    import("../../panels/AttributeTable").then((m) => m.AttributeTable),
+  ),
+);
 export const BasemapExtractPanel = lazy(() =>
   loadLazyDialog("BasemapExtractPanel", () =>
     import("../BasemapExtractPanel").then((m) => m.BasemapExtractPanel),
   ),
 );
+export const BasemapPickerDialog = lazy(() =>
+  loadLazyDialog("BasemapPickerDialog", () =>
+    import("../../panels/BasemapPickerDialog").then((m) => m.BasemapPickerDialog),
+  ),
+);
+export const CollaborateDialog = lazy(() =>
+  loadLazyDialog("CollaborateDialog", () =>
+    import("../CollaborateDialog").then((m) => m.CollaborateDialog),
+  ),
+);
 export const CommandPalette = lazy(() =>
   loadLazyDialog("CommandPalette", () =>
     import("../../command/CommandPalette").then((m) => m.CommandPalette),
+  ),
+);
+export const DiagnosticsDialog = lazy(() =>
+  loadLazyDialog("DiagnosticsDialog", () =>
+    import("../DiagnosticsDialog").then((m) => m.DiagnosticsDialog),
+  ),
+);
+export const EditOutboxDialog = lazy(() =>
+  loadLazyDialog("EditOutboxDialog", () =>
+    import("../EditOutboxDialog").then((m) => m.EditOutboxDialog),
   ),
 );
 export const GeoreferencerDialog = lazy(() =>
@@ -128,9 +153,24 @@ export const ProjectGalleryDialog = lazy(() =>
     import("../ProjectGalleryDialog").then((m) => m.ProjectGalleryDialog),
   ),
 );
+export const ProjectHistoryDialog = lazy(() =>
+  loadLazyDialog("ProjectHistoryDialog", () =>
+    import("../ProjectHistoryDialog").then((m) => m.ProjectHistoryDialog),
+  ),
+);
 export const QgisImportReportDialog = lazy(() =>
   loadLazyDialog("QgisImportReportDialog", () =>
     import("./QgisImportReportDialog").then((m) => m.QgisImportReportDialog),
+  ),
+);
+export const RasterAttributeTable = lazy(() =>
+  loadLazyDialog("RasterAttributeTable", () =>
+    import("../../panels/RasterAttributeTable").then((m) => m.RasterAttributeTable),
+  ),
+);
+export const RasterSubsetPanel = lazy(() =>
+  loadLazyDialog("RasterSubsetPanel", () =>
+    import("../RasterSubsetPanel").then((m) => m.RasterSubsetPanel),
   ),
 );
 export const RecordTourDialog = lazy(() =>
@@ -180,6 +220,13 @@ export const StoryMapPresenter = lazy(() =>
     "StoryMapPresenter",
     () => import("../../storymap/StoryMapPresenter").then((m) => m.StoryMapPresenter),
     EndPresentation,
+  ),
+);
+export const WarehousePushdownDialog = lazy(() =>
+  loadLazyDialog("WarehousePushdownDialog", () =>
+    import("../../panels/layer-panel/WarehousePushdownDialog").then(
+      (m) => m.WarehousePushdownDialog,
+    ),
   ),
 );
 

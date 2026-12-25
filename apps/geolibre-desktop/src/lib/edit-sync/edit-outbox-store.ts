@@ -157,6 +157,11 @@ const listeners = new Set<Listener>();
 let loadPromise: Promise<void> | null = null;
 // Serializes writes so the last call for an entry always wins on disk.
 let writeChain: Promise<void> = Promise.resolve();
+let writeSeq = 0;
+// Entries whose latest queued write has not yet settled on storage.
+const pendingWriteSeq = new Map<string, number>();
+// Entries whose latest put failed and therefore live only in memory.
+const failedWriteIds = new Set<string>();
 
 function emit(next: OutboxSnapshot): void {
   snapshot = next;
@@ -185,7 +190,19 @@ export function setOutboxPersistence(next: OutboxPersistence | null, durable = t
   persistence = next;
   loadPromise = null;
   writeChain = Promise.resolve();
+  pendingWriteSeq.clear();
+  failedWriteIds.clear();
   emit({ entries: [], loaded: false, durable });
+}
+
+/**
+ * Whether any queued outbox entry lives only in memory (storage unavailable, a
+ * prior write for an entry failed, or a write is still in flight) and would be
+ * lost by a page reload.
+ */
+export function hasUnpersistedOutboxEntries(): boolean {
+  if (snapshot.entries.length === 0) return false;
+  return !snapshot.durable || failedWriteIds.size > 0 || pendingWriteSeq.size > 0;
 }
 
 /** Subscribe to outbox changes. Returns the unsubscribe function. */
@@ -236,17 +253,33 @@ export function loadOutbox(): Promise<void> {
   return loadPromise;
 }
 
-function persist(run: (backend: OutboxPersistence) => Promise<void>): Promise<void> {
+function persist(
+  id: string,
+  kind: "put" | "remove",
+  run: (backend: OutboxPersistence) => Promise<void>,
+): Promise<void> {
   const backend = resolvePersistence();
+  const seq = ++writeSeq;
+  pendingWriteSeq.set(id, seq);
   const next = writeChain.then(() => run(backend));
   writeChain = next.then(
     () => {
-      // Storage recovered: the warning from an earlier failed write no longer holds.
-      if (snapshot.writeError && !snapshot.storageError && persistence === backend) {
+      if (persistence !== backend) return;
+      if (pendingWriteSeq.get(id) === seq) pendingWriteSeq.delete(id);
+      failedWriteIds.delete(id);
+      // Only restore durability once no outstanding entry failed to persist.
+      if (snapshot.writeError && !snapshot.storageError && failedWriteIds.size === 0) {
         emit({ ...snapshot, durable: true, writeError: undefined });
       }
     },
     (error: unknown) => {
+      if (persistence !== backend) return;
+      if (pendingWriteSeq.get(id) === seq) pendingWriteSeq.delete(id);
+      if (kind === "put") {
+        failedWriteIds.add(id);
+      } else {
+        failedWriteIds.delete(id);
+      }
       emit({
         ...snapshot,
         durable: false,
@@ -268,7 +301,7 @@ export function putOutboxEntry(entry: OutboxEntry): Promise<void> {
     ? snapshot.entries.map((candidate) => (candidate.id === entry.id ? entry : candidate))
     : [...snapshot.entries, entry];
   emit({ ...snapshot, entries });
-  return persist((backend) => backend.put(entry));
+  return persist(entry.id, "put", (backend) => backend.put(entry));
 }
 
 /**
@@ -279,7 +312,7 @@ export function putOutboxEntry(entry: OutboxEntry): Promise<void> {
  */
 export function removeOutboxEntry(id: string): Promise<void> {
   emit({ ...snapshot, entries: snapshot.entries.filter((entry) => entry.id !== id) });
-  return persist((backend) => backend.remove(id));
+  return persist(id, "remove", (backend) => backend.remove(id));
 }
 
 /**
