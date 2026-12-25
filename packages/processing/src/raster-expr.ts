@@ -76,10 +76,16 @@ function floorMod(a: number, b: number): number {
   return rem !== 0 && rem < 0 !== b < 0 ? rem + b : rem;
 }
 
-/** Floor division from the exact remainder, as NumPy defines `//`. */
+/** Floor division from the unadjusted remainder, as NumPy defines `//`. */
 function floorDivide(a: number, b: number): number {
   if (b === 0) return a / b;
-  return Math.round((a - floorMod(a, b)) / b);
+  const rem = a % b;
+  let div = (a - rem) / b;
+  if (rem !== 0 && rem < 0 !== b < 0) {
+    div -= 1;
+  }
+  const q = Math.floor(div);
+  return div - q > 0.5 ? q + 1 : q;
 }
 
 /** Round to the nearest integer, a half to the even one, as `np.round` does. */

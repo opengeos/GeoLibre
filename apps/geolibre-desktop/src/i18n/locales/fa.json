@@ -10111,7 +10111,7 @@
           "params": {
             "expression": {
               "label": "عبارت",
-              "description": "یک عبارت NumPy روی A، B، C (و A1، A2، …). توابع: where، log، exp، sqrt، abs، clip، minimum، maximum، sin، cos، tan."
+              "description": "یک عبارت NumPy روی A، B، C (و A1، A2، …). توابع: where، log، log10، exp، sqrt، abs، clip، minimum، maximum، floor، ceil، round، sin، cos، tan، arctan."
             },
             "b_path": {
               "label": "رستر B (اختیاری)",

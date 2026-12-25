@@ -504,6 +504,11 @@ describe("raster-client compute", () => {
     }
     assert.throws(() => rasterCalc(r, { expression: "round(A, 1.5)" }), /whole number of decimals/);
     assert.throws(() => rasterCalc(r, { expression: "round(A, B)" }), /whole number of decimals/);
+
+    const unit = makeRaster([[1]], 1, 1);
+    assert.deepEqual([...rasterCalc(unit, { expression: "A * 1e308 // -9e307" }).bands[0]], [-2]);
+    assert.deepEqual([...rasterCalc(unit, { expression: "-A // exp(1000)" }).bands[0]], [-1]);
+    assert.deepEqual([...rasterCalc(unit, { expression: "(A * 1e16 // 3) % 2" }).bands[0]], [1]);
   });
 
   it("rejects expressions that reach browser globals", () => {
