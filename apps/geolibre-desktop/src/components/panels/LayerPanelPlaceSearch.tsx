@@ -44,7 +44,7 @@ import {
 import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig";
 import { formatLatLon, parseLatLon } from "../../lib/coordinates";
 import { parseGridReference } from "../../lib/grid-reference";
-import { type H3CellMatch, parseH3Cell } from "../../lib/h3-search";
+import { type H3CellMatch, looksLikeH3Cell, parseH3Cell } from "../../lib/h3-search";
 import { type OlcCellMatch, parseOlcCell } from "../../lib/olc-search";
 import {
   activeSearchEpsgCode,
@@ -151,6 +151,14 @@ export function LayerPanelPlaceSearch({
   const [limitToMapArea, setLimitToMapArea] = useState(false);
   const [extentRefreshNonce, setExtentRefreshNonce] = useState(0);
   const [lastPlaceFilterApplied, setLastPlaceFilterApplied] = useState(false);
+  // What h3-js made of the last query with the shape of a cell index. A failed
+  // load is tracked separately so the current query falls through once without
+  // retrying in a loop, while the next edit or clear can retry loading h3-js.
+  const [h3Lookup, setH3Lookup] = useState<{
+    text: string;
+    cell: H3CellMatch | null;
+    failed?: boolean;
+  } | null>(null);
   const [trackedMapBounds, setTrackedMapBounds] = useState<readonly number[] | undefined>(
     undefined,
   );
@@ -403,7 +411,31 @@ export function LayerPanelPlaceSearch({
     // H3 short-circuit: a query that parses as an H3 cell index (hexadecimal or
     // unsigned 64-bit integer) resolves locally to that cell's center, so the
     // exact cell is used rather than whatever the geocoder makes of the digits.
-    const cell = parseH3Cell(trimmed);
+    // h3-js loads on the first such query; the effect runs again with the
+    // answer, and text that is no cell after all goes on to the checks below.
+    if (looksLikeH3Cell(trimmed) && h3Lookup?.text !== trimmed) {
+      let cancelled = false;
+      abortRef.current?.abort();
+      setPlaceRows([]);
+      setStatus("loading");
+      void parseH3Cell(trimmed)
+        .then(
+          (cell) => ({ cell, failed: false }),
+          (error: unknown) => {
+            console.warn("H3 cell lookup failed; continuing with place search:", error);
+            return { cell: null, failed: true };
+          },
+        )
+        .then(({ cell, failed }) => {
+          if (!cancelled && settledQuery.current === null) {
+            setH3Lookup({ text: trimmed, cell, failed });
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const cell = h3Lookup?.text === trimmed && !h3Lookup.failed ? h3Lookup.cell : null;
     if (cell) {
       abortRef.current?.abort();
       setPlaceRows([
@@ -414,7 +446,8 @@ export function LayerPanelPlaceSearch({
         },
       ]);
       setStatus("idle");
-      setOpen(true);
+      // Stay closed if focus has left: the h3-js load can finish after blur.
+      if (containerRef.current?.contains(document.activeElement)) setOpen(true);
       return;
     }
     // Open Location Code (Plus Code) short-circuit: full codes resolve globally,
@@ -550,7 +583,15 @@ export function LayerPanelPlaceSearch({
       void runSearch(trimmed);
     }, debounceMs);
     return () => clearTimeout(handle);
-  }, [query, debounceMs, runSearch, requiresStructured, limitToMapArea, extentRefreshNonce]);
+  }, [
+    query,
+    debounceMs,
+    runSearch,
+    requiresStructured,
+    limitToMapArea,
+    extentRefreshNonce,
+    h3Lookup,
+  ]);
 
   // The place half is a plain list only when the geocoder is idle; otherwise it
   // renders its own status line, which never hides the data groups above it.
@@ -722,6 +763,7 @@ export function LayerPanelPlaceSearch({
     lastPlaceSearchKeyRef.current = "";
     lastFeatureSearchKeyRef.current = "";
     setLastPlaceFilterApplied(false);
+    setH3Lookup((prev) => (prev?.failed ? null : prev));
     setQuery("");
     setPlaceRows([]);
     setFeatureGroups([]);
@@ -926,6 +968,7 @@ export function LayerPanelPlaceSearch({
             // The user editing the text is what ends a selection's hold on the
             // input, wherever the effects happen to run in the commit.
             settledQuery.current = null;
+            setH3Lookup((prev) => (prev?.failed ? null : prev));
             setQuery(event.target.value);
           }}
           onFocus={() => {
