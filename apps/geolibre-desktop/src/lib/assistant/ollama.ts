@@ -264,8 +264,7 @@ export function estimateOllamaPromptTokens({
   messages,
   nextUserMessage,
 }: OllamaPromptEstimateInput): number {
-  let tokens =
-    estimateStringTokens(systemPrompt, 4) + estimateStringTokens(nextUserMessage, 4);
+  let tokens = estimateStringTokens(systemPrompt, 4) + estimateStringTokens(nextUserMessage, 4);
   for (const message of messages) {
     tokens += estimateMessageTokens(message);
   }

@@ -185,9 +185,13 @@ describe("AssistantPanel Ollama context-length warning", () => {
         chatStarted.resolve();
         const signal = input instanceof Request ? input.signal : init?.signal;
         return await new Promise<Response>((_resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
-            once: true,
-          });
+          signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            {
+              once: true,
+            },
+          );
         });
       }
       return new Response(null, { status: 404 });

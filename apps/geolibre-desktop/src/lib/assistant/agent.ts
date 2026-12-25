@@ -449,10 +449,7 @@ export class AssistantSession {
         // Start /api/ps concurrently with the chat request so a slow or remote
         // Ollama server never adds diagnostic latency before the prompt is sent,
         // while a fast local response still surfaces the warning immediately.
-        pendingPreflight = this.readOllamaContextLength(
-          ollamaConfig.baseURL,
-          ollamaConfig.modelId,
-        );
+        pendingPreflight = this.readOllamaContextLength(ollamaConfig.baseURL, ollamaConfig.modelId);
       }
 
       this.lastContext = context;
