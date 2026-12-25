@@ -494,6 +494,46 @@ function collectRoutes(
   return routes;
 }
 
+/**
+ * Slice an event out of the features that make up a route. One route often
+ * comes as several features, each with its own stretch of the measures, so an
+ * event can run over the end of one into the next. The first feature that has a
+ * stretch places it, and the others only fill in what is still missing, so
+ * features with the same measures don't place an event twice.
+ */
+function sliceRouteFeatures(
+  features: IndexedRoute[],
+  fromMeasure: number,
+  toMeasure: number,
+): LineString | MultiLineString | null {
+  const placed: Position[][] = [];
+  let missing = [[Math.min(fromMeasure, toMeasure), Math.max(fromMeasure, toMeasure)]];
+  for (const { parts } of features) {
+    const stillMissing: number[][] = [];
+    for (const [lo, hi] of missing) {
+      const slice = lineParts(sliceMeasuredParts(parts, lo, hi));
+      if (!slice) {
+        stillMissing.push([lo, hi]);
+        continue;
+      }
+      let first = Infinity;
+      let last = -Infinity;
+      for (const part of slice) {
+        placed.push(part);
+        for (const position of part) {
+          first = Math.min(first, position[3]);
+          last = Math.max(last, position[3]);
+        }
+      }
+      if (first > lo) stillMissing.push([lo, first]);
+      if (last < hi) stillMissing.push([last, hi]);
+    }
+    missing = stillMissing;
+    if (missing.length === 0) break;
+  }
+  return placed.length ? partsToGeometry(placed) : null;
+}
+
 export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
   id: "locate-features-along-routes",
   name: "Locate features along routes",
@@ -674,14 +714,15 @@ export const dynamicSegmentationTool: ProcessingAlgorithm = {
         continue;
       }
       let geometry: Geometry | null = null;
-      for (const route of candidates) {
-        if (toField && to !== from) {
-          geometry = sliceMeasuredParts(route.parts, from, to!);
-        } else {
+      if (toField && to !== from) {
+        geometry = sliceRouteFeatures(candidates, from, to!);
+      } else {
+        for (const route of candidates) {
           const point = pointInMeasuredParts(route.parts, from);
-          geometry = point ? { type: "Point", coordinates: point } : null;
+          if (!point) continue;
+          geometry = { type: "Point", coordinates: point };
+          break;
         }
-        if (geometry) break;
       }
       if (!geometry) {
         offRoute += 1;
