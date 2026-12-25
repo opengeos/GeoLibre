@@ -11,7 +11,6 @@ import {
 } from "@geolibre/core/geodesic";
 import { UnitSphereKdTree, chordSqToCentralAngle } from "./spatial-index";
 import {
-  computeGeoArrowBBox,
   getActiveEllipsoid,
   getActiveMeanRadiusMeters,
   horizontalBbox,
@@ -75,6 +74,14 @@ const MAX_KDE_CELLS = 40000;
  */
 function activeMeanRadiusKm(): number {
   return getActiveMeanRadiusMeters() / 1000;
+}
+
+/**
+ * Kilometres per degree of latitude on the project's active body, on the same
+ * sphere the haversine helper uses.
+ */
+function kmPerDegreeLat(): number {
+  return (activeMeanRadiusKm() * Math.PI) / 180;
 }
 
 const WEIGHTS_TYPE_OPTIONS = [
@@ -1053,25 +1060,35 @@ export const kernelDensityTool: ProcessingAlgorithm = {
       return;
     }
 
-    // Build a grid over the point extent, padded by one bandwidth so the
-    // kernel tails near the edges are represented.
-    const extentBox = source.geoarrow
-      ? computeGeoArrowBBox(source.geoarrow)
-      : horizontalBbox(bbox(source.geojson!));
-    if (!extentBox) {
-      ctx.log("Error: the layer has no usable extent.");
-      return;
+    // Build a grid over the extent of the points used, so one left out above
+    // cannot stretch it, padded by one bandwidth so the kernel tails near the
+    // edges are represented.
+    let west = Infinity;
+    let south = Infinity;
+    let east = -Infinity;
+    let north = -Infinity;
+    for (const { lon, lat } of points) {
+      if (lon < west) west = lon;
+      if (lon > east) east = lon;
+      if (lat < south) south = lat;
+      if (lat > north) north = lat;
     }
-    const [west, south, east, north] = extentBox;
-    const midLat = (south + north) / 2;
-    const kmPerDegLat = 111.32;
-    const kmPerDegLon = 111.32 * Math.cos((midLat * Math.PI) / 180) || 1e-6;
-    const padLon = bandwidth / kmPerDegLon;
+    const toRad = Math.PI / 180;
+    const kmPerDegLat = kmPerDegreeLat();
+    const kmPerDegLon = kmPerDegLat * Math.cos(((south + north) / 2) * toRad) || 1e-6;
     const padLat = bandwidth / kmPerDegLat;
+    // A circle spans the most degrees of longitude around the point nearest a
+    // pole: asin(sin r / cos lat) to each side, or all of them once it holds the
+    // pole.
+    const poleward = Math.max(Math.abs(south), Math.abs(north));
+    const padLon =
+      poleward + padLat < 90
+        ? Math.asin(Math.sin(padLat * toRad) / Math.cos(poleward * toRad)) / toRad
+        : 180;
     const minLon = west - padLon;
-    const maxLon = east + padLon;
-    const minLat = south - padLat;
-    const maxLat = north + padLat;
+    const maxLon = Math.min(east + padLon, minLon + 360);
+    const minLat = Math.max(south - padLat, -90);
+    const maxLat = Math.min(north + padLat, 90);
     const cellLon = cellSize / kmPerDegLon;
     const cellLat = cellSize / kmPerDegLat;
     const cols = Math.max(1, Math.ceil((maxLon - minLon) / cellLon));
@@ -1558,8 +1575,8 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       return;
     }
     const midLat = (minLat + maxLat) / 2;
-    const kmPerDegLat = 111.32;
-    const kmPerDegLon = 111.32 * Math.cos((midLat * Math.PI) / 180) || 1e-6;
+    const kmPerDegLat = kmPerDegreeLat();
+    const kmPerDegLon = kmPerDegLat * Math.cos((midLat * Math.PI) / 180) || 1e-6;
     const cellLon = cellSizeKm / kmPerDegLon;
     const cellLat = cellSizeKm / kmPerDegLat;
     const cols = Math.max(1, Math.ceil((maxLon - minLon) / cellLon));
