@@ -1,6 +1,8 @@
 import {
   VALUE_ARROW_EDGE,
   VALUE_ARROW_EDGE_COLOR,
+  VALUE_ARROW_MAX_LENGTH,
+  VALUE_ARROW_MAX_WIDTH,
   VALUE_ARROW_STEPS,
   valueArrowOutline,
   valueArrowRotation,
@@ -34,7 +36,9 @@ function imageIdStem({ maxLength, width }: ValueArrowSettings, color: string): s
 function drawValueArrow(id: string): GeneratedImageResult | null {
   const [color, maxLength, width, step] = id.slice(IMAGE_PREFIX.length).split("-");
   const length = (Number(maxLength) * Number(step)) / VALUE_ARROW_STEPS;
-  if (!(length > 0)) return null;
+  // A basemap's own style can ask for any id, so the sizes are checked here too.
+  if (!(length > 0 && length <= VALUE_ARROW_MAX_LENGTH)) return null;
+  if (!(Number(width) <= VALUE_ARROW_MAX_WIDTH)) return null;
   const outline = valueArrowOutline(length, Number(width));
   const halfWidth = Math.max(...outline.map(([x]) => x)) + VALUE_ARROW_EDGE;
   const canvas = document.createElement("canvas");

@@ -21,8 +21,8 @@ import {
 export const VALUE_ARROW_STEPS = 32;
 
 /**
- * The largest value and scale of an arrow. Whole numbers far past it do not fit
- * in a vector tile, which then draws none of its arrows.
+ * The largest scale of an arrow. Whole numbers far past it do not fit in a
+ * vector tile, which then draws none of its arrows.
  */
 export const VALUE_ARROW_MAX_VALUE = 1e18;
 
@@ -30,8 +30,8 @@ export const VALUE_ARROW_MAX_VALUE = 1e18;
 const SIDES_ANGLE = 60;
 
 /** Bounds on the drawn sizes, so a hand-edited project cannot ask for a huge image. */
-const MAX_LENGTH = 200;
-const MAX_WIDTH = 20;
+export const VALUE_ARROW_MAX_LENGTH = 200;
+export const VALUE_ARROW_MAX_WIDTH = 20;
 
 /** A layer's arrow settings, checked and ready to draw. */
 export interface ValueArrowSettings {
@@ -76,8 +76,8 @@ export function valueArrowSettings(style: LayerStyle): ValueArrowSettings | null
     direction,
     bearingOffset: styleValue(style, "geometryGeneratorArrowBearingFrom") ? 180 : 0,
     maxValue,
-    maxLength: Math.min(MAX_LENGTH, maxLength),
-    width: Number.isFinite(width) ? Math.min(MAX_WIDTH, Math.max(1, width)) : 1,
+    maxLength: Math.min(VALUE_ARROW_MAX_LENGTH, Math.max(1, maxLength)),
+    width: Number.isFinite(width) ? Math.min(VALUE_ARROW_MAX_WIDTH, Math.max(1, width)) : 1,
     positiveColor: color("geometryGeneratorArrowPositiveColor"),
     negativeColor: color("geometryGeneratorArrowNegativeColor"),
   };

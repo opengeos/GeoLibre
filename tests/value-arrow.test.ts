@@ -85,6 +85,8 @@ describe("valueArrowSettings", () => {
     });
     assert.equal(settings.maxLength, 200);
     assert.equal(settings.width, 20);
+    // JavaScript writes 1e-7 with a dash, which is what separates the parts of an image id.
+    assert.equal(settingsOf({ geometryGeneratorArrowMaxLength: 1e-7 }).maxLength, 1);
     assert.equal(settings.positiveColor, "#abcdef");
     assert.equal(settings.negativeColor, DEFAULT_LAYER_STYLE.geometryGeneratorArrowNegativeColor);
     // A project edited by hand can hold anything.
@@ -336,6 +338,12 @@ describe("valueArrowSymbol", () => {
     const { image } = drawn(settingsOf(), 50);
     assert.ok(generatedImageFactory(image));
     assert.equal(generatedImageFactory("some-basemap-icon"), undefined);
+  });
+
+  it("draws no image larger than an arrow can be, whatever asks for it", () => {
+    for (const sizes of ["100000-3-32", "200-3-1000", "48-100000-32", ""]) {
+      assert.equal(generatedImageFactory(`geolibre-value-arrow-ff0000-${sizes}`)!(), null, sizes);
+    }
   });
 
   it("draws the whole arrow, with its tail where the map pins the image", (t) => {

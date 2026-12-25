@@ -174,6 +174,13 @@ describe("buildLegend geometry generators", () => {
         "Frecce (change): -0.0012",
       ],
     );
+    // Still past the largest scale there is.
+    assert.deepEqual(
+      legendOf([2e18, -1e300], { geometryGeneratorArrowMaxValue: 1e18 }).map(([label]) =>
+        /[≥≤]/.test(String(label)),
+      ),
+      [true, false, false, true],
+    );
     // Bearings differ from arrow to arrow, so these lie along the row.
     assert.deepEqual(
       legendOf([5], {

@@ -215,6 +215,9 @@ export function generatedGeometryForStyle(
   );
 }
 
+/** Past the largest scale, so that a value cut to this still counts as past it. */
+const LARGEST_ARROW_VALUE = 2 * VALUE_ARROW_MAX_VALUE;
+
 /** The value and bearing an arrow point carries, read as numbers. */
 export const VALUE_ARROW_VALUE_PROPERTY = "geolibre:arrow-value";
 export const VALUE_ARROW_BEARING_PROPERTY = "geolibre:arrow-bearing";
@@ -251,8 +254,8 @@ export function buildValueArrowPoints(
           type: "Feature",
           properties: {
             [VALUE_ARROW_VALUE_PROPERTY]: Math.max(
-              -VALUE_ARROW_MAX_VALUE,
-              Math.min(VALUE_ARROW_MAX_VALUE, value),
+              -LARGEST_ARROW_VALUE,
+              Math.min(LARGEST_ARROW_VALUE, value),
             ),
             [VALUE_ARROW_BEARING_PROPERTY]: bearing % 360,
           },
