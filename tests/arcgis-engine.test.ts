@@ -1110,8 +1110,10 @@ describe("ArcgisEngine layer sync", () => {
     const style = { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" } as const;
     engine.syncLayers([{ ...SQUARE, style }]);
     const before = layers.items.length;
+    assert.ok(engine.getRenderStatus().pending.includes("Buffer geometry"));
     await loadGeometryBuffer();
     await new Promise(setImmediate);
+    assert.ok(!engine.getRenderStatus().pending.includes("Buffer geometry"));
     assert.equal(layers.items.length, before + 1);
   });
   it("builds one SDK layer per geometry kind and stacks them in store order", () => {

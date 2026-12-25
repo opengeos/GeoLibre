@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { FeatureCollection, Polygon } from "geojson";
-import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, setActiveEllipsoidId } from "@geolibre/core";
 import {
   awaitsGeometryBuffer,
+  BufferResync,
   buildGeneratedGeometry,
   buildInvertedMask,
   generatedGeometryKinds,
@@ -47,7 +48,7 @@ function pointAt(x: number, y: number): GeoJSON.Feature<GeoJSON.Point> {
 const oneSquare = collection(square(0, 0, 1, 1));
 
 /** Read before the load below: the tests in this file all run with it done. */
-const beforeLoad = [1000, 0].map((distance) => {
+const beforeLoad = [1000, 0, Number.NaN].map((distance) => {
   const style = {
     ...DEFAULT_LAYER_STYLE,
     geometryGenerator: "buffer",
@@ -58,6 +59,25 @@ const beforeLoad = [1000, 0].map((distance) => {
     derived: buildGeneratedGeometry(oneSquare, "buffer", distance)?.features.length,
   };
 });
+const bufferStyle = {
+  ...DEFAULT_LAYER_STYLE,
+  geometryGenerator: "buffer",
+  geometryGeneratorBufferDistance: 1000,
+} as const;
+const waitsWithFeatures = [
+  oneSquare,
+  collection(),
+  collection({ type: "Feature", properties: {}, geometry: null } as never),
+].map((features) => awaitsGeometryBuffer(bufferStyle, features));
+let resyncs = 0;
+const resync = new BufferResync(() => {
+  resyncs += 1;
+  throw new Error("the sync failed");
+});
+// A layer whose data is not in `geojson`, such as a GeoArrow one.
+const layersWaiting = [{ id: "a", type: "geojson", style: bufferStyle } as GeoLibreLayer];
+const resynced = [resync.afterSync(layersWaiting), resync.afterSync(layersWaiting)];
+const pendingBefore = resync.pending;
 await loadGeometryBuffer();
 
 describe("loadGeometryBuffer", () => {
@@ -65,8 +85,22 @@ describe("loadGeometryBuffer", () => {
     assert.deepEqual(beforeLoad, [
       { waits: true, derived: 0 },
       { waits: false, derived: 0 },
+      { waits: false, derived: 0 },
     ]);
     assert.equal(buildGeneratedGeometry(oneSquare, "buffer", 1000)?.features.length, 1);
+  });
+
+  it("waits only for features that can get a buffer", () => {
+    assert.deepEqual(waitsWithFeatures, [true, false, false]);
+  });
+});
+
+describe("BufferResync", () => {
+  it("syncs once after the load, and is not left pending when that fails", async () => {
+    assert.equal(pendingBefore, true);
+    await Promise.all(resynced);
+    assert.equal(resyncs, 1);
+    assert.equal(resync.pending, false);
   });
 });
 

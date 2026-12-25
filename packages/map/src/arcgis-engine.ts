@@ -667,6 +667,7 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
   getRenderStatus(): { pending: string[]; errors: string[] } {
     const pending: string[] = [];
     if (!this.view?.ready || this.view.updating) pending.push("ArcGIS map loading");
+    if (this.bufferResync.pending) pending.push("Buffer geometry");
     for (const entry of this.natives.values())
       for (const native of entry.layers)
         if (native.loadStatus === "failed" && native.loadError && !isAbortError(native.loadError)) {

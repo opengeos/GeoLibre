@@ -31,7 +31,7 @@ import {
   styleValuesEqual,
   syncLayer,
 } from "./layer-sync";
-import { createBufferResync } from "./derived-geometry";
+import { BufferResync } from "./derived-geometry";
 import { MIN_LAYER_ZOOM } from "./layer-sync-common";
 import { isExternalNativeLayer } from "./layer-sync-external";
 import { isVectorControlLayer } from "./layer-sync-external-paint";
@@ -203,7 +203,7 @@ export class MapControllerLayers extends MapControllerStyle {
 
   private pendingNativeFilterHandler: (() => void) | null = null;
 
-  private readonly resyncBuffers = createBufferResync(() => {
+  protected readonly bufferResync = new BufferResync(() => {
     this.resetLayerSyncCache();
     this.syncLayers(this.syncedLayers);
   });
@@ -1004,7 +1004,7 @@ export class MapControllerLayers extends MapControllerStyle {
     this.syncLayerControlState();
     this.syncClusterZoomListener(layers);
     this.syncPendingNativeFilterListener(layers);
-    this.resyncBuffers(layers);
+    void this.bufferResync.afterSync(layers);
   }
 
   /**

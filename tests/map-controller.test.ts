@@ -225,6 +225,8 @@ function makeFakeMap(initialBasemapLayers: string[] = ["basemap-bg"]): {
     setTransformConstrain: record("setTransformConstrain"),
     setProjection: record("setProjection"),
     isMoving: () => moving,
+    loaded: () => true,
+    areTilesLoaded: () => true,
     flyTo: record("flyTo"),
     fitBounds: record("fitBounds"),
     cameraForBounds: (...args: unknown[]) => {
@@ -1212,8 +1214,10 @@ describe("MapController basemap controls", () => {
     );
     // Buffers are drawn once their code is loaded, with no change to the layers.
     assert.ok(!fake.layers.has("layer-l1-generator-fill"));
+    assert.ok(controller.getRenderStatus().pending.includes("Buffer geometry"));
     await loadGeometryBuffer();
     await new Promise(setImmediate);
+    assert.ok(!controller.getRenderStatus().pending.includes("Buffer geometry"));
     const derived = [...fake.layers.keys()].filter((id) => /-generator-|-inverted-/.test(id));
     assert.deepEqual(derived.sort(), [
       "layer-l0-generator-arrow",

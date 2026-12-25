@@ -7,10 +7,11 @@
  * MapLibre's addSource/addLayer through the same `syncLayer()` used by the
  * full app.
  */
-import type { GeoLibreLayer } from "@geolibre/core";
+import { styleValue, type GeoLibreLayer } from "@geolibre/core";
 import type * as maplibregl from "maplibre-gl";
-import { createBufferResync } from "./derived-geometry";
+import { BufferResync } from "./derived-geometry";
 import { externalSourceIdsFor, removeLayerFromMap, syncLayer } from "./layer-sync";
+import { generatorSourceId, invertedSourceId, labelSourceId, sourceId } from "./style-layer-ids";
 import { installMapTransformCompat as _installMapTransformCompat } from "./map-transform-compat";
 export { installMapTransformCompat } from "./map-transform-compat";
 
@@ -25,6 +26,16 @@ export interface LayerSync {
   dispose(): void;
 }
 
+/** Syncs `layer` where it stands in the stack, below whatever is drawn above it now. */
+function syncLayerInPlace(map: maplibregl.Map, layer: GeoLibreLayer): void {
+  const sources = new Set(
+    [sourceId, labelSourceId, invertedSourceId, generatorSourceId].map((id) => id(layer.id)),
+  );
+  const order = map.getLayersOrder();
+  const top = order.map((id) => sources.has(map.getLayer(id)?.source ?? "")).lastIndexOf(true);
+  syncLayer(map, layer, top < 0 ? undefined : order[top + 1]);
+}
+
 /**
  * Reapplies the input order among synchronized layers. Unlike MapController,
  * this headless sync does not compute style-layer anchors, so it cannot preserve
@@ -32,8 +43,10 @@ export interface LayerSync {
  */
 export function createLayerSync(map: maplibregl.Map): LayerSync {
   let synced: GeoLibreLayer[] = [];
-  const resyncBuffers = createBufferResync(() => {
-    for (const layer of synced) syncLayer(map, layer);
+  const bufferResync = new BufferResync(() => {
+    for (const layer of synced) {
+      if (styleValue(layer.style, "geometryGenerator") === "buffer") syncLayerInPlace(map, layer);
+    }
   });
 
   return {
@@ -74,7 +87,7 @@ export function createLayerSync(map: maplibregl.Map): LayerSync {
 
       for (const layer of layers) syncLayer(map, layer);
       synced = [...layers];
-      resyncBuffers(synced);
+      void bufferResync.afterSync(synced);
     },
     dispose() {
       for (const layer of synced) removeLayerFromMap(map, layer.id, layer);

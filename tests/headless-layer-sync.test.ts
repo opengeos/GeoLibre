@@ -175,15 +175,23 @@ describe("createLayerSync", () => {
     };
     const kept = makeMapStub();
     const disposed = makeMapStub();
-    createLayerSync(kept.map as never).sync([layer]);
+    createLayerSync(kept.map as never).sync([layer, tileLayer("above")]);
+    // Something the caller puts between the two layers.
+    kept.map.addLayer({ id: "own" }, "layer-above-raster");
     const sync = createLayerSync(disposed.map as never);
     sync.sync([layer]);
     sync.dispose();
-    const buffers = () => kept.order().filter((id) => id.includes("-generator-"));
-    assert.deepEqual(buffers(), []);
+    const points = kept.order().slice(0, -2);
+    assert.ok(points.length > 0);
+    assert.deepEqual(kept.order().slice(-2), ["own", "layer-above-raster"]);
     await loadGeometryBuffer();
     await new Promise(setImmediate);
-    assert.deepEqual(buffers(), ["layer-points-generator-fill", "layer-points-generator-line"]);
+    // The buffers join their layer, under all that is drawn above it.
+    assert.deepEqual(kept.order().slice(-2), ["own", "layer-above-raster"]);
+    assert.deepEqual(
+      kept.order().slice(0, -2).sort(),
+      [...points, "layer-points-generator-fill", "layer-points-generator-line"].sort(),
+    );
     assert.deepEqual(disposed.order(), []);
   });
 

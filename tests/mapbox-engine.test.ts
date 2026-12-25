@@ -490,8 +490,10 @@ describe("MapboxEngine.syncLayers", () => {
     engine.syncLayers([geojsonLayer({ style, geojson })]);
     const buffers = () => map.layers.filter(({ id }) => /-generator-/.test(String(id))).length;
     assert.equal(buffers(), 0);
+    assert.ok(engine.getRenderStatus().pending.includes("Buffer geometry"));
     await loadGeometryBuffer();
     await new Promise(setImmediate);
+    assert.ok(!engine.getRenderStatus().pending.includes("Buffer geometry"));
     assert.equal(buffers(), 2);
   });
   it("adds a GeoJSON source and its fill, line and circle layers", () => {

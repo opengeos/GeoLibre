@@ -59,7 +59,7 @@ import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { ensureGeneratedImageHandler } from "./generated-images";
 import { installSelectionDragGuard } from "./selection-drag-guard";
 import { hasZoomDependentClusterFilter } from "./cluster-input";
-import { createBufferResync } from "./derived-geometry";
+import { BufferResync } from "./derived-geometry";
 import { resolveTextFontFromStyleLayers } from "./text-font";
 import {
   EDGE_LENGTH_LAYER_ID,
@@ -218,6 +218,7 @@ export class MapboxEngine implements MapEngine {
   private plans = new Map<string, MapboxLayerPlan>();
   private previous = new Map<string, GeoLibreLayer>();
   private errors = new Map<string, string>();
+  private readonly bufferResync = new BufferResync(() => this.syncLayers(this.layers));
   /** The nullable paint GeoLibre wrote on plugin native layers (see OwnedPaintResets). */
   private readonly ownedPaintResets = new OwnedPaintResets();
   private basemap: mapboxgl.LayerSpecification[] = [];
@@ -835,15 +836,13 @@ export class MapboxEngine implements MapEngine {
     // The side labels are in the scale bar's unit system.
     if (this.edgeLengthsEnabled && this.highlightedFeatures.length > 0) this.syncEdgeLengths();
   }
-  private readonly resyncBuffers = createBufferResync(() => this.syncLayers(this.layers));
-
   syncLayers(layers: GeoLibreLayer[]): void {
     this.layers = layers;
     const map = this.map;
     this.syncPending = true;
     if (!map?.isStyleLoaded()) return;
     this.syncPending = false;
-    this.resyncBuffers(layers);
+    void this.bufferResync.afterSync(layers);
     const ids = new Set(layers.map((layer) => layer.id));
     for (const id of this.plans.keys()) if (!ids.has(id)) this.removeLayer(id);
     // A control-rendered row that leaves the store mid-story gets its paint
@@ -1861,10 +1860,10 @@ export class MapboxEngine implements MapEngine {
     return this.surface;
   }
   getRenderStatus(): { pending: string[]; errors: string[] } {
-    return {
-      pending: !this.map?.loaded() || !this.map.areTilesLoaded() ? ["Mapbox map loading"] : [],
-      errors: [...this.errors.values()],
-    };
+    const pending: string[] = [];
+    if (!this.map?.loaded() || !this.map.areTilesLoaded()) pending.push("Mapbox map loading");
+    if (this.bufferResync.pending) pending.push("Buffer geometry");
+    return { pending, errors: [...this.errors.values()] };
   }
   captureImage(): Promise<Blob> {
     return captureEngineImage(this);

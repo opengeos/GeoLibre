@@ -40,34 +40,60 @@ export function loadGeometryBuffer(): Promise<void> {
   ));
 }
 
-/** Whether `style` draws buffers and {@link loadGeometryBuffer} has not resolved yet. */
-export function awaitsGeometryBuffer(style: LayerStyle): boolean {
-  return (
-    !bufferGeometry &&
-    styleValue(style, "geometryGenerator") === "buffer" &&
-    (styleValue(style, "geometryGeneratorBufferDistance") !== 0 ||
-      styleValue(style, "geometryGeneratorBufferProperty").trim() !== "")
-  );
+/** Whether these settings can give any buffer: a distance, or a field that supplies it. */
+function drawsBuffers(distance: number, property: string): boolean {
+  return (Number.isFinite(distance) && distance !== 0) || property.trim() !== "";
 }
 
 /**
- * Give a layer sync its buffers once they can be derived: the returned function
- * takes the layers just synced, and `resync` runs after the load they wait for.
+ * Whether `style` draws buffers and {@link loadGeometryBuffer} has not resolved
+ * yet. With the layer's `collection`, only when it has features to buffer.
  */
-export function createBufferResync(resync: () => void): (layers: GeoLibreLayer[]) => void {
-  let waiting = false;
-  return (layers) => {
-    if (waiting || !layers.some((layer) => layer.geojson && awaitsGeometryBuffer(layer.style)))
+export function awaitsGeometryBuffer(style: LayerStyle, collection?: FeatureCollection): boolean {
+  return (
+    !bufferGeometry &&
+    styleValue(style, "geometryGenerator") === "buffer" &&
+    drawsBuffers(
+      styleValue(style, "geometryGeneratorBufferDistance"),
+      styleValue(style, "geometryGeneratorBufferProperty"),
+    ) &&
+    (!collection ||
+      (collection.features.length <= MAX_DERIVED_FEATURES &&
+        collection.features.some((feature) => feature.geometry)))
+  );
+}
+
+/** Gives a layer sync its buffers once their code is loaded. */
+export class BufferResync {
+  private loading = false;
+
+  /** @param resync - Syncs the layers again, with the buffers. */
+  constructor(private readonly resync: () => void) {}
+
+  /** Whether buffers are still to be drawn: a map capture waits for them. */
+  get pending(): boolean {
+    return this.loading;
+  }
+
+  /** Called with the layers just synced. Loads the code if one of them waits for it. */
+  async afterSync(layers: readonly GeoLibreLayer[]): Promise<void> {
+    if (this.loading || !layers.some((layer) => awaitsGeometryBuffer(layer.style))) return;
+    this.loading = true;
+    try {
+      await loadGeometryBuffer();
+    } catch (error) {
+      this.loading = false;
+      console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
       return;
-    waiting = true;
-    loadGeometryBuffer()
-      .finally(() => {
-        waiting = false;
-      })
-      .then(resync, (error: unknown) => {
-        console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
-      });
-  };
+    }
+    try {
+      this.resync();
+    } catch (error) {
+      console.error("[GeoLibre] The layers could not be synced with their buffers", error);
+    } finally {
+      this.loading = false;
+    }
+  }
 }
 
 /**
@@ -318,7 +344,7 @@ export function buildGeneratedGeometry(
   const property = type === "buffer" ? bufferProperty.trim() : "";
   // A zero flat distance buffers nothing — unless a field supplies the real
   // distances, in which case it is only the fallback for unreadable values.
-  if (type === "buffer" && distance === 0 && !property) return EMPTY;
+  if (type === "buffer" && !drawsBuffers(distance, property)) return EMPTY;
   // Not cached, so the sync after the load derives it.
   if (type === "buffer" && !bufferGeometry) return EMPTY;
   // The active ellipsoid is part of the buffer's identity: switching bodies

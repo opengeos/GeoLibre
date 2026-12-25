@@ -321,7 +321,10 @@ export function geometryGeneratorLegendParts(
   // the synchronous safety cap. Buffers whose code is still loading are listed:
   // they are on their way to the map.
   const derived = generatedGeometryForStyle(layer.geojson, layer.style);
-  if (!derived || (derived.features.length === 0 && !awaitsGeometryBuffer(layer.style)))
+  if (
+    !derived ||
+    (derived.features.length === 0 && !awaitsGeometryBuffer(layer.style, layer.geojson))
+  )
     return null;
 
   const label = options.labels?.[generator] ?? DEFAULT_GEOMETRY_GENERATOR_LEGEND_LABELS[generator];

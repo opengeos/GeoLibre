@@ -790,11 +790,11 @@ export class MapController extends MapControllerHighlight implements MapEngine {
   getRenderStatus(): { pending: string[]; errors: string[] } {
     const map = this.map;
     if (!map) return { pending: [], errors: ["The map is not available"] };
-    return {
-      pending:
-        map.loaded() && map.areTilesLoaded() && !map.isMoving() ? [] : ["Map tiles and camera"],
-      errors: [],
-    };
+    const pending: string[] = [];
+    if (!map.loaded() || !map.areTilesLoaded() || map.isMoving())
+      pending.push("Map tiles and camera");
+    if (this.bufferResync.pending) pending.push("Buffer geometry");
+    return { pending, errors: [] };
   }
 
   captureImage(): Promise<Blob> {
