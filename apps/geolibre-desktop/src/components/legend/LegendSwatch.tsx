@@ -6,7 +6,12 @@
  * Adapted from the GeoLens viewer legend design (Apache-2.0) to GeoLibre's
  * layer model.
  */
-import { drawMarkerPath, resolveSvgSource, type MarkerShape } from "@geolibre/core";
+import {
+  drawMarkerPath,
+  resolveSvgSource,
+  VALUE_ARROW_EDGE,
+  type MarkerShape,
+} from "@geolibre/core";
 import { Image as RasterIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { LayerSwatchShape } from "../../lib/layer-swatch";
@@ -27,6 +32,8 @@ const OUTLINE = "rgba(107,114,128,0.6)";
  */
 const MAX_SWATCH_RADIUS = 24;
 const MAX_SWATCH_STROKE = 8;
+/** The radius for a marker, so that an arrow of the default length fits with its light edge. */
+const MAX_MARKER_RADIUS = MAX_SWATCH_RADIUS + VALUE_ARROW_EDGE;
 
 /**
  * The scale that fits an entry's largest proportional symbol into the legend.
@@ -150,7 +157,7 @@ export function MarkerSwatch({
   const style = opacity < 1 ? { opacity } : undefined;
   // The map draws a marker at the diameter its proportional radius spans, so
   // the chip box is 2×radius after the entry's shared fit-to-legend scale.
-  const scale = size !== undefined ? swatchScale(maxSize, size, MAX_SWATCH_RADIUS) : 1;
+  const scale = size !== undefined ? swatchScale(maxSize, size, MAX_MARKER_RADIUS) : 1;
   const box = size !== undefined ? Math.max(4, Math.round(size * scale * 2)) : MARKER_CHIP_SIZE;
   // One column width per entry, so labels stay aligned when rows differ in size.
   const boxWidth =
