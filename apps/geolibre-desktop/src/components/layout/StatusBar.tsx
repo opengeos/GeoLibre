@@ -25,7 +25,7 @@ import { autosavePausedMessage } from "../../lib/autosave-status";
 import { useMapCrsLabel } from "../../hooks/useMapCrsLabel";
 import type { StatusReadoutField } from "../../lib/status-readout-editor";
 import { EditOutboxStatus } from "./EditOutboxStatus";
-import { StatusReadoutEditor } from "./StatusReadoutEditor";
+import { MountWhenOpened, StatusReadoutEditor } from "./toolbar/LazyDialogs";
 import { useDiagnosticsCounts } from "../../lib/diagnostics";
 
 function StatusBarDiagnosticsButton({
@@ -345,19 +345,21 @@ export function StatusBar({
           {t("statusBar.pitch")}: {mapView.pitch.toFixed(1)}°
         </button>
       </div>
-      <StatusReadoutEditor
-        open={editorOpen}
-        activeField={activeField}
-        focusRequestKey={focusRequestKey}
-        onClose={closeEditor}
-        triggerContainerRef={readoutGroupRef}
-        engineRef={engineRef}
-        coordinateFormat={coordinateFormat}
-        coordinateEpsgCode={coordinateEpsgCode}
-        projected={projected}
-        scaleUnit={scaleUnit}
-        onChangeCoordinateFormat={handleChangeCoordinateFormat}
-      />
+      <MountWhenOpened open={editorOpen}>
+        <StatusReadoutEditor
+          open={editorOpen}
+          activeField={activeField}
+          focusRequestKey={focusRequestKey}
+          onClose={closeEditor}
+          triggerContainerRef={readoutGroupRef}
+          engineRef={engineRef}
+          coordinateFormat={coordinateFormat}
+          coordinateEpsgCode={coordinateEpsgCode}
+          projected={projected}
+          scaleUnit={scaleUnit}
+          onChangeCoordinateFormat={handleChangeCoordinateFormat}
+        />
+      </MountWhenOpened>
       {compact ? null : (
         <span className="min-w-0 flex-1 truncate">
           {t("statusBar.bbox")}: {bboxText}

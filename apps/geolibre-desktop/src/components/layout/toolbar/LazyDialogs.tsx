@@ -7,8 +7,8 @@ import { notify } from "../../../lib/notify";
 // closed stay static imports in TopToolbar: Field Collection restores its
 // session pill from a device preference on mount. Settings and Processing
 // render their own toolbar button, so they load through useDeferredMenu instead.
-// StoryMapPanel is mounted by DesktopShellDialogs, not the toolbar; it lives here
-// to share loadLazyDialog's chunk-failure handling.
+// The story map, offline map and status bar components are mounted elsewhere; they
+// live here to share loadLazyDialog's chunk-failure handling.
 
 /**
  * Resolves a dialog chunk to the module shape `React.lazy` expects, falling
@@ -61,6 +61,11 @@ export const AddSpaceborneLidarDialog = lazy(() =>
     import("../AddSpaceborneLidarDialog").then((m) => m.AddSpaceborneLidarDialog),
   ),
 );
+export const BasemapExtractPanel = lazy(() =>
+  loadLazyDialog("BasemapExtractPanel", () =>
+    import("../BasemapExtractPanel").then((m) => m.BasemapExtractPanel),
+  ),
+);
 export const CommandPalette = lazy(() =>
   loadLazyDialog("CommandPalette", () =>
     import("../../command/CommandPalette").then((m) => m.CommandPalette),
@@ -96,6 +101,11 @@ export const NewProjectDialog = lazy(() =>
     import("../NewProjectDialog").then((m) => m.NewProjectDialog),
   ),
 );
+export const OfflineDataPackagePanel = lazy(() =>
+  loadLazyDialog("OfflineDataPackagePanel", () =>
+    import("../OfflineDataPackagePanel").then((m) => m.OfflineDataPackagePanel),
+  ),
+);
 export const PerFeatureExportDialog = lazy(() =>
   loadLazyDialog("PerFeatureExportDialog", () =>
     import("../PerFeatureExportDialog").then((m) => m.PerFeatureExportDialog),
@@ -129,9 +139,19 @@ export const ShareProjectDialog = lazy(() =>
     import("../ShareProjectDialog").then((m) => m.ShareProjectDialog),
   ),
 );
+export const StatusReadoutEditor = lazy(() =>
+  loadLazyDialog("StatusReadoutEditor", () =>
+    import("../StatusReadoutEditor").then((m) => m.StatusReadoutEditor),
+  ),
+);
 export const StoryMapPanel = lazy(() =>
   loadLazyDialog("StoryMapPanel", () =>
     import("../../storymap/StoryMapPanel").then((m) => m.StoryMapPanel),
+  ),
+);
+export const StoryMapPresenter = lazy(() =>
+  loadLazyDialog("StoryMapPresenter", () =>
+    import("../../storymap/StoryMapPresenter").then((m) => m.StoryMapPresenter),
   ),
 );
 

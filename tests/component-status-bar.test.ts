@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { createElement } from "react";
 import { MAP_DISPLAY_CRS_EVENT } from "@geolibre/core";
 import type { FlyToCamera, MapEngine } from "@geolibre/map";
@@ -82,6 +82,15 @@ async function flushAsync() {
 }
 
 describe("StatusBar editable readout", () => {
+  // The editor is fetched the first time it opens. The tests below find it loaded.
+  before(async () => {
+    const { unmount } = renderStatusBar(createFakeEngine().engine);
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+    await screen.findByTestId("status-readout-editor");
+    unmount();
+  });
+
   it("opens the editor on click for each readout and preserves live readout inspection", () => {
     const { engine } = createFakeEngine();
     renderStatusBar(engine);

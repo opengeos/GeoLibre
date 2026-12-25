@@ -182,6 +182,19 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  for (const implementation of [
+    "layout/BasemapExtractPanel.tsx",
+    "layout/OfflineDataPackagePanel.tsx",
+    "layout/StatusReadoutEditor.tsx",
+    "storymap/StoryMapPresenter.tsx",
+  ]) {
+    it(`loads ${implementation} only when it opens`, () => {
+      const file = path.join(root, "apps/geolibre-desktop/src/components", implementation);
+      assert.ok(existsSync(file));
+      assert.equal(firstViewGraph().includes(file), false);
+    });
+  }
+
   it("loads raster conversion only from a raster conversion callback", () => {
     const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);

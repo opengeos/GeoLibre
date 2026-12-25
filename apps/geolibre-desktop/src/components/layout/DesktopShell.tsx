@@ -78,8 +78,7 @@ import { FloorPickerPanel } from "../floor-picker/FloorPickerPanel";
 import { MapLegendPanel } from "../legend/MapLegendPanel";
 import { OverviewMapPanel } from "./OverviewMapPanel";
 import { RasterSubsetPanel } from "./RasterSubsetPanel";
-import { BasemapExtractPanel } from "./BasemapExtractPanel";
-import { OfflineDataPackagePanel } from "./OfflineDataPackagePanel";
+import { BasemapExtractPanel, OfflineDataPackagePanel } from "./toolbar/LazyDialogs";
 import { ensureOfflineDataPackageProtocol } from "../../lib/offline-data-package-protocol";
 import { TerrainSettingsDialog } from "./TerrainSettingsDialog";
 import { LineOfSightPanel } from "./LineOfSightPanel";
@@ -940,18 +939,26 @@ export function DesktopShell({
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
                   />
-                  <BasemapExtractPanel
-                    open={basemapExtractOpen}
-                    onClose={() => setBasemapExtractOpen(false)}
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
-                  <OfflineDataPackagePanel
-                    open={offlineDataPackageOpen}
-                    onClose={() => setOfflineDataPackageOpen(false)}
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
+                  <MountWhenOpened isOpen={() => basemapExtractOpen}>
+                    <Suspense fallback={null}>
+                      <BasemapExtractPanel
+                        open={basemapExtractOpen}
+                        onClose={() => setBasemapExtractOpen(false)}
+                        mapControllerRef={mapControllerRef}
+                        mapReadyGeneration={mapReadyGeneration}
+                      />
+                    </Suspense>
+                  </MountWhenOpened>
+                  <MountWhenOpened isOpen={() => offlineDataPackageOpen}>
+                    <Suspense fallback={null}>
+                      <OfflineDataPackagePanel
+                        open={offlineDataPackageOpen}
+                        onClose={() => setOfflineDataPackageOpen(false)}
+                        mapControllerRef={mapControllerRef}
+                        mapReadyGeneration={mapReadyGeneration}
+                      />
+                    </Suspense>
+                  </MountWhenOpened>
                   <SilentErrorBoundary label="Empty canvas launcher">
                     <EmptyCanvasLauncher
                       mapControllerRef={mapControllerRef}
