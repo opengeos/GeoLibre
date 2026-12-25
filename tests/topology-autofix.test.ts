@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId, type GeoLibreLayer } from "@geolibre/core";
 import {
   fillPolygonGaps,
   fillPolygonGapsTool,
@@ -99,12 +99,24 @@ const POINT: Feature = {
 };
 
 describe("polygonGeodesicArea", () => {
-  it("matches the spherical area of a one-degree cell at the equator", () => {
-    // Exact spherical cell area: R^2 * dLng * (sin(lat1) - sin(lat0)).
-    const R = 6371008.8;
-    const expected = R * R * (Math.PI / 180) * Math.sin(Math.PI / 180);
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  it("matches the geodesic area of a one-degree cell at the equator", () => {
+    // GeographicLib's area of this cell on WGS84.
+    const expected = 12308778361.469;
     const area = polygonGeodesicArea(rect(0, 0, 1, 1).geometry);
-    assert.ok(Math.abs(area - expected) / expected < 1e-9, `${area} vs ${expected}`);
+    assert.ok(Math.abs(area - expected) < 1, `${area} vs ${expected}`);
+  });
+
+  it("measures on the active body", () => {
+    setActiveEllipsoidId("moon");
+    // The Moon is a sphere: R^2 * dLng * (sin(lat1) - sin(lat0)). The cell is
+    // small enough for its geodesic edges to follow the parallels.
+    const R = 1737400;
+    const cell = 0.01 * (Math.PI / 180);
+    const expected = R * R * cell * Math.sin(cell);
+    const area = polygonGeodesicArea(rect(0, 0, 0.01, 0.01).geometry);
+    assert.ok(Math.abs(area - expected) / expected < 1e-6, `${area} vs ${expected}`);
   });
 
   it("subtracts holes", () => {
@@ -264,6 +276,8 @@ describe("fillPolygonGaps", () => {
 });
 
 describe("autofix tools", () => {
+  afterEach(() => setActiveEllipsoidId("earth"));
+
   it("fix-polygon-overlaps adds a repaired layer", async () => {
     const { ctx, results, logs } = ctxFor(fcOf(A, B), { rule: "largest" });
     await fixPolygonOverlapsTool.run(ctx);
@@ -286,6 +300,18 @@ describe("autofix tools", () => {
     await fillPolygonGapsTool.run(ctx);
     assert.equal(results.length, 1);
     assert.equal(planarArea(byName(results[0].geojson, "left")), 4);
+  });
+
+  it("fill-polygon-gaps compares the maximum gap area on the active body", async () => {
+    setActiveEllipsoidId("moon");
+    // The 1x2 degree gap is about 1,838 km2 on the Moon and 24,600 km2 on Earth.
+    const fill = async (maxArea: number) => {
+      const { ctx, results } = ctxFor(fcOf(BOTTOM, TOP, LEFT, RIGHT_LOW, RIGHT_HIGH), { maxArea });
+      await fillPolygonGapsTool.run(ctx);
+      return results.length;
+    };
+    assert.equal(await fill(1.9e9), 1);
+    assert.equal(await fill(1.8e9), 0);
   });
 });
 

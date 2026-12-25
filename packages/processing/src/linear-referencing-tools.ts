@@ -22,9 +22,13 @@ import type {
   Position,
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  centralAngle,
+  geodesicDistance,
+  geodesicLength,
+  geodesicRadiusBounds,
+} from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm, ProcessingContext } from "./types";
-
-const EARTH_RADIUS_M = 6371008.8;
 
 /** Length units a measure can be expressed in, as metres per unit. */
 export const MEASURE_UNITS = {
@@ -35,17 +39,6 @@ export const MEASURE_UNITS = {
 } as const;
 
 export type MeasureUnit = keyof typeof MEASURE_UNITS;
-
-/** Great-circle distance between two positions in metres (haversine). */
-export function haversineMeters(a: Position, b: Position): number {
-  const toRad = Math.PI / 180;
-  const dLat = (b[1] - a[1]) * toRad;
-  const dLng = (b[0] - a[0]) * toRad;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a[1] * toRad) * Math.cos(b[1] * toRad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
 
 /**
  * The M value of a position, or undefined when it carries none.
@@ -82,13 +75,9 @@ function partsToGeometry(parts: Position[][]): LineString | MultiLineString {
     : { type: "MultiLineString", coordinates: parts };
 }
 
-/** Total geodesic length of line parts, in metres. */
+/** Total geodesic length of line parts on the active body, in metres. */
 function partsLength(parts: Position[][]): number {
-  let total = 0;
-  for (const part of parts) {
-    for (let i = 0; i + 1 < part.length; i++) total += haversineMeters(part[i], part[i + 1]);
-  }
-  return total;
+  return parts.reduce((total, part) => total + geodesicLength(part), 0);
 }
 
 /**
@@ -117,7 +106,7 @@ export function measureLine(
   let walked = 0;
   const measured = parts.map((part) =>
     part.map((position, i) => {
-      if (i > 0) walked += haversineMeters(part[i - 1], position);
+      if (i > 0) walked += geodesicDistance(part[i - 1], position);
       const m = scaled
         ? options.fromMeasure! +
           (total === 0 ? 0 : walked / total) * (options.toMeasure! - options.fromMeasure!)
@@ -166,7 +155,10 @@ export function locatePointOnRoute(route: Geometry | null, point: Position): Rou
 function locatePointInParts(parts: Position[][] | null, point: Position): RouteLocation | null {
   if (!parts) return null;
   const kx = Math.cos((point[1] * Math.PI) / 180);
-  let best: RouteLocation | null = null;
+  // The nearest point is picked by the central angle, which is cheap; only its
+  // distance is measured on the ellipsoid.
+  let bestAngle = Infinity;
+  let best: { measure: number; point: Position } | null = null;
   for (const part of parts) {
     for (let i = 0; i + 1 < part.length; i++) {
       const a = part[i];
@@ -180,17 +172,18 @@ function locatePointInParts(parts: Position[][] | null, point: Position): RouteL
       const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSq));
       const lng = a[0] + t * longitudeSpan;
       const lat = a[1] + t * (b[1] - a[1]);
-      const distance = haversineMeters(point, [lng, lat]);
-      if (best && distance >= best.distance) continue;
+      const angle = centralAngle(point, [lng, lat]);
+      if (best && angle >= bestAngle) continue;
+      bestAngle = angle;
       const ma = getMeasure(a)!;
       const mb = getMeasure(b)!;
       const za = a[2] ?? 0;
       const zb = b[2] ?? 0;
       const measure = ma + t * (mb - ma);
-      best = { measure, distance, point: [lng, lat, za + t * (zb - za), measure] };
+      best = { measure, point: [lng, lat, za + t * (zb - za), measure] };
     }
   }
-  return best;
+  return best && { ...best, distance: geodesicDistance(point, best.point) };
 }
 
 /**
@@ -547,6 +540,8 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
     }
     const routeIdField = (ctx.parameters.routeIdField as string | undefined) || undefined;
     const radius = Math.max(0, Number(ctx.parameters.radius ?? 50) || 0);
+    // The search radius in degrees of latitude, at least.
+    const pad = radius / ((geodesicRadiusBounds().min * Math.PI) / 180);
     const allRoutes = Boolean(ctx.parameters.allRoutes);
     const routes = [...collectRoutes(routesLayer.geojson, routeIdField, ctx.log).values()].flat();
     const features: Feature[] = [];
@@ -566,7 +561,6 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
       for (const position of positions) {
         const hits: { route: string; location: RouteLocation; position: Position }[] = [];
         for (const route of routes) {
-          const pad = radius / ((EARTH_RADIUS_M * Math.PI) / 180);
           const [west, south, east, north] = route.bounds;
           if (position[1] < south - pad || position[1] > north + pad) continue;
           const lat = Math.max(Math.abs(position[1]), Math.abs(south), Math.abs(north));

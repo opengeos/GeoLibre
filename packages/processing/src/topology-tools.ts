@@ -30,6 +30,7 @@ import type {
   Position,
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
+import { geodesicDistance, geodesicRingArea } from "@geolibre/core/geodesic";
 import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 // Mirrors the same helper in vector-tools.ts, h3-tools.ts and registry.ts;
@@ -652,28 +653,11 @@ export const fixTopologyTool: ProcessingAlgorithm = {
 type PolygonFeature = Feature<Polygon | MultiPolygon>;
 type BBox = [number, number, number, number];
 
-/** WGS84 mean radius used by `@turf/area`, so areas match the other vector tools. */
-const EARTH_RADIUS_M = 6371008.8;
-
-function ringGeodesicArea(ring: Position[]): number {
-  // Spherical excess formula (Chamberlain and Duquette), as in @turf/area.
-  const n = ring.length;
-  if (n <= 2) return 0;
-  let total = 0;
-  for (let i = 0; i < n; i++) {
-    const lower = ring[i];
-    const middle = ring[(i + 1) % n];
-    const upper = ring[(i + 2) % n];
-    total += (((upper[0] - lower[0]) * Math.PI) / 180) * Math.sin((middle[1] * Math.PI) / 180);
-  }
-  return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
-}
-
 /**
- * Geodesic area of a polygon or multipolygon in square metres (holes
- * subtracted), using the same formula and earth radius as `@turf/area`.
+ * Geodesic area of a polygon or multipolygon in square metres on the active
+ * body (holes subtracted), measured like the Measure tool.
  *
- * @param geometry - A Polygon or MultiPolygon in WGS84 longitude/latitude.
+ * @param geometry - A Polygon or MultiPolygon in longitude/latitude.
  * @returns The area in square metres.
  */
 export function polygonGeodesicArea(geometry: Polygon | MultiPolygon): number {
@@ -681,7 +665,7 @@ export function polygonGeodesicArea(geometry: Polygon | MultiPolygon): number {
   let area = 0;
   for (const rings of polygons) {
     rings.forEach((ring, index) => {
-      area += index === 0 ? ringGeodesicArea(ring) : -ringGeodesicArea(ring);
+      area += index === 0 ? geodesicRingArea(ring) : -geodesicRingArea(ring);
     });
   }
   return Math.max(0, area);
@@ -889,17 +873,6 @@ function distanceToBoundary(p: Position, geometry: Polygon | MultiPolygon): numb
   return best;
 }
 
-/** Great-circle length of a segment in metres (haversine). */
-function segmentLengthM(a: Position, b: Position): number {
-  const toRad = Math.PI / 180;
-  const dLat = (b[1] - a[1]) * toRad;
-  const dLng = (b[0] - a[0]) * toRad;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a[1] * toRad) * Math.cos(b[1] * toRad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 /** Coordinate tolerance (degrees) for "this gap edge lies on that polygon's boundary". */
 const SHARED_EDGE_TOLERANCE = 1e-8;
 
@@ -1045,7 +1018,7 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
                 unassigned = true;
                 continue;
               }
-              shared.set(owner, (shared.get(owner) ?? 0) + segmentLengthM(a, b));
+              shared.set(owner, (shared.get(owner) ?? 0) + geodesicDistance(a, b));
             }
           }
         }
