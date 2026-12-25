@@ -105,6 +105,10 @@ const factories = new Map<string, GeneratedImageFactory>();
 const wiredMaps = new WeakSet<maplibregl.Map>();
 const activeMaps = new Set<WeakRef<maplibregl.Map>>();
 
+// Factories for whole families of ids that share a prefix; see
+// `registerGeneratedImageFamily`.
+const families = new Map<string, (id: string) => GeneratedImageResult | null>();
+
 // Bound the registry so a long session of custom-SVG editing (each distinct
 // markup hashes to a new id) can't grow it without limit. Built-in shapes and
 // patterns have low cardinality and stay well under this.
@@ -119,7 +123,28 @@ const MAX_GENERATED_IMAGE_FACTORIES = 512;
  * @returns The factory, or `undefined` when the id is not a generated image.
  */
 export function generatedImageFactory(id: string): GeneratedImageFactory | undefined {
-  return factories.get(id);
+  const factory = factories.get(id);
+  if (factory) return factory;
+  for (const [prefix, draw] of families) {
+    if (id.startsWith(prefix)) return () => draw(id);
+  }
+  return undefined;
+}
+
+/**
+ * Register one factory for every id that starts with `prefix`, for symbology
+ * that builds its image ids per feature, in an expression. Listing each id with
+ * {@link registerGeneratedImage} would let a few such layers fill the registry
+ * and push other layers' images out of it.
+ *
+ * @param prefix - What the family's ids start with.
+ * @param draw - Draws the image an id describes.
+ */
+export function registerGeneratedImageFamily(
+  prefix: string,
+  draw: (id: string) => GeneratedImageResult | null,
+): void {
+  families.set(prefix, draw);
 }
 
 /**
@@ -171,7 +196,7 @@ const TRANSPARENT_1X1 = new Uint8Array([0, 0, 0, 0]);
 
 function addGeneratedImage(map: maplibregl.Map, id: string): void | Promise<void> {
   if (map.hasImage(id)) return;
-  const factory = factories.get(id);
+  const factory = generatedImageFactory(id);
   if (!factory) {
     map.addImage(id, { width: 1, height: 1, data: TRANSPARENT_1X1 });
     return;
@@ -227,7 +252,7 @@ export function ensureGeneratedImageHandler(map: maplibregl.Map): void {
         ? (previous as (id: string) => void | Promise<void>)
         : undefined;
     map.setMissingStyleImageResolver((id) =>
-      factories.has(id) ? addGeneratedImage(map, id) : fallback?.(id),
+      generatedImageFactory(id) ? addGeneratedImage(map, id) : fallback?.(id),
     );
   } else {
     // Mapbox GL and older MapLibre versions still request images by event.

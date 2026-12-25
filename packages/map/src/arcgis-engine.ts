@@ -344,6 +344,7 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
       () => {
         if (!this.view) return;
         this.constrainSettledView();
+        this.turnBearingSymbols();
         const zoom = Math.round(viewZoom(this.view));
         if (zoom === this.compiledZoom) return;
         this.compiledZoom = zoom;

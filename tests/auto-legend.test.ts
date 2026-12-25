@@ -159,6 +159,106 @@ describe("buildAutoLegend — vector layers", () => {
     assert.ok(entry.rows.every((row) => row.color === "#ef4444"));
   });
 
+  it("adds value arrows with their pictures under a field caption", () => {
+    const [entry] = buildAutoLegend(
+      [
+        layer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 5000,
+          },
+        }),
+      ],
+      config(),
+      EN,
+    );
+
+    assert.equal(entry.headerSwatch?.color, DEFAULT_LAYER_STYLE.fillColor);
+    // A count of 10 is too small a share of 5000 to draw.
+    assert.deepEqual(entry.rows, []);
+
+    const [drawn] = buildAutoLegend(
+      [
+        layer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 10,
+            geometryGeneratorArrowMaxLength: 48,
+          },
+        }),
+      ],
+      config(),
+      EN,
+    );
+    assert.deepEqual(
+      drawn.rows.map((row) => [row.label, row.size, row.caption, row.generated]),
+      [
+        ["10", 24, "Arrows · count", true],
+        ["5", 12, undefined, true],
+      ],
+    );
+    assert.ok(drawn.rows.every((row) => row.marker?.shape === "custom" && row.marker.svg));
+
+    const [capped] = buildAutoLegend(
+      [
+        layer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 10,
+            geometryGeneratorArrowMaxLength: 200,
+          },
+        }),
+      ],
+      config(),
+      { ...EN, maxArrowLength: 99 },
+    );
+    assert.deepEqual(
+      capped.rows.map((row) => row.size),
+      [49.5, 24.75],
+    );
+  });
+
+  it("shows value arrows as solid as the map draws them, with small values in full", () => {
+    const [entry] = buildAutoLegend(
+      [
+        layer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          opacity: 0.8,
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            fillOpacity: 0.5,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 0.012,
+          },
+        }),
+      ],
+      config(),
+      { ...EN, locale: "de" },
+    );
+    assert.equal(entry.opacity, 0.4);
+    assert.deepEqual(
+      entry.rows.map((row) => [row.label, row.opacity]),
+      [
+        ["≥ 0,012", 0.8],
+        ["0,006", 0.8],
+      ],
+    );
+  });
+
   it("adds generated polygon types with their own fill and label", () => {
     for (const [geometryGenerator, expectedLabel] of [
       ["bounding-box", "Bounding boxes"],

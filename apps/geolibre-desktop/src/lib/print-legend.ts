@@ -8,10 +8,15 @@ import {
   generatorSizeRange,
   compileLayerFilters,
   isHexColor,
+  layerHasZCoordinates,
   normalizeHexColor,
   proportionalSizeRange,
   ruleBasedVisibilityFilter,
   styleValue,
+  valueArrowRotation,
+  valueArrowSettings,
+  valueArrowStep,
+  valueArrowSvg,
   type GeoLibreLayer,
   type GeometryGeneratorType,
   type LayerStyle,
@@ -20,9 +25,14 @@ import {
   type LegendItemOverride,
   type MarkerShape,
   type ProportionalSizeRange,
+  type ValueArrowSettings,
   type VectorStyleStop,
 } from "@geolibre/core";
-import { buildGeneratedGeometry } from "@geolibre/map/derived-geometry";
+import {
+  generatedGeometryForStyle,
+  VALUE_ARROW_VALUE_PROPERTY,
+} from "@geolibre/map/derived-geometry";
+import type { FeatureCollection } from "geojson";
 import type { LegendEntry, LegendMarker, LegendSwatch } from "./print-layout";
 
 /** Layer types styled as vectors (colored fills the legend can represent). */
@@ -59,12 +69,17 @@ export const DEFAULT_GEOMETRY_GENERATOR_LEGEND_LABELS: GeometryGeneratorLegendLa
   "bounding-box": "Bounding boxes",
   "convex-hull": "Convex hulls",
   buffer: "Buffers",
+  arrow: "Arrows",
 };
 
 /** Options shared by the Print Layout and on-map legend derivations. */
 export interface GeometryGeneratorLegendOptions {
   labels?: Partial<GeometryGeneratorLegendLabels>;
   formatValue?: (value: number) => string;
+  /** For the arrow values that `formatValue` would round too far. */
+  locale?: string;
+  /** Cap applied by the active renderer (e.g. ArcGIS's 99 px marker limit). */
+  maxArrowLength?: number;
 }
 
 /** Display-ready description of a geometry-generator symbol layer. */
@@ -128,7 +143,10 @@ export function legendSwatchesForLayer(
 
   if (isVectorStyledLayer(layer)) {
     const generator = geometryGeneratorLegendParts(layer, options);
-    const withGenerator = (base: LegendSwatch[]): LegendSwatch[] => {
+    const isHeatmap =
+      legendGeometryKind(layer) === "point" &&
+      styleValue(layer.style, "pointRenderer") === "heatmap";
+    const withGenerator = (base: LegendSwatch[], panelOffset?: number): LegendSwatch[] => {
       if (!generator) return base;
       // A formerly single-symbol entry becomes a grouped entry once the
       // generated geometry is appended. Give its otherwise-unlabelled base
@@ -136,11 +154,13 @@ export function legendSwatchesForLayer(
       const labelledBase = base.map((swatch) =>
         swatch.label === undefined ? { ...swatch, label: layer.name } : swatch,
       );
-      const generated = generator.swatches.map((swatch) => ({
+      const generated = generator.swatches.map((swatch, index) => ({
         ...swatch,
+        generated: true,
         label: generator.fieldLabel
           ? `${generator.label} (${generator.fieldLabel}): ${swatch.label ?? ""}`
           : generator.label,
+        ...(panelOffset !== undefined ? { panelRowIndex: panelOffset + index } : {}),
       }));
       return [...labelledBase, ...generated];
     };
@@ -181,49 +201,73 @@ export function legendSwatchesForLayer(
       // panel row is its stop index.
       const ramp = withPanelRowIndices(rampSwatches(displayedStops, mode), displayedIndices);
       const classProperty = styleValue(layer.style, "vectorStyleProperty");
+      const panelClassCount = Math.min(stops.length, MAX_CATEGORY_SWATCHES);
       // Same field classified and sized: merge sizes into the class rows so the
       // print legend matches the on-map auto-legend (one block, not two).
       if (sizeRange && mode === "graduated" && sizeRange.property === classProperty) {
-        return withGenerator([
-          ...sizeClassSwatches(ramp, displayedStops, sizeRange, sizeMarker),
-          ...diagrams,
-        ]);
+        return withGenerator(
+          [...sizeClassSwatches(ramp, displayedStops, sizeRange, sizeMarker), ...diagrams],
+          isHeatmap ? diagrams.length : panelClassCount + diagrams.length,
+        );
       }
-      return withGenerator([
-        ...ramp,
-        ...(sizeRange
-          ? proportionalSizeSwatches(sizeRange, sizeRampColor(ramp, layer.style), sizeMarker)
-          : []),
-        ...diagrams,
-      ]);
+      return withGenerator(
+        [
+          ...ramp,
+          ...(sizeRange
+            ? proportionalSizeSwatches(sizeRange, sizeRampColor(ramp, layer.style), sizeMarker)
+            : []),
+          ...diagrams,
+        ],
+        isHeatmap ? diagrams.length : panelClassCount + (sizeRange ? 3 : 0) + diagrams.length,
+      );
     }
     if (mode === "rule-based") {
       const swatches = ruleSwatches(layer);
       if (swatches.length > 0) {
-        return withGenerator([
-          ...swatches,
-          ...(sizeRange
-            ? proportionalSizeSwatches(sizeRange, sizeRampColor(swatches, layer.style), sizeMarker)
-            : []),
-          ...diagrams,
-        ]);
+        const { rules, elseRule } = effectiveVectorRules(layer.style);
+        const panelRuleCount =
+          Math.min(rules.length, MAX_CATEGORY_SWATCHES) +
+          (elseRule && isHexColor(elseRule.color) ? 1 : 0);
+        return withGenerator(
+          [
+            ...swatches,
+            ...(sizeRange
+              ? proportionalSizeSwatches(
+                  sizeRange,
+                  sizeRampColor(swatches, layer.style),
+                  sizeMarker,
+                )
+              : []),
+            ...diagrams,
+          ],
+          isHeatmap ? diagrams.length : panelRuleCount + (sizeRange ? 3 : 0) + diagrams.length,
+        );
       }
     }
+    const singlePanelOffset =
+      mode === "expression"
+        ? undefined
+        : isHeatmap
+          ? diagrams.length
+          : (sizeRange ? 3 : 0) + diagrams.length;
     // Single symbology with proportional sizing: the size ramp IS the legend.
     if (sizeRange) {
-      return withGenerator([
-        ...proportionalSizeSwatches(
-          sizeRange,
-          styleValue(layer.style, "fillColor") || NEUTRAL_SWATCH,
-          sizeMarker,
-        ),
-        ...diagrams,
-      ]);
+      return withGenerator(
+        [
+          ...proportionalSizeSwatches(
+            sizeRange,
+            styleValue(layer.style, "fillColor") || NEUTRAL_SWATCH,
+            sizeMarker,
+          ),
+          ...diagrams,
+        ],
+        singlePanelOffset,
+      );
     }
     const primary = pointMarkerSwatch(layer.style) ?? {
       color: styleValue(layer.style, "fillColor"),
     };
-    return withGenerator([primary, ...diagrams]);
+    return withGenerator([primary, ...diagrams], singlePanelOffset);
   }
 
   // Raster / service layers: a single neutral marker swatch.
@@ -233,12 +277,13 @@ export function legendSwatchesForLayer(
 /**
  * Derive legend symbols for the companion geometry-generator layers.
  *
- * The visibility guards mirror `applyGeometryGeneratorLayers`: generators
- * require local features and are suppressed while extrusion or a per-feature
- * filter (a Time-Slider window, an embed filter, a quick filter, or the
- * rule-based hide-unmatched filter) is active. Centroids carry their actual fixed radius or the
- * same validated proportional-size range used by the map. Other generator
- * types are represented by their generated polygon fill.
+ * The visibility guards mirror the map's: generators require local features and
+ * are suppressed while the layer is drawn in 3D (by extrusion or its Z values) or
+ * a per-feature filter (a Time-Slider window, an embed filter, a quick filter, or
+ * the rule-based hide-unmatched filter) is active. Centroids carry their actual fixed radius or the
+ * same validated proportional-size range used by the map, and arrows their
+ * length for two values. Other generator types are represented by their
+ * generated polygon fill.
  */
 export function geometryGeneratorLegendParts(
   layer: GeoLibreLayer,
@@ -263,6 +308,7 @@ export function geometryGeneratorLegendParts(
     hasExternalNativeLayers ||
     isVectorControlLayer ||
     layer.style.extrusionEnabled ||
+    (layer.style.elevation3dEnabled && layerHasZCoordinates(layer)) ||
     hasFeatureFilter
   ) {
     return null;
@@ -272,15 +318,28 @@ export function geometryGeneratorLegendParts(
   // geometry exists. A non-empty source can still derive nothing, including a
   // zero-distance buffer, invalid/degenerate features, or a collection above
   // the synchronous safety cap.
-  const derived = buildGeneratedGeometry(
-    layer.geojson,
-    generator,
-    styleValue(layer.style, "geometryGeneratorBufferDistance"),
-    styleValue(layer.style, "geometryGeneratorBufferProperty"),
-  );
+  const derived = generatedGeometryForStyle(layer.geojson, layer.style);
   if (!derived || derived.features.length === 0) return null;
 
   const label = options.labels?.[generator] ?? DEFAULT_GEOMETRY_GENERATOR_LEGEND_LABELS[generator];
+  const formatValue = options.formatValue ?? formatStopValue;
+  const arrows = valueArrowSettings(layer.style);
+  if (arrows) {
+    // Only the labels say what the lengths stand for, and `formatValue` may keep
+    // just two decimals, which would turn 0.0012 into 0.
+    const swatches = valueArrowSwatches(
+      arrows,
+      derived,
+      (value) =>
+        Math.abs(value) < 1
+          ? value.toLocaleString(options.locale ?? "en", { maximumSignificantDigits: 3 })
+          : formatValue(value),
+      options.maxArrowLength,
+    );
+    if (swatches.length === 0) return null;
+    return { label, shape: "square", fieldLabel: arrows.property, swatches };
+  }
+
   const color = styleValue(layer.style, "geometryGeneratorFillColor") || NEUTRAL_SWATCH;
   if (generator !== "centroid") {
     return { label, shape: "square", swatches: [{ color, label }] };
@@ -301,7 +360,6 @@ export function geometryGeneratorLegendParts(
     };
   }
 
-  const formatValue = options.formatValue ?? formatStopValue;
   return {
     label,
     shape: "circle",
@@ -312,6 +370,49 @@ export function geometryGeneratorLegendParts(
       size: lerp(range.minRadius, range.maxRadius, ratio),
     })),
   };
+}
+
+/**
+ * Rows for arrows sized by a value: the longest arrow and one half as long, for
+ * each sign the map draws. Values past the scale are drawn at full length, which
+ * the longest arrow's label then says.
+ */
+function valueArrowSwatches(
+  settings: ValueArrowSettings,
+  points: FeatureCollection,
+  formatValue: (value: number) => string,
+  maxArrowLength?: number,
+): LegendSwatch[] {
+  const maxLength =
+    maxArrowLength !== undefined
+      ? Math.min(settings.maxLength, maxArrowLength)
+      : settings.maxLength;
+  const values = points.features
+    .map((point) => point.properties?.[VALUE_ARROW_VALUE_PROPERTY] as number)
+    .filter((value) => valueArrowStep(settings, value) > 0);
+  const row = (sign: 1 | -1, share: number): LegendSwatch => {
+    const length = maxLength * share;
+    const value = sign * settings.maxValue * share;
+    const color = sign > 0 ? settings.positiveColor : settings.negativeColor;
+    // Bearings differ from feature to feature, so those arrows lie along the row.
+    const rotation =
+      settings.direction === "bearing" ? sign * 90 : valueArrowRotation(settings, sign);
+    const capped = share === 1 && values.some((other) => other * sign > settings.maxValue);
+    return {
+      color,
+      label: `${capped ? (sign > 0 ? "≥ " : "≤ ") : ""}${formatValue(value)}`,
+      marker: {
+        shape: "custom",
+        color,
+        svg: valueArrowSvg(length, settings.width, color, rotation),
+      },
+      size: length / 2,
+    };
+  };
+  return [
+    ...(values.some((value) => value > 0) ? [row(1, 1), row(1, 0.5)] : []),
+    ...(values.some((value) => value < 0) ? [row(-1, 0.5), row(-1, 1)] : []),
+  ];
 }
 
 /**
@@ -467,6 +568,9 @@ export function applyLegendConfig(base: LegendEntry[], config: LegendConfig): Le
         // Preserve proportional-symbol sizes so a customized size-ramp entry
         // still draws graduated circles in the print layout.
         size: swatch.size,
+        // Preserve geometry-generator identity so arrow swatches keep scaling
+        // apart from the layer's own proportional symbols in drawLegend.
+        ...(swatch.generated ? { generated: true } : {}),
       });
     });
     // Every class hidden: drop the whole entry rather than render an empty box.

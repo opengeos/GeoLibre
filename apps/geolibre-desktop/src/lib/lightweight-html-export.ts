@@ -168,7 +168,7 @@ export function withIdentifyTarget(project: GeoLibreProject, identify: unknown):
 /**
  * The legend the exported page shows, reduced from the app's auto legend to
  * what the page draws: visible entries and rows, for layers in the export
- * (and standalone custom sections).
+ * (and standalone custom sections), without the geometry generator's shapes.
  *
  * @param entries The app's legend, from `buildAutoLegend`.
  * @param layerIds Ids of the layers the export draws.
@@ -181,29 +181,31 @@ export function lightweightLegendEntries(
 ): LightweightLegendEntry[] {
   return entries
     .filter((entry) => !entry.hidden && (entry.standalone || layerIds.has(entry.id)))
-    .map((entry) => ({
-      name: entry.name,
-      shape: entry.shape,
-      color:
-        entry.rows.length === 0 && !entry.gradient ? (entry.headerSwatch?.color ?? null) : null,
-      ...(entry.fieldLabel ? { caption: entry.fieldLabel } : {}),
-      rows: entry.rows
-        .filter((row) => !row.hidden)
-        .map((row) => ({
-          label: row.label,
-          color: row.color,
-          shape: row.shape,
-          ...(row.size !== undefined ? { size: row.size } : {}),
-        })),
-      gradient: entry.gradient
-        ? {
-            colors: entry.gradient.colors,
-            min: entry.gradient.minLabel ?? labels.low,
-            max: entry.gradient.maxLabel ?? labels.high,
-          }
-        : null,
-      opacity: entry.opacity,
-    }));
+    .map((entry) => {
+      const drawn = entry.rows.filter((row) => !row.generated);
+      return {
+        name: entry.name,
+        shape: entry.shape,
+        color: drawn.length === 0 && !entry.gradient ? (entry.headerSwatch?.color ?? null) : null,
+        ...(entry.fieldLabel ? { caption: entry.fieldLabel } : {}),
+        rows: drawn
+          .filter((row) => !row.hidden)
+          .map((row) => ({
+            label: row.label,
+            color: row.color,
+            shape: row.shape,
+            ...(row.size !== undefined ? { size: row.size } : {}),
+          })),
+        gradient: entry.gradient
+          ? {
+              colors: entry.gradient.colors,
+              min: entry.gradient.minLabel ?? labels.low,
+              max: entry.gradient.maxLabel ?? labels.high,
+            }
+          : null,
+        opacity: entry.opacity,
+      };
+    });
 }
 
 /**

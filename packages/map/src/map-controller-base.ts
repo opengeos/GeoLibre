@@ -14,10 +14,12 @@ import {
   clusterLayerId,
   fillExtrusionLayerId,
   fillLayerId,
+  generatorSourceId,
   heatmapLayerId,
   highlightCircleLayerId,
   highlightFillLayerId,
   highlightLineLayerId,
+  invertedSourceId,
   labelLayerId,
   lineLayerId,
   markerLayerId,
@@ -193,8 +195,13 @@ export class MapControllerBase {
     // basemap's visibility (re-showing a hidden heatmap, #1882). Reuse
     // getLayerSourceIds so this stays in step with the rest of the controller:
     // it also covers the singular `metadata.sourceId` some registrations use.
+    // Shapes derived from a layer's features have sources of their own.
     const userSourceIds = new Set(
-      this.syncedLayers.flatMap((layer) => this.getLayerSourceIds(layer)),
+      this.syncedLayers.flatMap((layer) => [
+        ...this.getLayerSourceIds(layer),
+        generatorSourceId(layer.id),
+        invertedSourceId(layer.id),
+      ]),
     );
     const nonBasemapStyleLayerIds = new Set(NON_BASEMAP_STYLE_LAYER_IDS);
 

@@ -121,6 +121,7 @@ export {
 export {
   buildGeneratedGeometry,
   buildInvertedMask,
+  generatedGeometryForStyle,
   generatedGeometryKinds,
   lineDecorationColorValue,
 } from "./derived-geometry";

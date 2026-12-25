@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { VALUE_ARROW_MAX_VALUE } from "@geolibre/core";
 import {
   createCategorizedStops,
   createGraduatedStops,
   countCategorizedValues,
   MAX_MANUAL_CATEGORIZED_VALUES,
   proportionalSizeBounds,
+  valueArrowMaxValue,
 } from "../apps/geolibre-desktop/src/lib/vector-style-classification";
 import {
   GRADUATED_CLASSIFICATION_SCHEMES,
@@ -137,6 +139,37 @@ describe("vector style classification", () => {
 
     assert.equal(stops.length, 3);
     assert.equal(new Set(stops.map((stop) => stop.value)).size, 3);
+  });
+});
+
+describe("valueArrowMaxValue", () => {
+  const scaleOf = (...values: unknown[]) =>
+    valueArrowMaxValue(
+      { geojson: { features: values.map((change) => ({ properties: { change } })) } },
+      "change",
+    );
+
+  it("rounds the largest value up, whatever its sign", () => {
+    assert.equal(scaleOf(3, -23.71, "11", null, "n/a"), 25);
+    assert.equal(scaleOf(25), 25);
+    assert.equal(scaleOf(25.01), 30);
+    assert.equal(scaleOf(910), 1000);
+    assert.equal(scaleOf(1_234_567), 1_500_000);
+  });
+
+  it("gives small fractions as plain decimals", () => {
+    assert.equal(scaleOf(0.00113), 0.0012);
+    assert.equal(scaleOf(0.07), 0.08);
+  });
+
+  it("stays within what an arrow can have when a no-data value is the largest", () => {
+    assert.equal(scaleOf(3, -Number.MAX_VALUE), VALUE_ARROW_MAX_VALUE);
+  });
+
+  it("is null for a field without a number to draw", () => {
+    assert.equal(scaleOf(0, null, "n/a"), null);
+    assert.equal(scaleOf(), null);
+    assert.equal(valueArrowMaxValue({}, ""), null);
   });
 });
 

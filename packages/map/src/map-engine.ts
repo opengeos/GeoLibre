@@ -472,6 +472,12 @@ export interface MapEngineCapabilities {
    * deck.gl overlay, so they also need {@link deckOverlay}.
    */
   readonly supportedLayerKinds: SupportedLayerKinds;
+  /**
+   * Maximum value-arrow length in screen pixels when the engine imposes a lower
+   * limit than the style's own maximum (ArcGIS picture markers cap at 99 px).
+   * Absent when the engine draws the full style range.
+   */
+  readonly maxValueArrowLength?: number;
 }
 
 /**

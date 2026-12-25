@@ -520,6 +520,67 @@ describe("drawLayout legend rendering", () => {
     assert.equal(rec.imageBoxes.at(-1)!.w, 28.8);
   });
 
+  it("scales generated value arrows apart from the layer's own proportional symbols", () => {
+    const ownSvg = "<svg id='own'/>";
+    const fullArrowSvg = "<svg id='full'/>";
+    const halfArrowSvg = "<svg id='half'/>";
+    const image = {} as unknown as CanvasImageSource;
+    const legend: LegendEntry[] = [
+      {
+        id: "sites",
+        name: "Sites",
+        swatches: [
+          {
+            color: "#3b82f6",
+            label: "Small",
+            size: 8,
+            marker: { shape: "custom", color: "#3b82f6", svg: ownSvg },
+          },
+          {
+            color: "#2563eb",
+            label: "Arrows (change): 100",
+            size: 100,
+            generated: true,
+            marker: { shape: "custom", color: "#2563eb", svg: fullArrowSvg },
+          },
+          {
+            color: "#2563eb",
+            label: "Arrows (change): 50",
+            size: 50,
+            generated: true,
+            marker: { shape: "custom", color: "#2563eb", svg: halfArrowSvg },
+          },
+        ],
+      },
+    ];
+    const rec = recordingCanvas();
+    drawLayout(
+      rec.canvas,
+      baseOptions({
+        legend,
+        markerIcons: new Map([
+          [ownSvg, image],
+          [fullArrowSvg, image],
+          [halfArrowSvg, image],
+        ]),
+        mapImage: {} as CanvasImageSource,
+        mapImageWidth: 400,
+        mapImageHeight: 400,
+        mapPixelRatio: 2,
+      }),
+    );
+    const [ownBox, fullArrowBox, halfArrowBox] = rec.imageBoxes.slice(-3);
+    // The layer's own 8 px marker keeps its full 1:1 map scale (28.8 px box)
+    // even though the 200 px arrow in the same entry shrinks to fit swatchCap.
+    assert.equal(ownBox.w, 28.8);
+    assert.ok(fullArrowBox.w < 360, `expected long arrow to shrink: ${fullArrowBox.w}`);
+    // Full- and half-length arrows still share one scale.
+    assert.ok(
+      Math.abs(fullArrowBox.w / halfArrowBox.w - 2) < 1e-6,
+      `expected 2:1 arrow ratio, got ${fullArrowBox.w} / ${halfArrowBox.w}`,
+    );
+  });
+
   it("falls back to a color square when a custom SVG marker icon is not preloaded", () => {
     const svg = "<svg/>";
     const rec = recordingCanvas();

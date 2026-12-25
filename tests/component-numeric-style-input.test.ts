@@ -64,6 +64,34 @@ describe("NumericStyleInput", () => {
   });
 });
 
+describe("NumericStyleInput precision", () => {
+  function typed(precision: number | undefined, value: string) {
+    const committed: number[] = [];
+    render(
+      createElement(NumericStyleInput, {
+        id: "scale",
+        label: "Scale",
+        value: 50,
+        min: 0,
+        max: 100,
+        step: 10,
+        precision,
+        onChange: (next: number) => committed.push(next),
+      }),
+    );
+    const input = screen.getAllByLabelText("Scale").at(-1) as HTMLInputElement;
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Increase Scale" }).at(-1)!);
+    return committed;
+  }
+
+  it("rounds to the step's decimals unless told how many digits to keep", () => {
+    assert.deepEqual(typed(undefined, "12.25"), [12, 60]);
+    assert.deepEqual(typed(6, "12.25"), [12.25, 60]);
+    assert.deepEqual(typed(6, "0.000123456789"), [0.000123457, 60]);
+  });
+});
+
 describe("NumericStyleInput wheel blur", () => {
   it("drops an out-of-range partial entry instead of clamping it when the wheel blurs the field", () => {
     const committed: number[] = [];

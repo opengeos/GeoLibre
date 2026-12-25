@@ -129,6 +129,7 @@ function makeFakeMap(initialBasemapLayers: string[] = ["basemap-bg"]): {
     },
     getLayer: (id: string) => (layers.has(id) ? { id, ...layers.get(id) } : undefined),
     hasImage: (id: string) => images.has(id),
+    listImages: () => [...images],
     addImage: (id: string) => images.add(id),
     removeImage: (id: string) => images.delete(id),
     addLayer: (spec: Record<string, unknown>, beforeId?: string) => {
@@ -1178,6 +1179,58 @@ describe("MapController basemap controls", () => {
         `the Background controls leave the rebuilt heatmap alone (${label})`,
       );
     }
+  });
+
+  it("keeps shapes derived from a layer independent from basemap visibility and opacity", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    const styles: Partial<LayerStyle>[] = [
+      { geometryGenerator: "arrow", geometryGeneratorArrowProperty: "change" },
+      { geometryGenerator: "buffer" },
+      { geometryGenerator: "centroid" },
+      { invertedFillEnabled: true },
+    ];
+    const ring = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 0],
+    ];
+    const geojson: GeoLibreLayer["geojson"] = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { change: 5 },
+          geometry: { type: "Polygon", coordinates: [ring] },
+        },
+      ],
+    };
+    controller.syncLayers(
+      styles.map((style, index) => pointLayer(`l${index}`, { geojson }, style)),
+    );
+    const derived = [...fake.layers.keys()].filter((id) => /-generator-|-inverted-/.test(id));
+    assert.deepEqual(derived.sort(), [
+      "layer-l0-generator-arrow",
+      "layer-l1-generator-fill",
+      "layer-l1-generator-line",
+      "layer-l2-generator-circle",
+      "layer-l3-inverted-fill",
+    ]);
+    fake.calls.length = 0;
+
+    controller.setBasemapVisible(false);
+    controller.setBasemapOpacity(0.25);
+
+    assert.deepEqual(controller.getBasemapStyleLayerIds(), ["basemap-bg"]);
+    assert.deepEqual(
+      fake.calls.filter(
+        ({ method, args }) =>
+          derived.includes(args[0] as string) &&
+          (method === "setLayoutProperty" || method === "setPaintProperty"),
+      ),
+      [],
+    );
   });
 
   it("keeps KML marker symbols independent from basemap visibility and opacity", () => {
@@ -2818,6 +2871,37 @@ describe("MapController story-map layer helpers", () => {
     // The primary fill still fades too.
     const fill = fake.layers.get("layer-a-fill")?.paint as Record<string, unknown>;
     assert.equal(fill["fill-opacity"], 0);
+  });
+
+  it("setStoryLayerOpacity fades a layer's value arrows with it", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    const layer = centroidPolygonLayer("a", {
+      geometryGenerator: "arrow",
+      geometryGeneratorArrowProperty: "change",
+    });
+    layer.geojson!.features[0].properties = { change: 5 };
+    controller.syncLayers([layer]);
+    assert.ok(fake.layers.get("layer-a-generator-arrow"), "arrow layer synced");
+
+    controller.setStoryLayerOpacity("a", 0, 400);
+
+    const paint = fake.layers.get("layer-a-generator-arrow")?.paint as Record<string, unknown>;
+    assert.equal(paint["icon-opacity"], 0);
+    assert.deepEqual(paint["icon-opacity-transition"], { duration: 400 });
+  });
+
+  it("drops the value arrow images of colors a layer no longer has", () => {
+    const { map } = makeFakeMap();
+    const { addImage, listImages } = map as {
+      addImage: (id: string) => void;
+      listImages: () => string[];
+    };
+    for (let index = 0; index < 300; index += 1) {
+      addImage(`geolibre-value-arrow-${index.toString(16).padStart(6, "0")}-48-3-32`);
+    }
+    controllerWith(map).syncLayers([centroidPolygonLayer("a", {})]);
+    assert.deepEqual(listImages(), []);
   });
 
   it("setStoryLayerOpacity fades a PMTiles archive's line decorations with it", () => {

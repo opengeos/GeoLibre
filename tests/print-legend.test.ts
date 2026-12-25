@@ -79,7 +79,7 @@ describe("buildLegend geometry generators", () => {
 
     assert.deepEqual(entry.swatches, [
       { color: DEFAULT_LAYER_STYLE.fillColor, label: "Regions" },
-      { color: "#f59e0b", label: "Centroids", size: 7 },
+      { color: "#f59e0b", label: "Centroids", size: 7, generated: true, panelRowIndex: 0 },
     ]);
   });
 
@@ -114,6 +114,86 @@ describe("buildLegend geometry generators", () => {
     );
   });
 
+  it("lists value arrows at the length and direction they have on the map", () => {
+    const legendOf = (values: unknown[], style: Partial<LayerStyle> = {}) => {
+      const [entry] = buildLegend(
+        [
+          makeLayer({
+            geojson: {
+              type: "FeatureCollection",
+              features: values.map((change) => ({
+                type: "Feature",
+                properties: { change, from: 90 },
+                geometry: { type: "Point", coordinates: [0, 0] },
+              })),
+            },
+            metadata: { geometryType: "point" },
+            style: {
+              ...DEFAULT_LAYER_STYLE,
+              geometryGenerator: "arrow",
+              geometryGeneratorArrowProperty: "change",
+              geometryGeneratorArrowMaxValue: 20,
+              geometryGeneratorArrowMaxLength: 40,
+              ...style,
+            },
+          }),
+        ],
+        { labels: { arrow: "Frecce" } },
+      );
+      return entry.swatches.slice(1).map((swatch) => {
+        assert.equal(swatch.marker?.shape, "custom");
+        const [, turn] = swatch.marker?.svg?.match(/rotate\(([^)]+)\)/) ?? [];
+        return [swatch.label, swatch.size, swatch.color, Number(turn)];
+      });
+    };
+    const [up, down] = [
+      DEFAULT_LAYER_STYLE.geometryGeneratorArrowPositiveColor,
+      DEFAULT_LAYER_STYLE.geometryGeneratorArrowNegativeColor,
+    ];
+    // `size` is half the drawn length. -35 is past the scale, 20 is on it.
+    assert.deepEqual(legendOf([20, 3, -35]), [
+      ["Frecce (change): 20", 20, up, 60],
+      ["Frecce (change): 10", 10, up, 60],
+      ["Frecce (change): -10", 10, down, -60],
+      ["Frecce (change): ≤ -20", 20, down, -60],
+    ]);
+    // Only the signs the map draws; 0.01 is too small for an arrow.
+    assert.deepEqual(
+      legendOf([-5, 0.01]).map(([label]) => label),
+      ["Frecce (change): -10", "Frecce (change): -20"],
+    );
+    // A small scale keeps the digits that two decimals would round away.
+    assert.deepEqual(
+      legendOf([0.0011, -0.0004], { geometryGeneratorArrowMaxValue: 0.0012 }).map(
+        ([label]) => label,
+      ),
+      [
+        "Frecce (change): 0.0012",
+        "Frecce (change): 0.0006",
+        "Frecce (change): -0.0006",
+        "Frecce (change): -0.0012",
+      ],
+    );
+    // Still past the largest scale there is.
+    assert.deepEqual(
+      legendOf([2e18, -1e300], { geometryGeneratorArrowMaxValue: 1e18 }).map(([label]) =>
+        /[≥≤]/.test(String(label)),
+      ),
+      [true, false, false, true],
+    );
+    // Bearings differ from arrow to arrow, so these lie along the row.
+    assert.deepEqual(
+      legendOf([5], {
+        geometryGeneratorArrowDirection: "bearing",
+        geometryGeneratorArrowBearingProperty: "from",
+        geometryGeneratorArrowBearingFrom: true,
+      }).map((row) => row.at(-1)),
+      [90, 90],
+    );
+    assert.deepEqual(legendOf([0, null]), []);
+    assert.deepEqual(legendOf([5], { geometryGeneratorArrowProperty: "" }), []);
+  });
+
   it("lists generated polygon types and omits renderer-suppressed generators", () => {
     for (const [geometryGenerator, expectedLabel] of [
       ["bounding-box", "Bounding boxes"],
@@ -134,6 +214,8 @@ describe("buildLegend geometry generators", () => {
       assert.deepEqual(entry.swatches.at(-1), {
         color: "#22c55e",
         label: expectedLabel,
+        generated: true,
+        panelRowIndex: 0,
       });
     }
 
@@ -144,6 +226,20 @@ describe("buildLegend geometry generators", () => {
     });
     for (const candidate of [
       { ...base, style: { ...base.style, extrusionEnabled: true } },
+      {
+        ...base,
+        geojson: {
+          type: "FeatureCollection" as const,
+          features: [
+            {
+              type: "Feature" as const,
+              properties: {},
+              geometry: { type: "Point" as const, coordinates: [0, 0, 25] },
+            },
+          ],
+        },
+        style: { ...base.style, elevation3dEnabled: true },
+      },
       { ...base, timeFilter: ["==", ["get", "year"], 2026] },
       { ...base, embedFilter: ["==", ["get", "kind"], "active"] },
       { ...base, metadata: { ...base.metadata, externalDeckLayer: true } },
@@ -1131,6 +1227,80 @@ describe("print legend follows the on-map Legend panel's class names (#3471)", (
       }),
     );
     assert.equal(applied[0].swatches[1].label, "≥ 1000");
+  });
+
+  it("carries arrow labels renamed in the on-map Legend panel into Print Layout", () => {
+    const singleArrow = makeLayer({
+      geojson: polygonGeojson(),
+      metadata: { geometryType: "polygon" },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "count",
+        geometryGeneratorArrowMaxValue: 10,
+      },
+    });
+    const baseSingle = buildLegend([singleArrow]);
+    assert.equal(baseSingle[0].swatches[1].generated, true);
+    assert.equal(baseSingle[0].swatches[1].panelRowIndex, 0);
+    assert.equal(baseSingle[0].swatches[2].panelRowIndex, 1);
+    const appliedSingle = applyLegendConfig(
+      baseSingle,
+      config({
+        overrides: { [legendRowKey("layer-1", 0)]: { label: "Peak growth" } },
+      }),
+    );
+    assert.equal(appliedSingle[0].swatches[1].label, "Peak growth");
+    assert.equal(appliedSingle[0].swatches[1].generated, true);
+    assert.equal(appliedSingle[0].swatches[0].generated, undefined);
+
+    const capped = buildLegend(
+      [
+        makeLayer({
+          geojson: polygonGeojson(),
+          metadata: { geometryType: "polygon" },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            geometryGenerator: "arrow",
+            geometryGeneratorArrowProperty: "count",
+            geometryGeneratorArrowMaxValue: 10,
+            geometryGeneratorArrowMaxLength: 200,
+          },
+        }),
+      ],
+      { maxArrowLength: 99 },
+    );
+    assert.deepEqual(
+      capped[0].swatches.slice(1).map((swatch) => swatch.size),
+      [49.5, 24.75],
+    );
+
+    const graduatedArrow = makeLayer({
+      geojson: polygonGeojson(),
+      metadata: { geometryType: "polygon" },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        vectorStyleMode: "graduated",
+        vectorStyleStops: [
+          { value: 0, color: "#111111" },
+          { value: 5, color: "#222222" },
+          { value: 10, color: "#333333" },
+        ],
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "count",
+        geometryGeneratorArrowMaxValue: 10,
+      },
+    });
+    const baseGraduated = buildLegend([graduatedArrow]);
+    assert.equal(baseGraduated[0].swatches[3].panelRowIndex, 3);
+    assert.equal(baseGraduated[0].swatches[4].panelRowIndex, 4);
+    const appliedGraduated = applyLegendConfig(
+      baseGraduated,
+      config({
+        overrides: { [legendRowKey("layer-1", 3)]: { label: "Max flow" } },
+      }),
+    );
+    assert.equal(appliedGraduated[0].swatches[3].label, "Max flow");
   });
 
   it("prints the class labels set in the Style panel", () => {

@@ -6,6 +6,7 @@ import {
   arcgisUnsupportedStyleSettings,
   isArcgisRasterPlan,
   ARCGIS_BASE_FIELD,
+  ARCGIS_BEARING_FIELD,
   ARCGIS_HEIGHT_FIELD,
   ARCGIS_ID_FIELD,
   ARCGIS_LABEL_FIELD,
@@ -529,6 +530,117 @@ describe("ArcGIS style companions", () => {
     assert.equal(
       parts(polygons({ geometryGenerator: "centroid", extrusionEnabled: true }), true).length,
       1,
+    );
+  });
+
+  it("draws value arrows as one picture per length and color, short ones on top", () => {
+    const layer = geojsonLayer({
+      geojson: {
+        type: "FeatureCollection",
+        features: [5, -100, 100, 0, -100].map((change, index) => ({
+          type: "Feature",
+          properties: { change },
+          geometry: { type: "Point", coordinates: [index, 0] },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "change",
+        geometryGeneratorArrowMaxLength: 64,
+      },
+    });
+    const [, arrows, ...others] = parts(layer);
+    assert.equal(others.length, 0);
+    assert.equal(arrows.geometryType, "point");
+    assert.equal(arrows.interactive, false);
+    assert.deepEqual(
+      arrows.features!.features.map((feature) => feature.properties),
+      ["n32", "p32", "n32", "p2"].map((id) => ({ [ARCGIS_SYMBOL_FIELD]: id })),
+    );
+    assert.ok(arrows.renderer.type === "unique-value");
+    assert.equal(arrows.renderer.visualVariables, undefined);
+    const pictures = arrows.renderer.uniqueValueInfos.map(({ value, symbol }) => {
+      const picture = symbol as unknown as Record<"type" | "url" | "width" | "height", string>;
+      assert.equal(picture.type, "picture-marker");
+      const [, svg] = picture.url.split(",");
+      const [, turn] = decodeURIComponent(svg).match(/rotate\(([^)]+)\)/) ?? [];
+      return [value, picture.width, picture.height, turn];
+    });
+    // The arrow starts in the middle, so a picture is twice as wide as it is long.
+    assert.deepEqual(pictures, [
+      ["p2", "10px", "10px", "60"],
+      ["n32", "130px", "130px", "-60"],
+      ["p32", "130px", "130px", "60"],
+    ]);
+
+    // Lengths above 99px stay proportional inside ArcGIS's 200px picture-marker cap.
+    const cappedLayer = geojsonLayer({
+      geojson: {
+        type: "FeatureCollection",
+        features: [50, 100].map((change, index) => ({
+          type: "Feature",
+          properties: { change },
+          geometry: { type: "Point", coordinates: [index, 0] },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "change",
+        geometryGeneratorArrowMaxLength: 200,
+      },
+    });
+    const [, cappedArrows] = parts(cappedLayer);
+    assert.ok(cappedArrows.renderer.type === "unique-value");
+    assert.deepEqual(
+      cappedArrows.renderer.uniqueValueInfos.map(({ value, symbol }) => {
+        const picture = symbol as unknown as Record<"width" | "height", string>;
+        return [value, picture.width, picture.height];
+      }),
+      [
+        ["p16", "101px", "101px"],
+        ["p32", "200px", "200px"],
+      ],
+    );
+  });
+
+  it("turns value arrows by a field when they have a bearing", () => {
+    const layer = geojsonLayer({
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { speed: 9, from: 270 },
+          { speed: -9, from: 270 },
+        ].map((properties) => ({
+          type: "Feature",
+          properties,
+          geometry: { type: "Point", coordinates: [0, 0] },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "speed",
+        geometryGeneratorArrowDirection: "bearing",
+        geometryGeneratorArrowBearingProperty: "from",
+        geometryGeneratorArrowBearingFrom: true,
+      },
+    });
+    const [, arrows] = parts(layer);
+    // From the west blows to the east, and a negative value turns around.
+    assert.deepEqual(
+      arrows.features!.features.map((feature) => feature.properties?.[ARCGIS_BEARING_FIELD]),
+      [270 + 180, 270 + 360],
+    );
+    assert.deepEqual(arrows.renderer.visualVariables, [
+      { type: "rotation", rotationType: "geographic", field: ARCGIS_BEARING_FIELD },
+    ]);
+    // Upright in the picture, since the field turns it.
+    const [info] = arrows.renderer.type === "unique-value" ? arrows.renderer.uniqueValueInfos : [];
+    assert.match(
+      decodeURIComponent((info.symbol as unknown as { url: string }).url),
+      /rotate\(0\)/,
     );
   });
 

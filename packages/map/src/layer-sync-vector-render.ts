@@ -8,6 +8,7 @@ import {
   isGeoArrowBatch,
   resolveLayerGeoArrow,
   styleValue,
+  valueArrowSettings,
   type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -33,6 +34,7 @@ import {
   detectGeometryProfile,
   fillExtrusionLayerId,
   fillLayerId,
+  generatorArrowLayerId,
   generatorCircleLayerId,
   generatorFillLayerId,
   generatorLineLayerId,
@@ -47,8 +49,8 @@ import {
   textLayerId,
 } from "./geojson-loader";
 import {
-  buildGeneratedGeometry,
   buildInvertedMask,
+  generatedGeometryForStyle,
   generatedGeometryKinds,
 } from "./derived-geometry";
 import { ensureGeneratedImageHandler } from "./generated-images";
@@ -60,6 +62,7 @@ import {
   markerIconSizeValue,
   prepareKmlFeatureIcons,
 } from "./markers";
+import { valueArrowSymbol } from "./value-arrows";
 import {
   circlePaint,
   clusterCirclePaint,
@@ -973,8 +976,8 @@ function applyTextMarkerLayer(ctx: VectorRenderContext): void {
 
 /**
  * Geometry generator (QGIS geometry-generator symbol layers): renders each
- * feature's derived geometry — centroid, bounding box, convex hull, or buffer
- * — as extra symbology over the layer's normal rendering, through a companion
+ * feature's derived geometry — centroid, bounding box, convex hull, buffer, or
+ * arrow — as extra symbology over the layer's normal rendering, through a companion
  * GeoJSON source. Derived from the raw features (no MapLibre filter applies),
  * so, like dedup labels, it is suppressed while a time-slider /
  * rule-visibility filter is active rather than rendering hidden features.
@@ -991,23 +994,15 @@ function applyGeometryGeneratorLayers(
   // while the layer renders as a 3D extrusion. The Style Panel hides the
   // generator controls in extrusion mode without resetting the setting, so
   // this guard is what actually turns the layers off.
-  const generatorType =
-    layer.style.extrusionEnabled || hasFeatureFilter
-      ? "none"
-      : styleValue(layer.style, "geometryGenerator");
   const generated =
-    generatorType !== "none" && layer.geojson
-      ? buildGeneratedGeometry(
-          layer.geojson,
-          generatorType,
-          styleValue(layer.style, "geometryGeneratorBufferDistance"),
-          styleValue(layer.style, "geometryGeneratorBufferProperty"),
-        )
+    !layer.style.extrusionEnabled && !hasFeatureFilter && layer.geojson
+      ? generatedGeometryForStyle(layer.geojson, layer.style)
       : null;
   if (!generated || generated.features.length === 0) {
     removeIfExists(map, generatorFillLayerId(layer.id));
     removeIfExists(map, generatorLineLayerId(layer.id));
     removeIfExists(map, generatorCircleLayerId(layer.id));
+    removeIfExists(map, generatorArrowLayerId(layer.id));
     removeSourceIfExists(map, generatorSourceId(layer.id));
     return;
   }
@@ -1067,7 +1062,29 @@ function applyGeometryGeneratorLayers(
     removeIfExists(map, generatorLineLayerId(layer.id));
   }
 
-  if (kinds.hasPoint) {
+  const arrows = valueArrowSettings(layer.style);
+  if (arrows) {
+    const symbol = valueArrowSymbol(arrows);
+    ensureLayer(
+      map,
+      generatorArrowLayerId(layer.id),
+      {
+        id: generatorArrowLayerId(layer.id),
+        type: "symbol",
+        source: genSrc,
+        ...styleLayerZoomRange(layer.style),
+        metadata: { "geolibre:internal": true },
+        filter: symbol.filter,
+        layout: { ...symbol.layout, visibility },
+        paint: { "icon-opacity": opacity },
+      },
+      beforeId,
+    );
+  } else {
+    removeIfExists(map, generatorArrowLayerId(layer.id));
+  }
+
+  if (kinds.hasPoint && !arrows) {
     ensureLayer(
       map,
       generatorCircleLayerId(layer.id),

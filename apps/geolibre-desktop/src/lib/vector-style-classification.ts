@@ -1,6 +1,7 @@
 import {
   type GraduatedClassificationScheme,
   type VectorStyleStop,
+  VALUE_ARROW_MAX_VALUE,
   createGraduatedClassBreaks,
   interpolateRampColors,
 } from "@geolibre/core";
@@ -199,6 +200,31 @@ export function proportionalSizeBounds(
   const { min, max } = numericBounds(values);
   if (!(Number.isFinite(min) && Number.isFinite(max)) || min === max) return null;
   return { min, max };
+}
+
+/** Leading digits the largest value of an arrow scale may be rounded up to. */
+const ARROW_SCALE_DIGITS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+
+/**
+ * The value that gets the longest arrow when a field is first drawn as arrows:
+ * its largest value, ignoring the sign, rounded up so that the legend reads 25
+ * and 12.5 rather than 23.71 and 11.855.
+ *
+ * @returns The value, or `null` when the field holds no number but zero.
+ */
+export function valueArrowMaxValue(layer: ClassifiableLayer, property: string): number | null {
+  let largest = 0;
+  for (const raw of property ? getPropertyValues(layer, property) : []) {
+    largest = Math.max(largest, Math.abs(finitePropertyNumber(raw) ?? 0));
+  }
+  if (largest === 0) return null;
+  const power = Math.floor(Math.log10(largest));
+  // Read as decimals: 1.2 * 10 ** -3 is 0.0012000000000000001.
+  const rounded = ARROW_SCALE_DIGITS.map((digits) => Number(`${digits}e${power}`));
+  return Math.min(
+    VALUE_ARROW_MAX_VALUE,
+    rounded.find((candidate) => candidate >= largest) ?? largest,
+  );
 }
 
 /**
