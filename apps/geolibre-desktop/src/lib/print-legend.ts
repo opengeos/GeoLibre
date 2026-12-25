@@ -142,7 +142,8 @@ export function legendSwatchesForLayer(
   if (isVectorStyledLayer(layer)) {
     const generator = geometryGeneratorLegendParts(layer, options);
     const isHeatmap =
-      legendGeometryKind(layer) === "point" && styleValue(layer.style, "pointRenderer") === "heatmap";
+      legendGeometryKind(layer) === "point" &&
+      styleValue(layer.style, "pointRenderer") === "heatmap";
     const withGenerator = (base: LegendSwatch[], panelOffset?: number): LegendSwatch[] => {
       if (!generator) return base;
       // A formerly single-symbol entry becomes a grouped entry once the
@@ -229,7 +230,11 @@ export function legendSwatchesForLayer(
           [
             ...swatches,
             ...(sizeRange
-              ? proportionalSizeSwatches(sizeRange, sizeRampColor(swatches, layer.style), sizeMarker)
+              ? proportionalSizeSwatches(
+                  sizeRange,
+                  sizeRampColor(swatches, layer.style),
+                  sizeMarker,
+                )
               : []),
             ...diagrams,
           ],
