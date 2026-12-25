@@ -25,8 +25,8 @@ import type { GeoLibreLayer } from "@geolibre/core";
 import {
   centralAngle,
   geodesicDistance,
-  geodesicLength,
   geodesicRadiusBounds,
+  isLonLat,
 } from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm, ProcessingContext } from "./types";
 
@@ -75,9 +75,16 @@ function partsToGeometry(parts: Position[][]): LineString | MultiLineString {
     : { type: "MultiLineString", coordinates: parts };
 }
 
-/** Total geodesic length of line parts on the active body, in metres. */
+/**
+ * Total geodesic length of line parts on the active body, in metres. Adds the
+ * segments one by one, like `measureLine`, so both end at the same number.
+ */
 function partsLength(parts: Position[][]): number {
-  return parts.reduce((total, part) => total + geodesicLength(part), 0);
+  let total = 0;
+  for (const part of parts) {
+    for (let i = 0; i + 1 < part.length; i++) total += geodesicDistance(part[i], part[i + 1]);
+  }
+  return total;
 }
 
 /**
@@ -88,7 +95,8 @@ function partsLength(parts: Position[][]): number {
  *
  * @param geometry - A LineString or MultiLineString.
  * @param options - Unit, and optional start/end measures.
- * @returns The measured geometry, or null for non-line or empty input.
+ * @returns The measured geometry, or null for non-line or empty input and for
+ *   coordinates without a length (latitudes beyond the poles).
  */
 export function measureLine(
   geometry: Geometry | null,
@@ -98,6 +106,7 @@ export function measureLine(
   if (!parts?.length) return null;
   const metresPerUnit = MEASURE_UNITS[options.unit ?? "meters"];
   const total = partsLength(parts);
+  if (!Number.isFinite(total)) return null;
   const scaled =
     options.fromMeasure !== undefined &&
     options.toMeasure !== undefined &&
@@ -155,10 +164,11 @@ export function locatePointOnRoute(route: Geometry | null, point: Position): Rou
 function locatePointInParts(parts: Position[][] | null, point: Position): RouteLocation | null {
   if (!parts) return null;
   const kx = Math.cos((point[1] * Math.PI) / 180);
-  // The nearest point is picked by the central angle, which is cheap; only its
-  // distance is measured on the ellipsoid.
-  let bestAngle = Infinity;
-  let best: { measure: number; point: Position } | null = null;
+  // The central angle is cheap and bounds the distance on the ellipsoid, so only
+  // the few candidates that can be the nearest are measured there.
+  const bounds = geodesicRadiusBounds();
+  let limit = Infinity;
+  const candidates: { angle: number; measure: number; point: Position }[] = [];
   for (const part of parts) {
     for (let i = 0; i + 1 < part.length; i++) {
       const a = part[i];
@@ -172,18 +182,25 @@ function locatePointInParts(parts: Position[][] | null, point: Position): RouteL
       const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSq));
       const lng = a[0] + t * longitudeSpan;
       const lat = a[1] + t * (b[1] - a[1]);
+      if (!isLonLat([lng, lat])) continue;
       const angle = centralAngle(point, [lng, lat]);
-      if (best && angle >= bestAngle) continue;
-      bestAngle = angle;
+      if (angle * bounds.min > limit) continue;
+      limit = Math.min(limit, angle * bounds.max);
       const ma = getMeasure(a)!;
       const mb = getMeasure(b)!;
       const za = a[2] ?? 0;
       const zb = b[2] ?? 0;
       const measure = ma + t * (mb - ma);
-      best = { measure, point: [lng, lat, za + t * (zb - za), measure] };
+      candidates.push({ angle, measure, point: [lng, lat, za + t * (zb - za), measure] });
     }
   }
-  return best && { ...best, distance: geodesicDistance(point, best.point) };
+  let best: RouteLocation | null = null;
+  for (const { angle, measure, point: position } of candidates) {
+    if (angle * bounds.min > limit) continue;
+    const distance = geodesicDistance(point, position);
+    if (distance < (best?.distance ?? Infinity)) best = { measure, distance, point: position };
+  }
+  return best;
 }
 
 /**
@@ -440,8 +457,8 @@ export const createRoutesTool: ProcessingAlgorithm = {
     });
     if (skipped) {
       ctx.log(
-        `Skipped ${skipped} feature(s) that are not lines` +
-          (fromFields ? " or have no numeric start/end measure" : ""),
+        `Skipped ${skipped} feature(s) without a line that can be measured` +
+          (fromFields ? " or a numeric start/end measure" : ""),
       );
     }
     if (features.length === 0) {
@@ -470,6 +487,7 @@ function collectRoutes(
   const routes = new Map<string, IndexedRoute[]>();
   let fallback = 0;
   let missingId = 0;
+  let invalid = 0;
   fc.features.forEach((feature, index) => {
     if (!lineParts(feature.geometry)) return;
     const id = routeIdOf(feature, routeIdField, index);
@@ -479,7 +497,10 @@ function collectRoutes(
     }
     const source = lineParts(feature.geometry);
     const parts = measuredParts(feature.geometry);
-    if (!source || !parts) return;
+    if (!source || !parts) {
+      invalid++;
+      return;
+    }
     if (source.some((part) => part.some((point) => getMeasure(point) === undefined))) fallback++;
     const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     let minM = Infinity;
@@ -506,6 +527,7 @@ function collectRoutes(
     routes.set(id, list);
   });
   if (missingId) log(`Skipped ${missingId} route(s) with an empty route ID`);
+  if (invalid) log(`Skipped ${invalid} route(s) without a line that can be measured`);
   if (fallback)
     log(`${fallback} route(s) have incomplete M values and were measured by length in metres`);
   const repeated = [...routes.values()].filter((parts) => parts.length > 1).length;

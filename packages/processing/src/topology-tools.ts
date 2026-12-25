@@ -1014,11 +1014,13 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
                   owner = n.index;
                 }
               }
-              if (owner === null) {
+              // An edge beyond the poles has no length to compare (NaN).
+              const length = geodesicDistance(a, b);
+              if (owner === null || !Number.isFinite(length)) {
                 unassigned = true;
                 continue;
               }
-              shared.set(owner, (shared.get(owner) ?? 0) + geodesicDistance(a, b));
+              shared.set(owner, (shared.get(owner) ?? 0) + length);
             }
           }
         }

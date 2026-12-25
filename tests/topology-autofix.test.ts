@@ -252,6 +252,22 @@ describe("fillPolygonGaps", () => {
     assert.equal(bigEnough.filled, 1);
   });
 
+  it("leaves a gap open when it reaches beyond the poles", () => {
+    // Its sides have no length to compare, so no neighbour can claim it.
+    const shifted = [BOTTOM, TOP, LEFT, RIGHT_LOW, RIGHT_HIGH].map((f) => ({
+      ...f,
+      geometry: {
+        ...f.geometry,
+        coordinates: f.geometry.coordinates.map((ring) => ring.map(([x, y]) => [x, y + 88])),
+      },
+    }));
+    const fc = fcOf(...shifted);
+    const result = fillPolygonGaps(fc, 0);
+    assert.equal(result.filled, 0);
+    assert.equal(result.skippedUnassigned, 1);
+    assert.equal(result.collection, fc);
+  });
+
   it("does not fill a hole inside a single polygon", () => {
     const donut: Feature<Polygon> = {
       type: "Feature",

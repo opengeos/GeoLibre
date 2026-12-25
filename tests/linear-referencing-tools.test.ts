@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection, LineString, MultiLineString, Position } from "geojson";
-import {
-  DEFAULT_LAYER_STYLE,
-  geodesicDistance,
-  setActiveEllipsoidId,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId, type GeoLibreLayer } from "@geolibre/core";
 import {
   createRoutesTool,
   dynamicSegmentationTool,
@@ -132,8 +127,44 @@ describe("measureLine", () => {
     ]);
   });
 
+  it("ends exactly at the end measure", () => {
+    for (let k = 1; k <= 200; k++) {
+      const x = k / 7;
+      const measured = measureLine(
+        {
+          type: "MultiLineString",
+          coordinates: [
+            [
+              [x, 10],
+              [x + 0.003, 10.001],
+              [x + 0.007, 10.004],
+            ],
+            [
+              [x + 0.01, 10.004],
+              [x + 0.012, 10.009],
+              [x + 0.02, 10.01],
+            ],
+          ],
+        },
+        { fromMeasure: 0, toMeasure: 100 },
+      ) as MultiLineString;
+      assert.equal(measured.coordinates[1][2][3], 100);
+    }
+  });
+
   it("returns null for non-line geometry", () => {
     assert.equal(measureLine({ type: "Point", coordinates: [0, 0] }), null);
+  });
+
+  it("returns null for latitudes beyond the poles", () => {
+    const line: LineString = {
+      type: "LineString",
+      coordinates: [
+        [0, 89],
+        [0, 91],
+      ],
+    };
+    assert.equal(measureLine(line), null);
   });
 });
 
@@ -145,13 +176,38 @@ describe("locatePointOnRoute", () => {
     close(hit.measure, 200);
     close(hit.point[0], 2);
     close(hit.point[1], 0);
-    close(hit.distance, geodesicDistance([2, 0.001], [2, 0]));
+    // The meridian arc from GeographicLib.
+    close(hit.distance, 110.574275822);
   });
 
   it("clamps to the route end", () => {
     const hit = locatePointOnRoute(route, [4, 0])!;
     close(hit.measure, 300);
     close(hit.distance, DEG_M, 1e-3);
+  });
+
+  it("picks the part with the shortest geodesic distance", () => {
+    // Seen from [0, 0], the first part is nearer on a sphere and the second one,
+    // to the north, on WGS 84.
+    const parts: MultiLineString = {
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0.001, -0.0001, 0, 0],
+          [0.001, 0.0001, 0, 1],
+        ],
+        [
+          [-0.0001, 0.001003, 0, 5],
+          [0.0001, 0.001003, 0, 6],
+        ],
+      ],
+    };
+    const reversed = { ...parts, coordinates: [...parts.coordinates].reverse() };
+    for (const line of [parts, reversed]) {
+      const hit = locatePointOnRoute(line, [0, 0])!;
+      close(hit.measure, 5.5);
+      close(hit.distance, 110.905998649);
+    }
   });
 
   it("measures an unmeasured line by length in metres", () => {
