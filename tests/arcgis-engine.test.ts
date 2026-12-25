@@ -1117,6 +1117,11 @@ describe("ArcgisEngine layer sync", () => {
       return { dataUrl: "data:image/png;base64,", data: {} as ImageData };
     };
     const capture = engine.captureImage();
+    const doomed = makeEngine();
+    doomed.engine.syncLayers([{ ...SQUARE, style }]);
+    const abortedCapture = doomed.engine.captureImage();
+    doomed.engine.destroy();
+    await assert.rejects(abortedCapture, /destroyed during capture/);
     await loadGeometryBuffer();
     await new Promise(setImmediate);
     assert.ok(!engine.getRenderStatus().pending.includes("Buffer geometry"));

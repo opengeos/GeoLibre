@@ -703,7 +703,10 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
     if (!view) throw new Error("ArcGIS map is not available");
     // The screenshot takes the view as it is, so buffers still to come are waited for.
     if (this.bufferResync.pending) {
-      await waitUntilRendered(() => this.getRenderStatus().pending.length > 0);
+      await waitUntilRendered(() => {
+        if (this.view !== view) throw new Error("The map was destroyed during capture");
+        return this.getRenderStatus().pending.length > 0;
+      });
       if (this.view !== view) throw new Error("The map was destroyed during capture");
     }
     const shot = await view.takeScreenshot({ format: "png", ignorePadding: true });

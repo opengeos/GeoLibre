@@ -64,21 +64,21 @@ test("a loaded COG header cannot mask unfinished deck tiles or tile failures", (
   );
 });
 
-test("a layer waits for the code of its buffers", () => {
-  const buffered: GeoLibreLayer = {
-    ...layer,
-    name: "Wells",
-    type: "geojson",
-    metadata: {},
-    style: { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" },
-    geojson: {
-      type: "FeatureCollection",
-      features: [
-        { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0] } },
-      ],
-    },
-  };
-  assert.deepEqual(inspectScreenshotLayers(map, [buffered], [], probe).pending, ["Wells"]);
+test("engine pending work such as lazy buffer geometry keeps readiness pending", () => {
+  assert.deepEqual(
+    inspectScreenshotLayers(map, [layer], [], {
+      ...probe,
+      enginePending: () => ["Buffer geometry"],
+    }),
+    { pending: ["Buffer geometry"], errors: [] },
+  );
+  assert.deepEqual(
+    inspectScreenshotLayers(map, [layer], [], {
+      ...probe,
+      enginePending: () => [],
+    }),
+    { pending: [], errors: [] },
+  );
 });
 
 test("a deck-rendered raster waits for the shared overlay only when interleaved", () => {
