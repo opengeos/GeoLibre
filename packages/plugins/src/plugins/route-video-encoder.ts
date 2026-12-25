@@ -140,10 +140,15 @@ export async function createRouteFrameEncoder(
     },
     error: fail,
   });
-  encoder.configure(config);
   const close = () => {
     if (encoder.state !== "closed") encoder.close();
   };
+  try {
+    encoder.configure(config);
+  } catch (error) {
+    close();
+    throw error;
+  }
 
   const keyFrameInterval = Math.round(KEY_FRAME_SECONDS * fps);
   let frames = 0;

@@ -54,10 +54,10 @@ function box(type: string, ...content: ArrayLike<number>[]): Uint8Array<ArrayBuf
   return bytes;
 }
 
-/** Big-endian 32 bit numbers. Negative ones are written in two's complement. */
+/** Big-endian 32 bit unsigned numbers. */
 function table(values: number[]): Uint8Array {
   const view = new DataView(new ArrayBuffer(values.length * 4));
-  values.forEach((value, i) => view.setInt32(i * 4, value));
+  values.forEach((value, i) => view.setUint32(i * 4, value));
   return new Uint8Array(view.buffer);
 }
 
@@ -99,19 +99,16 @@ function sampleTable(
   samples: Mp4Sample[],
   frameTicks: number,
   dataOffset: number,
+  delays: number[],
+  reordered: boolean,
 ): Uint8Array {
   const keys = samples.flatMap(({ key }, i) => (key ? [i + 1] : []));
-  // An encoder may give frames in another order than they are shown in.
-  const delays = samples.map(({ frame }, i) => (frame - i) * frameTicks);
-  const delayRuns = runLengths(delays);
+  const delayRuns = reordered ? runLengths(delays) : [];
   return box(
     "stbl",
     box("stsd", full(), u32(1), sampleEntry(track)),
     box("stts", full(), u32(1, samples.length, frameTicks)),
-    delays.some((delay) => delay !== 0)
-      ? // Version 1 can also show a frame earlier than it is decoded.
-        box("ctts", full(0, 1), u32(delayRuns.length / 2), table(delayRuns))
-      : [],
+    reordered ? box("ctts", full(), u32(delayRuns.length / 2), table(delayRuns)) : [],
     box("stss", full(), u32(keys.length), table(keys)),
     // All frames follow each other in one chunk.
     box("stsc", full(), u32(1, 1, samples.length, 1)),
@@ -125,6 +122,18 @@ function movie(track: Mp4VideoTrack, samples: Mp4Sample[], dataOffset: number) {
   const frameTicks = 1000;
   const ticksPerSecond = Math.round(track.fps * frameTicks);
   const duration = samples.length * frameTicks;
+  // An encoder may give frames in another order than they are shown in. Shift
+  // composition offsets so every frame is shown at or after its decode time,
+  // and trim the leading shift with an edit list so playback starts at 0.
+  let shift = 0;
+  let reordered = false;
+  const rawDelays = samples.map(({ frame }, i) => {
+    const delay = (frame - i) * frameTicks;
+    if (delay !== 0) reordered = true;
+    if (-delay > shift) shift = -delay;
+    return delay;
+  });
+  const delays = shift > 0 ? rawDelays.map((delay) => delay + shift) : rawDelays;
   return box(
     "moov",
     box(
@@ -147,6 +156,7 @@ function movie(track: Mp4VideoTrack, samples: Mp4Sample[], dataOffset: number) {
         UNITY_MATRIX,
         u32(track.width * 0x10000, track.height * 0x10000),
       ),
+      shift > 0 ? box("edts", box("elst", full(), u32(1, duration, shift), u16(1, 0))) : [],
       box(
         "mdia",
         box("mdhd", full(), u32(0, 0, ticksPerSecond, duration), u16(0x55c4, 0)), // No language.
@@ -156,7 +166,7 @@ function movie(track: Mp4VideoTrack, samples: Mp4Sample[], dataOffset: number) {
           box("vmhd", full(1), zeros(8)),
           // The frames are in this file.
           box("dinf", box("dref", full(), u32(1), box("url ", full(1)))),
-          sampleTable(track, samples, frameTicks, dataOffset),
+          sampleTable(track, samples, frameTicks, dataOffset, delays, reordered),
         ),
       ),
     ),

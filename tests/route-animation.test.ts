@@ -1535,19 +1535,25 @@ describe("recording the route animation", () => {
       });
     });
 
-    it("goes on without tiles that never load", async () => {
+    it("goes on without tiles or route sources that never load", async () => {
       await withEncoder(async ({ map }) => {
-        const { now } = Date;
-        const recording = recordRouteAnimation({ size: hd, fps: 24 });
-        try {
-          while (getRouteAnimationSettings().progress === 0) await wait(1);
-          map.tiles.loaded = false;
-          await wait(20);
-          // Only one frame waits: a later time passes for all of them.
-          Date.now = () => now() + 3000;
-          assert.equal((await frameTimes((await recording).blob)).length, 25);
-        } finally {
-          Date.now = now;
+        for (const late of [map.tiles, map.route] as Record<string, boolean>[]) {
+          const [key] = Object.keys(late);
+          const { now } = Date;
+          let clock = now();
+          Date.now = () => clock;
+          const recording = recordRouteAnimation({ size: hd, fps: 24 });
+          try {
+            while (getRouteAnimationSettings().progress === 0) await wait(1);
+            late[key] = false;
+            await wait(20);
+            // Only one frame waits: advancing the clock once clears the rest too.
+            clock += 3000;
+            assert.equal((await frameTimes((await recording).blob)).length, 25, key);
+          } finally {
+            late[key] = true;
+            Date.now = now;
+          }
         }
       });
     });
@@ -1574,6 +1580,12 @@ describe("recording the route animation", () => {
       let stuck = false;
       await withEncoder(
         async () => {
+          const { close } = VideoEncoder.prototype;
+          let closed = 0;
+          VideoEncoder.prototype.close = function () {
+            closed++;
+            close.call(this);
+          };
           const controller = new AbortController();
           const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
           const failed = assert.rejects(recording, /timed out/);
@@ -1587,10 +1599,35 @@ describe("recording the route animation", () => {
           await wait(20);
           assert.equal(getRouteAnimationSettings().playing, false);
           await failed;
+          assert.equal(closed, 1, "the timed-out encoder is closed");
         },
         undefined,
         () => stuck,
       );
+    });
+
+    it("closes the encoder and falls back to live recording when configure throws", async () => {
+      await withEncoder(async ({ recorders }) => {
+        const { close } = VideoEncoder.prototype;
+        const { warn } = console;
+        let closed = 0;
+        VideoEncoder.prototype.close = function () {
+          closed++;
+          close.call(this);
+        };
+        VideoEncoder.prototype.configure = function () {
+          throw new Error("bad config");
+        };
+        console.warn = () => {};
+        try {
+          finishPass();
+          await recordRouteAnimation({ size: hd });
+        } finally {
+          console.warn = warn;
+        }
+        assert.equal(closed, 1, "the failed encoder is closed");
+        assert.equal(recorders[0]?.started, true, "falls back to live recording");
+      });
     });
 
     it("leaves out the frame after the route or the map is gone", async () => {

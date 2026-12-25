@@ -50,8 +50,11 @@ export async function readMp4(blob: Blob): Promise<ReadMp4> {
     return content && numbers(content);
   };
   const ticksPerSecond = numbers(findBox(track, "mdia", "mdhd")!)[2];
+  const edit = findBox(track, "edts", "elst");
+  const mediaStart = edit ? numbers(edit)[2] : 0;
   const durations = expand(table("stts")!);
   const delays = expand(table("ctts") ?? [0]);
+  if (delays.some((delay) => delay < 0)) throw new Error("Negative composition offset");
   const [, ...keys] = table("stss")!;
   const [, , ...sizes] = table("stsz")!;
   const data = findBox(bytes, "mdat")!;
@@ -61,7 +64,7 @@ export async function readMp4(blob: Blob): Promise<ReadMp4> {
   let ticks = 0;
   const frames = sizes.map((size, i) => {
     const frame = {
-      time: (ticks + (delays[i] ?? 0)) / ticksPerSecond,
+      time: (ticks + (delays[i] ?? 0) - mediaStart) / ticksPerSecond,
       key: keys.includes(i + 1),
       data: bytes.subarray(at, at + size),
     };

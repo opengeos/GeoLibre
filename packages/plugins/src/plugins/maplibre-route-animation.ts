@@ -2222,6 +2222,7 @@ export async function recordRouteAnimation({
     activeEngine.setStepped(true);
     setRouteAnimationSettings({ playing: true });
     let waitForTiles = true;
+    let waitForRoute = true;
     for (;;) {
       const deadline = Date.now() + ROUTE_VIDEO_FRAME_TIMEOUT_MS;
       let ready: boolean;
@@ -2230,10 +2231,13 @@ export async function recordRouteAnimation({
         // Stopped, or the route or the map is gone: this frame is not part of the video.
         if (stopped || routeGone()) return;
         const loaded = activeEngine.tilesLoaded();
-        // Tiles that are late once are not waited for again until they are all there.
+        const drawn = activeEngine.routeDrawn();
+        // Tiles or route updates that are late once are not waited for again until they catch up.
         if (loaded) waitForTiles = true;
         else if (Date.now() >= deadline) waitForTiles = false;
-        ready = (loaded || !waitForTiles) && (activeEngine.routeDrawn() || Date.now() >= deadline);
+        if (drawn) waitForRoute = true;
+        else if (Date.now() >= deadline) waitForRoute = false;
+        ready = (loaded || !waitForTiles) && (drawn || !waitForRoute);
       } while (!ready);
       // Stop ends the wait for a busy encoder too.
       await Promise.race([frames.addFrame(), interrupted]);
@@ -2312,7 +2316,12 @@ export async function recordRouteAnimation({
   }
 
   if (!encoder) return { blob: await withStopTimeout(recorder!.finished), mimeType, extension };
-  const file = await withStopTimeout(encoder.finish());
+  let file: Blob;
+  try {
+    file = await withStopTimeout(encoder.finish());
+  } finally {
+    encoder.cancel();
+  }
   // The encoder's file names its codec. Saving and sharing go by the plain
   // container type, as in a live recording, so the codec goes in `mimeType` only.
   const blob = file.slice(0, file.size, "video/mp4");
