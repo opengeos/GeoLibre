@@ -469,7 +469,7 @@ describe("raster-client compute", () => {
   it("computes NumPy operators and functions as the sidecar does", () => {
     const values = [-450, -90, -1.5, -0.5, 0, 0.5, 1.5, 2.5, 2.25, 370.125];
     const r = makeRaster([values], values.length, 1);
-    // Expected values from NumPy 2 on the same array.
+    // Expected values from NumPy 2 on the same array; the last two are computed in JS.
     const expected: Record<string, number[]> = {
       "A % 360": [270, 270, 358.5, 359.5, 0, 0.5, 1.5, 2.5, 2.25, 10.125],
       "(A - 90) % 360": [180, 180, 268.5, 269.5, 270, 270.5, 271.5, 272.5, 272.25, 280.125],
@@ -509,6 +509,54 @@ describe("raster-client compute", () => {
     assert.deepEqual([...rasterCalc(unit, { expression: "A * 1e308 // -9e307" }).bands[0]], [-2]);
     assert.deepEqual([...rasterCalc(unit, { expression: "-A // exp(1000)" }).bands[0]], [-1]);
     assert.deepEqual([...rasterCalc(unit, { expression: "(A * 1e16 // 3) % 2" }).bands[0]], [1]);
+    assert.deepEqual(
+      [...rasterCalc(unit, { expression: "round(A * 1e-100, 100) * 1e100" }).bands[0]],
+      [1],
+    );
+    assert.deepEqual(
+      [...rasterCalc(makeRaster([[2.25]], 1, 1), { expression: "round(A, (1))" }).bands[0]],
+      [Math.fround(2.2)],
+    );
+    assert.deepEqual(
+      [...rasterCalc(makeRaster([[-4]], 1, 1), { expression: "arctan(1 / (A % 2))" }).bands[0]],
+      [Math.fround(Math.PI / 2)],
+    );
+    assert.deepEqual(
+      [...rasterCalc(makeRaster([[4]], 1, 1), { expression: "arctan(1 / (A % -2))" }).bands[0]],
+      [Math.fround(-Math.PI / 2)],
+    );
+    assert.deepEqual(
+      [
+        ...rasterCalc(makeRaster([[0]], 1, 1), {
+          expression: "(-A // 2 == 0) && (1 / (-A // 2) < 0)",
+        }).bands[0],
+      ],
+      [1],
+    );
+    assert.deepEqual(
+      [
+        ...rasterCalc(makeRaster([[-0.5]], 1, 1), {
+          expression: "(round(A) == 0) && (1 / round(A) < 0)",
+        }).bands[0],
+      ],
+      [1],
+    );
+    assert.deepEqual(
+      [
+        ...rasterCalc(makeRaster([[-0.5]], 1, 1), {
+          expression: "(round(A / 10, 1) == 0) && (1 / round(A / 10, 1) < 0)",
+        }).bands[0],
+      ],
+      [1],
+    );
+    assert.deepEqual(
+      [
+        ...rasterCalc(makeRaster([[-5]], 1, 1), {
+          expression: "(round(A, -1) == 0) && (1 / round(A, -1) < 0)",
+        }).bands[0],
+      ],
+      [1],
+    );
   });
 
   it("rejects expressions that reach browser globals", () => {

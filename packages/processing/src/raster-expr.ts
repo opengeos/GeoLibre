@@ -73,7 +73,8 @@ function unsupportedIdentifier(name: string): Error {
 /** Remainder with the sign of the divisor, as NumPy and Python define `%`. */
 function floorMod(a: number, b: number): number {
   const rem = a % b;
-  return rem !== 0 && rem < 0 !== b < 0 ? rem + b : rem;
+  if (rem === 0) return b < 0 ? -0 : 0;
+  return rem < 0 !== b < 0 ? rem + b : rem;
 }
 
 /** Floor division from the unadjusted remainder, as NumPy defines `//`. */
@@ -84,6 +85,7 @@ function floorDivide(a: number, b: number): number {
   if (rem !== 0 && rem < 0 !== b < 0) {
     div -= 1;
   }
+  if (div === 0) return 1 / (a / b) < 0 ? -0 : 0;
   const q = Math.floor(div);
   return div - q > 0.5 ? q + 1 : q;
 }
@@ -92,7 +94,8 @@ function floorDivide(a: number, b: number): number {
 function roundHalfEven(value: number): number {
   const floor = Math.floor(value);
   if (value - floor !== 0.5) return Math.round(value);
-  return floor % 2 === 0 ? floor : floor + 1;
+  const rounded = floor % 2 === 0 ? floor : floor + 1;
+  return rounded === 0 && value < 0 ? -0 : rounded;
 }
 
 const BAND_REF_RE = /^([A-Z])(\d*)$/;
@@ -440,16 +443,29 @@ export function compileRasterExpression(
   }
 
   /**
-   * The `decimals` argument of `round`: a whole number, as NumPy requires. Two
-   * digits are more than a Float32 band can show, and keep `10 ** decimals` finite.
+   * The `decimals` argument of `round`: a whole-number literal, as NumPy
+   * requires. Parentheses around the signed literal (e.g. `round(A, (1))`) are allowed.
    */
   function parseDecimals(): number {
-    const sign = peek().kind === "op" && /^[+-]$/.test(peek().value) ? consume().value : "+";
+    if (peek().kind === "op" && (peek().value === "+" || peek().value === "-")) {
+      const sign = consume().value;
+      const inner = withDepth(() => parseDecimals());
+      return sign === "-" ? -inner : inner;
+    }
+    if (peek().kind === "lparen") {
+      consume();
+      const inner = withDepth(() => parseDecimals());
+      if (peek().kind !== "rparen") {
+        throw new Error(`Invalid expression: expected ')' at position ${peek().pos}.`);
+      }
+      consume();
+      return inner;
+    }
     const token = consume();
-    if (token.kind !== "number" || !/^\d{1,2}$/.test(token.value)) {
+    if (token.kind !== "number" || !/^\d+$/.test(token.value)) {
       throw new Error('The second argument of "round" must be a whole number of decimals.');
     }
-    return sign === "-" ? -Number(token.value) : Number(token.value);
+    return Number(token.value);
   }
 
   function buildCall(name: string, args: EvalNode[]): EvalNode {
