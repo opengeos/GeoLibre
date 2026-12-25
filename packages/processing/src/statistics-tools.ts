@@ -1128,11 +1128,14 @@ export const kernelDensityTool: ProcessingAlgorithm = {
       ctx.log("No density produced — every cell is empty. Increase the bandwidth.");
       return;
     }
-    // Add a normalized 0..1 density for easy styling.
+    // Add a normalized 0..1 density for easy styling. It comes from the unrounded
+    // density, which keeps significant digits rather than decimals: a density per
+    // km² gets tiny as the bandwidth grows (1e-6 for one point at 1000 km), so a
+    // fixed number of decimals would leave a few steps, or 0.
     for (const cell of cells) {
       const props = cell.properties as Record<string, number>;
-      props.density = Number(props.density.toFixed(6));
       props.density_norm = Number((props.density / maxDensity).toFixed(6));
+      props.density = Number(props.density.toPrecision(6));
     }
 
     ctx.log(

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { CODE_SPLITTING_GROUPS, holdsEarthEngineSdk } from "../apps/geolibre-desktop/vite-chunking";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -187,7 +188,7 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
-  for (const library of ["h3-js", "geotiff"]) {
+  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider"]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(
@@ -196,6 +197,26 @@ describe("first-view feature import graph", () => {
       );
     });
   }
+
+  it("keeps the processing tool catalog out of the first-view static import graph", () => {
+    const catalog = path.join(root, "apps/geolibre-desktop/src/lib/whitebox-menu-catalog.ts");
+    assert.ok(existsSync(catalog));
+    assert.equal(firstViewGraph().includes(catalog), false);
+  });
+
+  it("keeps the vector control out of the chunk with its error helpers", () => {
+    const chunkName = (file: string) => {
+      const name = CODE_SPLITTING_GROUPS.map((group) => group.name).find(
+        (value) => typeof value === "function",
+      );
+      assert.ok(name);
+      return name(`/repo/node_modules/maplibre-gl-vector/dist/${file}`);
+    };
+    // The first view imports the helpers, so they can't share a named chunk.
+    assert.equal(chunkName("errors.mjs"), null);
+    assert.equal(chunkName("errors-CcNBuU6B.js"), null);
+    assert.equal(chunkName("index.mjs"), "maplibre-gl-vector");
+  });
 
   it("keeps the processing tool library out of the default shell graph", () => {
     const entry = "apps/geolibre-desktop/src/App.tsx";
@@ -294,5 +315,27 @@ describe("first-view feature import graph", () => {
     assert.ok(deckImports.every((match) => isTypeOnlyClause(match[1])));
     assert.doesNotMatch(mirror, /^\s*import\s+["']@deck\.gl\//m);
     assert.match(mirror, /import\(["']@deck\.gl\/layers["']\)/);
+  });
+
+  it("leaves only the chunks with the Earth Engine SDK unminified", () => {
+    // Our panel module shares the package's name and is in the first view.
+    const panel = "/repo/packages/plugins/src/plugins/maplibre-earth-engine.ts";
+    assert.equal(holdsEarthEngineSdk([panel], ""), false);
+    // main.tsx imports the package's style sheet.
+    const modules = "/repo/node_modules/";
+    assert.equal(
+      holdsEarthEngineSdk([`${modules}maplibre-gl-earth-engine/dist/style.css`], ""),
+      false,
+    );
+    for (const id of [
+      "@google/earthengine/build/browser.js",
+      "maplibre-gl-earth-engine/dist/index.mjs",
+      "maplibre-gl-geoagent/dist/browser-abc.js",
+    ]) {
+      assert.equal(holdsEarthEngineSdk([panel, modules + id], ""), true, id);
+    }
+    const winId = "C:\\repo\\node_modules\\@google\\earthengine\\build\\browser.js";
+    assert.equal(holdsEarthEngineSdk([panel, winId], ""), true);
+    assert.equal(holdsEarthEngineSdk([panel], "Failed to locate function parameters"), true);
   });
 });
