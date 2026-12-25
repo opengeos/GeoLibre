@@ -213,4 +213,16 @@ describe("Esri Wayback acquisition dates in layer names", () => {
     fakeControl([PERSISTENT_ID]);
     assert.match(layer(PERSISTENT_ID)!.name, /acquired 2025-10-24/);
   });
+
+  it("keeps a typed name when the panel reopens before its releases load", () => {
+    fakeControl([PERSISTENT_ID]).emit("statechange");
+    useAppStore.getState().updateLayer(PERSISTENT_ID, { name: "Mine" });
+    detachStoreSync(attached!);
+
+    const reopened = fakeControl([PERSISTENT_ID]);
+    reopened.emit("statechange", { releases: [] });
+    assert.equal(layer(PERSISTENT_ID)?.metadata.waybackReleaseNumber, 12718);
+    reopened.emit("statechange", { releases: [release, older] });
+    assert.equal(layer(PERSISTENT_ID)?.name, "Mine");
+  });
 });

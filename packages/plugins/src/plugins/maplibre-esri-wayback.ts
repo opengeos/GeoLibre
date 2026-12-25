@@ -276,9 +276,12 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
       continue;
     }
 
+    // Without the release list, which loads after the panel opens, there is
+    // nothing better than the stored name and metadata.
+    if (!release) continue;
     const keptDate = existing.metadata.waybackAcquisitionDate as string | undefined;
     const addedAt = existing.metadata.waybackAddedAt as MapPoint | undefined;
-    if (!keptDate && date && release && addedAt && isDatedPoint(state, addedAt)) {
+    if (!keptDate && date && addedAt && isDatedPoint(state, addedAt)) {
       lateAcquisitionDates.set(lateDateKey(release.releaseNum, addedAt), date);
       restoreLateDates();
       continue;
