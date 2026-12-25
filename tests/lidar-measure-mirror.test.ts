@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, before, describe, it } from "node:test";
 import type { Layer } from "@deck.gl/core";
+import { GeoJsonLayer } from "@deck.gl/layers";
 import type { MeasureControl } from "maplibre-gl-components";
 import {
   MEASURE_FILL_COLOR,
   MEASURE_FILL_RGBA,
   MEASURE_LINE_COLOR,
   MEASURE_LINE_RGBA,
+  loadMeasureMirrorLayer,
   measureMirrorLayer,
   syncLidarMeasureMirror,
   type MeasureMirrorMap,
@@ -127,12 +129,33 @@ const collection = (features: GeoJSON.Feature[]): GeoJSON.FeatureCollection => (
   features,
 });
 
+// Must run first: once deck.gl's layer class is loaded it stays loaded.
+describe("LiDAR measure mirror while deck.gl loads", () => {
+  afterEach(() => syncLidarMeasureMirror({ map: null, overlay: null, control: null }));
+
+  it("draws once the layer is ready, and only into the current overlay", async () => {
+    const closed = makeOverlay();
+    const open = makeOverlay();
+    const { map } = makeMap(collection([lineFeature()]));
+    const { control } = makeControl();
+
+    syncLidarMeasureMirror({ map, overlay: closed.overlay, control });
+    syncLidarMeasureMirror({ map, overlay: open.overlay, control });
+    assert.deepEqual(open.calls, []);
+
+    await loadMeasureMirrorLayer();
+    assert.deepEqual(open.calls, ["add:geolibre-measure-above-points"]);
+    assert.deepEqual(closed.calls, []);
+  });
+});
+
 describe("LiDAR measure mirror", () => {
+  before(loadMeasureMirrorLayer);
   // The module holds the single attachment, so every test must hand it back.
   afterEach(() => syncLidarMeasureMirror({ map: null, overlay: null, control: null }));
 
   it("draws the measured geometry with the depth test off", () => {
-    const layer = measureMirrorLayer(collection([lineFeature()]));
+    const layer = measureMirrorLayer(GeoJsonLayer, collection([lineFeature()]));
     assert.equal(
       (layer.props as { parameters?: { depthTest?: boolean } }).parameters?.depthTest,
       false,
