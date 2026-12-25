@@ -676,12 +676,11 @@ open. The line is added with `addLayer(id, layer, { overlay: true })` (0.21+),
 which draws it after every point cloud chunk, including chunks that stream in
 later; the point cloud annotator's highlight, box and vector layers use the same
 flag. One thing is not compiler checked: the geometry is read from the
-MapLibre/Mapbox `geojson`
-source's `_data` field, since neither library exposes a public reader. Losing it
-costs only the mirror — the measured line goes back to being hidden inside the
-cloud, which is what #2533 was. `tests/upstream-contracts.test.ts` checks both
-shapes against the real libraries (a real MapLibre `GeoJSONSource`, and the
-mapbox-gl bundle's `setData`).
+MapLibre/Mapbox `geojson` source's `_data` field, since neither library exposes a
+public reader. Losing it costs only the mirror — the measured line goes back to
+being hidden inside the cloud, which is what #2533 was.
+`tests/upstream-contracts.test.ts` checks both shapes against the real libraries
+(a real MapLibre `GeoJSONSource`, and the mapbox-gl bundle's `setData`).
 
 The **class** is a hand-kept copy of the package's `DECK_CANVAS_CLASS`, not an
 import: `maplibre-gl-lidar` builds into its own lazy chunk, and importing even

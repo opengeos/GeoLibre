@@ -94,20 +94,22 @@ let geoJsonLayerPromise: Promise<void> | null = null;
  * static import would put deck.gl and luma.gl in every first view. A failed
  * load is retried on the next sync, not on every pointer move.
  *
+ * @param load Loads deck.gl's layers; tests pass one that fails.
  * @returns Resolves once the mirror can draw, or once loading has failed.
  */
-export function loadMeasureMirrorLayer(): Promise<void> {
-  geoJsonLayerPromise ??= import("@deck.gl/layers").then(
-    (layers) => {
+export function loadMeasureMirrorLayer(
+  load: () => Promise<{ GeoJsonLayer: GeoJsonLayerConstructor }> = () => import("@deck.gl/layers"),
+): Promise<void> {
+  geoJsonLayerPromise ??= load()
+    .then((layers) => {
       geoJsonLayerClass = layers.GeoJsonLayer;
       // The panels may have closed or been rebuilt while this loaded.
       if (attachment) redraw(attachment);
-    },
-    (error: unknown) => {
+    })
+    .catch((error: unknown) => {
       geoJsonLayerPromise = null;
-      console.warn("Could not load the layer that draws measurements above LiDAR points:", error);
-    },
-  );
+      console.warn("Could not draw measurements above LiDAR points:", error);
+    });
   return geoJsonLayerPromise;
 }
 

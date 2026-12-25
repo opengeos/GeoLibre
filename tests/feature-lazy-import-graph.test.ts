@@ -239,6 +239,7 @@ describe("first-view feature import graph", () => {
     ];
     assert.ok(deckImports.length > 0);
     assert.ok(deckImports.every((match) => isTypeOnlyClause(match[1])));
+    assert.doesNotMatch(mirror, /^\s*import\s+["']@deck\.gl\//m);
     assert.match(mirror, /import\(["']@deck\.gl\/layers["']\)/);
   });
 });

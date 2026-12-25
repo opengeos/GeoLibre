@@ -133,6 +133,18 @@ const collection = (features: GeoJSON.Feature[]): GeoJSON.FeatureCollection => (
 describe("LiDAR measure mirror while deck.gl loads", () => {
   afterEach(() => syncLidarMeasureMirror({ map: null, overlay: null, control: null }));
 
+  it("tries again on the next sync after a failed load", async () => {
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    try {
+      await loadMeasureMirrorLayer(() => Promise.reject(new Error("offline")));
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warnings.length, 1);
+  });
+
   it("draws once the layer is ready, and only into the current overlay", async () => {
     const closed = makeOverlay();
     const open = makeOverlay();
@@ -150,7 +162,7 @@ describe("LiDAR measure mirror while deck.gl loads", () => {
 });
 
 describe("LiDAR measure mirror", () => {
-  before(loadMeasureMirrorLayer);
+  before(() => loadMeasureMirrorLayer());
   // The module holds the single attachment, so every test must hand it back.
   afterEach(() => syncLidarMeasureMirror({ map: null, overlay: null, control: null }));
 
