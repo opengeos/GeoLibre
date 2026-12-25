@@ -94,6 +94,7 @@ import {
 } from "../../../lib/selection-actions";
 import {
   getLayerRefreshConfig,
+  isGeocodedTextLayer,
   isRefreshableLayer,
   supportsAutoRefresh,
 } from "../../../lib/layer-refresh";
@@ -1284,7 +1285,11 @@ export function LayerActionsMenuItems({
           {!canRefresh && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled>{t("layers.refreshDynamicSourcesOnly")}</DropdownMenuItem>
+              <DropdownMenuItem disabled>
+                {isGeocodedTextLayer(layer)
+                  ? t("layers.refreshNotForAddresses")
+                  : t("layers.refreshDynamicSourcesOnly")}
+              </DropdownMenuItem>
             </>
           )}
         </>

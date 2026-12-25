@@ -1041,6 +1041,12 @@ export function resolveDelimitedTextDelimiter(
   return customDelimiter;
 }
 
+/** The form's option for a delimiter: {@link resolveDelimitedTextDelimiter} in reverse. */
+export function delimitedTextDelimiterOption(delimiter: string): DelimitedTextDelimiter {
+  const options = ["comma", "tab", "semicolon", "pipe"] as const;
+  return options.find((option) => DELIMITED_TEXT_DELIMITERS[option] === delimiter) ?? "custom";
+}
+
 /** Recursively finds the first `[lng, lat]` pair in a GeoJSON coordinate array. */
 function firstCoordinate(coords: unknown): [number, number] | null {
   if (!Array.isArray(coords)) return null;

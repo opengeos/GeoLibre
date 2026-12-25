@@ -16,7 +16,7 @@ To collect supported dataset links from a catalog or other webpage and open seve
 | --- | --- |
 | **Vector Layer** | Opens the Add Vector panel (backed by `maplibre-gl-vector`). Loads GeoJSON, GeoParquet, FlatGeobuf, zipped Shapefile, GeoPackage, KML/KMZ, GML, and other vector formats from a file or URL. |
 | **Raster Layer** | Opens the Add Raster panel (backed by `maplibre-gl-raster`). Loads GeoTIFF and Cloud-Optimized GeoTIFF (COG) from a file or URL. |
-| **Delimited Text Layer** | Loads CSV/TSV from a file or URL, using longitude and latitude columns to build point features, or by geocoding one or more address columns (see [Geocoding](data-integrations.md#geocoding)). A file with no coordinates can be added as a non-spatial attribute table. |
+| **Delimited Text Layer** | Loads CSV/TSV from a file or URL, or a [Google Sheet](#google-sheets) from its link, using longitude and latitude columns to build point features, or by geocoding one or more address columns (see [Geocoding](data-integrations.md#geocoding)). A file with no coordinates can be added as a non-spatial attribute table. |
 | **CAD (DXF/DWG) Layer** | Loads AutoCAD drawings, converting their entities to vector features. Coordinate Z values (contours, 3D polylines, surveyed points) are kept and rendered in 3D unless **Render Z values in 3D** is unchecked. |
 | **File Geodatabase (GDB)** | Opens an Esri file geodatabase (`.gdb` folder) and adds one of its feature classes as a layer. It is read by the local GeoLibre server, so it needs the desktop app. |
 | **Geotagged Photos** | Reads the EXIF GPS tags from a set of photos and places each one on the map as a point with a thumbnail. |
@@ -67,6 +67,16 @@ GeoParquet opens across its variants: 1.0 and 1.1 files (including one carrying 
     An [IMDF](https://docs.ogc.org/cs/20-094/index.html) archive (Indoor Mapping Data Format, the zip of GeoJSON files that Apple Maps and many indoor-mapping tools export) is recognized when you pick or drop its `.zip`, or load it by URL in the Add Vector panel: GeoLibre looks for its `manifest.json` beside a `venue`, `level` or `unit` file. **Load sample data → Dinoseum indoor venue (IMDF)** opens Apple's IMDF sample venue. It opens as a group named after the venue, with one layer per feature type: the venue and footprint outlines, the levels as thin floor slabs, the units (rooms, corridors, stairs, restrooms) extruded and colored by category, and the openings, amenities and occupants. Each feature gets its level's `ordinal` and short name as attributes, so the floors stack in 3D (4 m apart, the lowest floor on the ground) and every layer on a floor is linked to the [floor picker](styling.md#floor-picker). Open-to-below units, the voids of an atrium, are filtered out of the units layer so they do not plug the hole they describe. Localized names are read in the archive's language.
 
     Openings, amenities and occupants are lines and points, so they are drawn on the ground rather than at their floor's height in a tilted view; pick a floor to see each floor's doors and points of interest in a top-down view.
+
+### Google Sheets
+
+Paste the link of a Google Sheet into **Quick add or paste URL…**, or into the **Delimited text URL** field of the Delimited Text Layer dialog, to put its rows on the map. The link that **Share → Copy link** gives will do, and so will the one in the browser's address bar.
+
+- **Sharing**: in Google Sheets, set **Share → General access** to **Anyone with the link**. GeoLibre does not sign in to Google, so it cannot read a private sheet, nor one whose owner has turned off downloads for viewers. A sheet published to the web can be read too, but Google updates the published copy only every few minutes.
+- **Tab**: GeoLibre reads the tab the link points to. To use another one, open it in Google Sheets and copy the link from the address bar. A link that names no tab gives the first one.
+- **Rows**: the first row must hold the column names.
+
+The layer keeps the link, so a refresh brings in later edits to the sheet, by hand or on a timer. See [Refreshing live layers](layers.md#refreshing-live-layers).
 
 ### IndoorGML buildings
 

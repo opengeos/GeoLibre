@@ -150,7 +150,7 @@ function renderSource(
     case "geoboundaries":
       return <GeoBoundariesSource />;
     case "delimited-text":
-      return <DelimitedTextSource />;
+      return <DelimitedTextSource initialUrl={initialUrl} />;
     case "cad":
       return <CadSource />;
     case "gdb":
