@@ -1,4 +1,4 @@
-import { generateSteps, resolveUrl, type SourceSpec } from "maplibre-gl-time-slider";
+import type { SourceSpec } from "maplibre-gl-time-slider";
 import type { BandReading, PixelReading } from "maplibre-gl-raster";
 import type { Feature, FeatureCollection, Point } from "geojson";
 import { useAppStore } from "@geolibre/core";
@@ -368,11 +368,15 @@ export function ordinalSteps(dates: Date[], interval: number): Date[] {
  * that charts as a gap — so the date list wins when the state carries one.
  *
  * @param maxSteps - Maximum steps before downsampling.
+ * @param generateSteps - The Time Slider package's step generator.
  * @returns The (possibly downsampled) step dates, whether the timeline was
  *   downsampled, and the full step count before downsampling. Empty when the
  *   dock is closed.
  */
-function getTimeSliderSteps(maxSteps: number): {
+function getTimeSliderSteps(
+  maxSteps: number,
+  generateSteps: typeof import("maplibre-gl-time-slider").generateSteps,
+): {
   steps: Date[];
   truncated: boolean;
   total: number;
@@ -518,13 +522,17 @@ export async function queryPixelTimeSeries(
   options: PixelTimeSeriesOptions = {},
 ): Promise<PixelTimeSeriesResult> {
   const { signal, onProgress, maxSteps = DEFAULT_MAX_STEPS } = options;
+  // This module is in the first view, the Time Slider package is not. Load it
+  // before reading the sources and the timeline, so both come from one state.
+  const { generateSteps, resolveUrl } = await import("maplibre-gl-time-slider");
   const seriesSources = getTimeSliderSeriesSources();
   const sources = seriesSources.map((entry) => entry.spec);
   const selectorLayers = getSelectorSeriesLayers();
   if (sources.length === 0 && selectorLayers.length === 0) {
     throw new Error("The Time Slider has no COG, mosaic or data cube layers to query.");
   }
-  const { steps, truncated, total: originalStepCount } = getTimeSliderSteps(maxSteps);
+  const timeline = getTimeSliderSteps(maxSteps, generateSteps);
+  const { steps, truncated, total: originalStepCount } = timeline;
   if (steps.length === 0) {
     throw new Error("The Time Slider timeline has no steps to query.");
   }

@@ -1,6 +1,6 @@
 import type { WhiteboxTool } from "@geolibre/processing";
 import { convertRasterDataToCog } from "@geolibre/processing/cog-convert";
-import { readRasterData, type RasterData } from "@geolibre/processing/raster-client";
+import type { RasterData } from "@geolibre/processing/raster-client";
 
 import { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "./global-dem-id";
 export { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "./global-dem-id";
@@ -134,6 +134,7 @@ export async function buildGlobalDemRaster(request: GlobalDemRequest): Promise<R
   const mosaicHeight = tilesTall * TILE_SIZE;
   const mosaic = new Float32Array(mosaicWidth * mosaicHeight).fill(-32768);
   let loaded = 0;
+  const { readRasterData } = await import("@geolibre/processing/raster-client");
 
   const requests: Promise<void>[] = [];
   for (let y = range.minY; y <= range.maxY; y += 1) {
