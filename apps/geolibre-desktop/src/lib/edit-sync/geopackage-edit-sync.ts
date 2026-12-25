@@ -17,7 +17,10 @@
  */
 
 import type { GeoLibreLayer } from "@geolibre/core";
-import { VectorWriteRejectedError, type WriteVectorToSourceRequest } from "@geolibre/processing";
+import {
+  VectorWriteRejectedError,
+  type WriteVectorToSourceRequest,
+} from "@geolibre/processing/sidecar-client";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   buildChangeSet,

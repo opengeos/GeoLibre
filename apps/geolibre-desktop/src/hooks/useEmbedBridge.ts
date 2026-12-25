@@ -1,3 +1,7 @@
+import {
+  EMBEDDED_RASTER_KEY,
+  withoutEmbeddedProjectRaster,
+} from "@geolibre/plugins/raster-layer-sync";
 import { parseProject, serializeProject, useAppStore, type GeoLibreProject } from "@geolibre/core";
 import { type RefObject, useEffect } from "react";
 import type { MapEngine } from "@geolibre/map";
@@ -77,12 +81,25 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
     let lastPostedContent: string | null = null;
     let trustedWidget = false;
 
+    // Embedded GeoTIFFs the host itself supplied, by layer id. Those go back to
+    // it, since it replaces its project with each snapshot and would lose them.
+    // A local file the viewer embeds with Save or Open is not sent to the host.
+    let hostRasters = new Map<string, unknown>();
+
     const basemapEgress = createBasemapEgressTracker({ forgetOnProjectSwitch: true });
 
     const buildProject = (): GeoLibreProject =>
       basemapEgress.apply(
         trustedWidget
-          ? buildProjectSnapshot(mapControllerRef)
+          ? buildProjectSnapshot(mapControllerRef, {
+              layers: useAppStore
+                .getState()
+                .layers.map((layer) =>
+                  layer.metadata[EMBEDDED_RASTER_KEY] === hostRasters.get(layer.id)
+                    ? layer
+                    : withoutEmbeddedProjectRaster(layer),
+                ),
+            })
           : buildProjectEgressSnapshot(mapControllerRef),
       );
 
@@ -143,6 +160,9 @@ export function useEmbedBridge(mapControllerRef: RefObject<MapEngine | null>): v
         // session so a host re-sending its project does not re-prompt. The
         // tracker keeps the host's basemap in the snapshots posted back, so
         // the local fallback never reaches Python as a basemap change.
+        hostRasters = new Map(
+          project.layers.map((layer) => [layer.id, layer.metadata[EMBEDDED_RASTER_KEY]]),
+        );
         useAppStore.getState().loadProject(project, null, { rememberRecent: false });
         basemapEgress.noteInbound(project.basemapStyleUrl);
         // Suppress the snapshot this load would otherwise echo. loadProject is

@@ -43,6 +43,9 @@ providers in **Settings → AI Providers**:
   box, tag included (for example `qwen3:8b`), or pick one of the suggestions;
   **Refresh model list** suggests the models your server actually has. An
   `OLLAMA_MODEL` set in the OS environment pre-fills the model of a new profile.
+  Raise `OLLAMA_CONTEXT_LENGTH` on the server (for example `16384`) so Ollama
+  does not silently truncate the assistant's system prompt and tool definitions;
+  see [Ollama context length](#ollama-context-length).
 - **Bedrock** calls AWS from the browser using your credentials (and the model
   id is an inference-profile id such as `global.anthropic.claude-sonnet-4-6`; set
   `BEDROCK_MODEL` to choose another).
@@ -117,10 +120,11 @@ computer. Prompts and responses do not pass through a GeoLibre server. Because
 the page origin is `https://web.geolibre.app`, Ollama must explicitly allow that
 origin before the browser can call its API.
 
-Set this environment variable for the Ollama server, then restart Ollama:
+Set these environment variables for the Ollama server, then restart Ollama:
 
 ```text
 OLLAMA_ORIGINS=https://web.geolibre.app
+OLLAMA_CONTEXT_LENGTH=16384
 ```
 
 Then open **Settings → AI Providers**, add or edit an **Ollama** profile, and
@@ -130,7 +134,7 @@ use this Base URL:
 http://localhost:11434
 ```
 
-Configure `OLLAMA_ORIGINS` for your operating system:
+Configure `OLLAMA_ORIGINS` and `OLLAMA_CONTEXT_LENGTH` for your operating system:
 
 === "Linux (systemd)"
 
@@ -139,6 +143,7 @@ Configure `OLLAMA_ORIGINS` for your operating system:
     ```ini
     [Service]
     Environment="OLLAMA_ORIGINS=https://web.geolibre.app"
+    Environment="OLLAMA_CONTEXT_LENGTH=16384"
     ```
 
     Save the file, then reload and restart the service:
@@ -150,10 +155,11 @@ Configure `OLLAMA_ORIGINS` for your operating system:
 
 === "macOS"
 
-    Set the variable for the Ollama application, then quit and reopen Ollama:
+    Set the variables for the Ollama application, then quit and reopen Ollama:
 
     ```bash
     launchctl setenv OLLAMA_ORIGINS "https://web.geolibre.app"
+    launchctl setenv OLLAMA_CONTEXT_LENGTH "16384"
     ```
 
 === "Windows"
@@ -161,16 +167,18 @@ Configure `OLLAMA_ORIGINS` for your operating system:
     1. Quit Ollama from the taskbar.
     2. Open **Edit environment variables for your account**.
     3. Create a user variable named `OLLAMA_ORIGINS` with the value
-       `https://web.geolibre.app`.
+       `https://web.geolibre.app`, and a user variable named
+       `OLLAMA_CONTEXT_LENGTH` with the value `16384`.
     4. Start Ollama again from the Start menu.
 
 === "Docker"
 
-    Pass the allowed origin when starting the container:
+    Pass the allowed origin and context length when starting the container:
 
     ```bash
     docker run -d \
       -e OLLAMA_ORIGINS=https://web.geolibre.app \
+      -e OLLAMA_CONTEXT_LENGTH=16384 \
       -p 11434:11434 \
       ollama/ollama
     ```
@@ -180,6 +188,28 @@ exact origin shown in GeoLibre's error message, including its scheme and port,
 for example `http://192.168.1.98:4000`. This is an Ollama server permission and
 cannot be enabled automatically by a web page. See Ollama's
 [official server configuration and web-origin instructions](https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama).
+
+### Ollama context length
+
+GeoLibre talks to Ollama through its OpenAI-compatible `/v1` endpoint, which has
+no per-request context-size (`num_ctx`) parameter. Models therefore run with the
+Ollama server's default context length (often `4096` tokens on CPU or GPUs with
+less than 24 GB of VRAM).
+
+Because the assistant sends its system prompt and tool schemas with every turn
+(roughly 8,000 to 10,000 tokens before conversation history), a 4,096-token
+context window causes Ollama to silently truncate the prompt. Ollama trims older
+conversation history first, and when the system prompt and tool definitions
+still do not fit, they are truncated too and the model answers as a plain chat
+model without calling any tools.
+
+Set `OLLAMA_CONTEXT_LENGTH=16384` (or higher for longer multi-turn sessions) on
+your Ollama server and restart Ollama (this applies to both the desktop app and
+the web app). Alternatively, bake a larger context into a custom model with
+`PARAMETER num_ctx 16384` in its `Modelfile`. If the running model reported by
+Ollama's `/api/ps` has a smaller context window than GeoLibre's estimated
+prompt, the assistant displays a warning in the transcript with a recommended
+`OLLAMA_CONTEXT_LENGTH` value.
 
 ### Managed AI in a password-protected Docker deployment
 

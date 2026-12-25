@@ -4,7 +4,7 @@
  */
 
 import type { MapEngine } from "@geolibre/map";
-import type { RefObject } from "react";
+import { Suspense, type RefObject } from "react";
 import type { useCommentTool } from "../../comments/useCommentTool";
 import type { GpsTrackRecoveryController } from "../../../hooks/useGpsTrackRecovery";
 import type { useProjectHistory } from "../../../hooks/useProjectHistory";
@@ -12,7 +12,6 @@ import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
 import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
 import { AddCommentDialog } from "../../comments/AddCommentDialog";
 import { CrsTransformWarningDialog } from "../../crs/CrsTransformWarningDialog";
-import { StoryMapPanel } from "../../storymap/StoryMapPanel";
 import { StoryMapPresenter } from "../../storymap/StoryMapPresenter";
 import { CreationTemplateDialog } from "../CreationTemplateDialog";
 import { CredentialStorageWarning } from "../CredentialStorageWarning";
@@ -21,10 +20,12 @@ import { DiagnosticsDialog } from "../DiagnosticsDialog";
 import { FileDropOverlay } from "../FileDropOverlay";
 import { FileNamePromptDialog } from "../FileNamePromptDialog";
 import { GpsTrackRecoveryDialog } from "../GpsTrackRecoveryDialog";
+import { MountWhenOpened } from "../MountWhenOpened";
 import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
 import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
 import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
 import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
+import { StoryMapPanel } from "../toolbar/LazyDialogs";
 
 export interface DesktopShellDialogsProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -109,7 +110,11 @@ export function DesktopShellDialogs({
           not installed yet; inert otherwise. */}
       <RegistryPluginTrustDialog link={registryPluginLink} />
       <DesktopShellProcessingDialogs mapControllerRef={mapControllerRef} />
-      <StoryMapPanel mapControllerRef={mapControllerRef} />
+      <MountWhenOpened isOpen={(ui) => ui.storymapPanelOpen}>
+        <Suspense fallback={null}>
+          <StoryMapPanel mapControllerRef={mapControllerRef} />
+        </Suspense>
+      </MountWhenOpened>
       <StoryMapPresenter
         mapControllerRef={mapControllerRef}
         mapReadyGeneration={mapReadyGeneration}

@@ -24,8 +24,15 @@ import {
 /** The mesh object form SimpleMeshLayer takes (its `mesh` prop without a URL or a promise). */
 type DeckMesh = Exclude<NonNullable<SimpleMeshLayerProps["mesh"]>, string | Promise<unknown>>;
 
-/** Every animation of a model, at its own speed. One object, so deck.gl sees no change. */
-const PLAY_ALL = { "*": { speed: 1 } };
+/**
+ * Every animation of a model, `seconds` after its start. deck.gl shows an
+ * animation at `(clock - startTime) * speed`, so with a start this far back
+ * its own clock, which runs on while a video export waits, makes no difference.
+ */
+function animationsAt(seconds: number) {
+  const past = 1e12;
+  return { "*": { startTime: -past, speed: seconds / past } };
+}
 
 /** What {@link buildRouteModelDeckLayer} needs to draw the marker once. */
 export interface RouteModelDeckOptions {
@@ -40,8 +47,8 @@ export interface RouteModelDeckOptions {
   model: ResolvedAircraftModel;
   /** URL of the built-in aircraft's own glTF, already in the marker colour, once loaded. */
   modelUrl?: string | null;
-  /** Whether the marker is moving: the model's animations (its rotors) only play then. */
-  flying?: boolean;
+  /** Seconds the model's animations (its rotors) have played; unset while the marker stands still. */
+  animationSeconds?: number;
   /** Marker colour, used by the built-in meshes. */
   color: string;
   /** The user's size multiplier. */
@@ -86,7 +93,8 @@ export function buildRouteModelDeckLayer(
     getTransformMatrix: routeModelTransformMatrix(attitude, isCustom ? headingOffset : 0),
   };
   // Animations redraw the map continuously, so they stop with the marker.
-  const animations = options.flying ? PLAY_ALL : undefined;
+  const animations =
+    options.animationSeconds === undefined ? undefined : animationsAt(options.animationSeconds);
   if (isCustom && model.url) {
     return new deck.meshLayers.ScenegraphLayer<{ position: [number, number, number] }>({
       ...common,

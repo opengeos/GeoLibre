@@ -6,6 +6,7 @@ import {
   withoutHistory,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import type { TerrainElevationProvider } from "@geolibre/processing";
 import {
   assembleTerrainDem,
   computeViewshedAsync,
@@ -13,12 +14,13 @@ import {
   viewshedToRgba,
   MAX_VIEWSHED_RADIUS_METERS,
   MIN_VIEWSHED_RADIUS_METERS,
+  type TerrainDem,
+} from "@geolibre/processing/terrain-viewshed";
+import {
   resolveCurvature,
   type CurvatureOptions,
   type ResolvedCurvature,
-  type TerrainDem,
-  type TerrainElevationProvider,
-} from "@geolibre/processing";
+} from "@geolibre/processing/earth-curvature";
 import { useDesktopSettingsStore } from "../hooks/useDesktopSettings";
 import {
   resolveQuickAnalysisDemProvider,

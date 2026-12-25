@@ -1,5 +1,8 @@
 import { useAppStore } from "@geolibre/core";
-import { MssqlSessionExpiredError, MssqlWriteRejectedError } from "@geolibre/processing";
+import {
+  MssqlSessionExpiredError,
+  MssqlWriteRejectedError,
+} from "@geolibre/processing/sidecar-client";
 import type { Feature, FeatureCollection } from "geojson";
 import { databaseFeatureKeys } from "./database-tables";
 

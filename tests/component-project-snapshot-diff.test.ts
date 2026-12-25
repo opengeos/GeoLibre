@@ -97,7 +97,7 @@ describe("ProjectHistoryDialog compare", () => {
 
     fireEvent.click(within(view).getByRole("button", { name: /Restore the layer Main roads/ }));
     assert.deepEqual(restored, ["roads"]);
-    assert.ok(within(view).getByRole("status").textContent?.includes("Main roads"));
+    assert.ok((await within(view).findByRole("status")).textContent?.includes("Main roads"));
   });
 
   it("compares two snapshots oldest to newest without offering layer restore", async () => {

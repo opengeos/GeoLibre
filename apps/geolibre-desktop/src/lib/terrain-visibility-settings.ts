@@ -3,7 +3,7 @@ import {
   EARTH_RADIUS_METERS,
   resolveCurvature,
   type ResolvedCurvature,
-} from "@geolibre/processing";
+} from "@geolibre/processing/earth-curvature";
 import { create } from "zustand";
 
 /**

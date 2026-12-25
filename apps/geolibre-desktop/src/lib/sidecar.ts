@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import i18next from "i18next";
-import { setSidecarAuthToken } from "@geolibre/processing";
+import { setSidecarAuthToken } from "@geolibre/processing/sidecar-client";
 import { IS_MAS_BUILD } from "./build-flags";
 import { isTauri } from "./tauri-io";
 

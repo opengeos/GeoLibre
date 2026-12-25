@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 
 import { notify } from "../lib/notify";
 
-import { createScriptingHandlers } from "../lib/scripting/scriptingApi";
+import { setControlVisible } from "../lib/scripting/set-control-visible";
 import { isScriptableMapControl, isScriptablePanel } from "../lib/scripting/ui-controls";
 
 /**
@@ -37,7 +37,6 @@ export function useProjectInteractionRestore(
     appliedGeneration.current = projectGeneration;
     const controls = useAppStore.getState().projectInteraction?.controls;
     if (!controls) return;
-    const handlers = createScriptingHandlers({ getController: () => mapControllerRef.current });
     const report = (control: string, error: unknown) => {
       console.warn(`[GeoLibre] could not apply the project's "${control}" control`, error);
       notify.warning(i18next.t("notifications.projectControlFailed", { control }), {
@@ -56,10 +55,7 @@ export function useProjectInteractionRestore(
         if (Object.keys(options).length > 0) params.options = options;
       }
       try {
-        // The handler is async, so its failure is a rejection, not a throw.
-        void Promise.resolve(handlers.setControlVisible(params)).catch((error: unknown) =>
-          report(control, error),
-        );
+        setControlVisible(mapControllerRef, params);
       } catch (error) {
         report(control, error);
       }

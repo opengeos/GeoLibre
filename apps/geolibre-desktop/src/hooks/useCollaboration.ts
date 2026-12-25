@@ -49,7 +49,10 @@ import {
   participantCanEditLayer,
 } from "../lib/collab-protocol";
 import { CollabDocSync, type CrdtModule } from "../lib/collab-doc-sync";
-import { mergeInboundCollaborationProject } from "../lib/collaboration-project";
+import {
+  mergeInboundCollaborationProject,
+  preserveLocalCollaborationRasters,
+} from "../lib/collaboration-project";
 import { createViewOnlyNotice, notifyLayerLockedRejection } from "../lib/collab-local-edits";
 
 const SNAPSHOT_DEBOUNCE_MS = 250;
@@ -410,7 +413,13 @@ export function useCollaboration(
     // snapshot (see docs/deployment-policy.md#regional-basemaps).
     if (initial) {
       setLastPeerDiff(null);
-      useAppStore.getState().loadProject(merged, null, {
+      // A reconnect also starts from the session's project, which never carries
+      // this participant's embedded rasters.
+      const joined = {
+        ...merged,
+        layers: preserveLocalCollaborationRasters(merged.layers, state.layers, false),
+      };
+      useAppStore.getState().loadProject(joined, null, {
         rememberRecent: false,
         presenting: false,
         trustBasemap: true,
@@ -421,8 +430,8 @@ export function useCollaboration(
         if (peerDiff.hasChanges) setLastPeerDiff(peerDiff);
       }
       const applied = applyProjectToStore(merged);
-      applied.layers = applied.layers.map((layer) =>
-        rebaseImportedDocumentLayer(layer, state.nativeDocumentCopyRoot),
+      applied.layers = preserveLocalCollaborationRasters(applied.layers, state.layers).map(
+        (layer) => rebaseImportedDocumentLayer(layer, state.nativeDocumentCopyRoot),
       );
       const gated = gateRegionalBasemap(
         applied.basemapStyleUrl,

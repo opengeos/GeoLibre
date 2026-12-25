@@ -1,4 +1,4 @@
-import type { CustomDataSource, Entity } from "@cesium/engine";
+import type { CustomDataSource, Entity, Model } from "@cesium/engine";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { RouteAnimationSettings, RouteElevationConfig } from "./maplibre-route-animation";
 import {
@@ -246,7 +246,6 @@ export class CesiumRouteAnimationEngine {
   private lastModelMinPixelSize = -1;
   private lastModelHeightReference = -1;
   private lastModelColorKey = "";
-  private lastModelRunAnimations: boolean | null = null;
   private readonly probeModel: (url: string) => Promise<boolean>;
   private readonly hasCustomProbe: boolean;
   private readonly modelFallback = new RouteModelLoadFallback();
@@ -261,6 +260,8 @@ export class CesiumRouteAnimationEngine {
   // spent in the view (for the orbit and the sweep), and whether the camera is in the cockpit.
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
+  /** Playback time before the current view: a model's animations run on when the view changes. */
+  private earlierSeconds = 0;
   private inPilot = false;
   /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
   private pilotGroundM: number | null = null;
@@ -344,6 +345,7 @@ export class CesiumRouteAnimationEngine {
     if (primitives?.primitiveAdded?.addEventListener) {
       const onPrimitiveAdded = (primitive: unknown): void => {
         this.attachModelPrimitiveErrorListener(primitive);
+        this.playModelAnimations(primitive);
       };
       const maybeUnsub = primitives.primitiveAdded.addEventListener(onPrimitiveAdded);
       this.removePrimitiveAddedListener =
@@ -469,16 +471,26 @@ export class CesiumRouteAnimationEngine {
       settings.followCamera &&
       settings.cameraView !== this.settings.cameraView;
     // The time played without Follow was not spent in the view.
-    if (settings.followCamera && !this.settings.followCamera) this.viewSeconds = 0;
+    if (settings.followCamera && !this.settings.followCamera) this.restartViewTime();
     this.settings = settings;
     if (viewChanged) {
-      this.viewSeconds = 0;
+      this.restartViewTime();
       if (shouldEaseRouteCamera()) this.cameraEase.start(this.readCamera(), performance.now());
       else this.cameraEase.cancel();
     }
     this.render();
     if (settings.playing && !wasPlaying && this.totalMeters > 0) this.play();
     else if (!settings.playing && wasPlaying) this.pause();
+  }
+
+  private restartViewTime(): void {
+    this.earlierSeconds += this.viewSeconds;
+    this.viewSeconds = 0;
+  }
+
+  /** Seconds played so far, which place a model's animations (its rotors). */
+  private playedSeconds(): number {
+    return this.earlierSeconds + this.viewSeconds;
   }
 
   /** Alias for {@link applySettings}. */
@@ -750,14 +762,6 @@ export class CesiumRouteAnimationEngine {
         graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
         this.lastModelColorKey = tint;
       }
-      // Cesium advances model animations with the globe clock, which normally
-      // stands still, so the rotors usually do not turn on the globe. When a tool
-      // runs the clock they turn during playback and stop when paused.
-      const runAnimations = this.settings.playing;
-      if (runAnimations !== this.lastModelRunAnimations) {
-        graphics.runAnimations = this.makeConstProp(runAnimations) as never;
-        this.lastModelRunAnimations = runAnimations;
-      }
     }
     entity.show = true;
   }
@@ -847,6 +851,24 @@ export class CesiumRouteAnimationEngine {
         : () => modelPrim.errorEvent?.removeEventListener?.(onError);
   }
 
+  /**
+   * Play the model's animations (its rotors) by the playback time. The globe's
+   * clock normally stands still, and runs on while a video export waits.
+   */
+  private playModelAnimations(primitive: unknown): void {
+    const model = primitive as Partial<Model> | undefined;
+    if (!this.modelEntity || model?.id !== this.modelEntity) return;
+    model.readyEvent?.addEventListener(() => {
+      const animations = model.activeAnimations;
+      if (!animations) return;
+      animations.animateWhilePaused = true;
+      animations.addAll({
+        loop: this.globe.Cesium.ModelAnimationLoop.REPEAT,
+        animationTime: (duration: number) => this.playedSeconds() / duration,
+      });
+    });
+  }
+
   /** Check a custom URL once; if it fails, remember it and redraw with the drone. */
   private probeCustomModel(url: string): void {
     if (this.probeTokens.has(url)) return;
@@ -904,6 +926,8 @@ export class CesiumRouteAnimationEngine {
         heightReference,
         color: Cesium.Color.fromCssColorString(tint),
         colorBlendMode: Cesium.ColorBlendMode?.HIGHLIGHT,
+        // Left to playModelAnimations: Cesium would play them by the globe's clock.
+        runAnimations: false,
       },
     });
     return this.modelEntity;

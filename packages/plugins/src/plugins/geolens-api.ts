@@ -1353,6 +1353,8 @@ export interface GeoLensPublishCapabilities {
   restrictPublicVisibility: boolean;
   /** Whether the connection may upload (the key's account has `upload`). */
   canUpload: boolean;
+  /** Groups the account may share with; empty on servers that don't list them. */
+  groups: { id: string; name: string }[];
 }
 
 /** A number, or a numeric string, as a finite number; anything else is null. */
@@ -1392,24 +1394,26 @@ export async function fetchPublishCapabilities(
   const upload = record(root.upload);
   const flags = record(root.flags);
   const me = record(root.me);
-  const basemaps = Array.isArray(root.basemaps)
-    ? root.basemaps.flatMap((entry) => {
-        const item = record(entry);
-        return typeof item.id === "string" && item.id
-          ? [{ id: item.id, name: typeof item.name === "string" ? item.name : item.id }]
-          : [];
-      })
-    : [];
+  const named = (value: unknown): { id: string; name: string }[] =>
+    Array.isArray(value)
+      ? value.flatMap((entry) => {
+          const item = record(entry);
+          return typeof item.id === "string" && item.id
+            ? [{ id: item.id, name: typeof item.name === "string" ? item.name : item.id }]
+            : [];
+        })
+      : [];
   const contract = finiteNumber(root.publish_contract);
   const maxBytes = finiteNumber(upload.max_file_size_bytes);
   return {
     publishContract: contract ?? 0,
-    basemaps,
+    basemaps: named(root.basemaps),
     maxFileSizeBytes: maxBytes !== null && maxBytes > 0 ? maxBytes : null,
     statusOrder: stringList(root.status_order),
     requireMetadataForPublish: flags.require_metadata_for_publish === true,
     restrictPublicVisibility: flags.restrict_public_visibility === true,
     canUpload: stringList(me.permissions).includes("upload"),
+    groups: named(me.groups),
   };
 }
 
@@ -1439,6 +1443,10 @@ export interface GeoLensManifestDataset {
   sources: [GeoLensManifestSource];
   publication: { intent: string };
   visibility?: "private" | "internal" | "public";
+  /** Share with exactly these group ids; left out, the current groups stay. */
+  groups?: string[];
+  /** Added to the dataset's keywords; GeoLens removes none. */
+  metadata?: { tags: string[] };
 }
 
 export interface GeoLensManifestMapLayer {
@@ -1468,10 +1476,13 @@ export interface GeoLensLossItem {
 export interface GeoLensManifestMap {
   key: string;
   name: string;
+  /** Omitted, GeoLens keeps the description the map has. */
   description?: string;
   view?: { center: [number, number]; zoom: number; bearing: number; pitch: number };
   basemap_style?: string;
   visibility?: "private" | "internal" | "public";
+  /** Share with exactly these group ids; left out, the current groups stay. */
+  groups?: string[];
   loss_report?: { items: GeoLensLossItem[]; summary: Record<string, number> };
   layers: GeoLensManifestMapLayer[];
 }

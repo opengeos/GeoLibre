@@ -11,6 +11,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  TriangleAlert,
   Volume2,
   VolumeX,
   Wrench,
@@ -603,6 +604,29 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
               turn.id === assistantId ? { ...turn, text: turn.text + event.text } : turn,
             ),
           );
+        } else if (event.type === "warning") {
+          const warningId = (turnIdRef.current += 1);
+          const warningText = t("assistant.ollamaContextWarning", {
+            estimated: event.estimatedTokens,
+            contextLength: event.contextLength,
+            model: event.modelId,
+            recommended: event.recommendedContextLength,
+          });
+          setTurns((prev) => {
+            const index = prev.findIndex((turn) => turn.id === assistantId);
+            if (index < 0) return prev;
+            const next = [...prev];
+            // A pre-flight warning arrives before reply text and goes above the
+            // reply; a post-flight warning (cold start) goes below the reply so
+            // it lands right in view at the bottom of the transcript.
+            const insertAt = prev[index].text.length === 0 ? index : index + 1;
+            next.splice(insertAt, 0, {
+              id: warningId,
+              role: "warning",
+              text: warningText,
+            });
+            return next;
+          });
         } else {
           const label = describeTool(event.name, event.input);
           const detail = event.error ? (label ? `${label} — ${event.error}` : event.error) : label;
@@ -1125,6 +1149,18 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
                     ) : null}
                     {turn.text ? ` · ${turn.text}` : ""}
                   </span>
+                </div>
+              );
+            }
+            if (turn.role === "warning") {
+              return (
+                <div
+                  key={turn.id}
+                  role="status"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-300"
+                >
+                  <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{turn.text}</span>
                 </div>
               );
             }

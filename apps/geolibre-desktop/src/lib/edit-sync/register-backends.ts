@@ -18,7 +18,7 @@ import {
   setGeoLensSaveHandler,
 } from "@geolibre/plugins/geolens-edit-bridge";
 import i18n from "../../i18n";
-import { writeVectorToSource } from "@geolibre/processing";
+import { writeVectorToSource } from "@geolibre/processing/sidecar-client";
 import { readLocalFileBytes } from "../file-io/local-fs";
 import { isTauri } from "../is-tauri";
 import { startGeoLibreSidecar } from "../sidecar";

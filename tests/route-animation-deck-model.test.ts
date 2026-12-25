@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it, mock } from "node:test";
+import { AnimationClipController } from "@luma.gl/engine";
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
   closeRouteAnimationPanel,
@@ -74,6 +75,21 @@ const baseOptions = {
   latitude: 0,
 };
 
+/** The layer shows its glTF animations at `seconds`, whatever deck.gl's own clock says. */
+function assertAnimatedTo(props: Props, seconds: number) {
+  let shown = Number.NaN;
+  class Clip extends AnimationClipController {
+    applyTime(time: number) {
+      shown = time;
+    }
+  }
+  const clip = Object.assign(new Clip(), props._animations["*"]);
+  for (const clockMs of [0, 1234, 3_600_000]) {
+    clip.setTime(clockMs);
+    assert.ok(Math.abs(shown - seconds) < 1e-6, `${shown} s at ${clockMs} ms on the clock`);
+  }
+}
+
 describe("buildRouteModelDeckLayer", () => {
   it("builds a SimpleMeshLayer with the cached built-in mesh and the marker colour", () => {
     const { deck, built } = createFakeDeck();
@@ -92,15 +108,15 @@ describe("buildRouteModelDeckLayer", () => {
   it("draws the detailed model once it is loaded, with its rotors turning only in flight", () => {
     const { deck, built } = createFakeDeck();
     const options = { ...baseOptions, model: { kind: "plane" as const }, modelUrl: "blob:plane" };
-    buildRouteModelDeckLayer(deck, { ...options, flying: true });
-    buildRouteModelDeckLayer(deck, { ...options, flying: false });
+    buildRouteModelDeckLayer(deck, { ...options, animationSeconds: 2.5 });
+    buildRouteModelDeckLayer(deck, options);
     assert.equal(built[0].type, "ScenegraphLayer");
     const p = built[0].props;
     assert.equal(p.scenegraph, "blob:plane");
     assert.notEqual(p.id, baseOptions.id, "deck.gl must not match it with the mesh layer");
     assert.equal(p.sizeScale, AIRCRAFT_BASE_LENGTH_M.plane);
     assert.deepEqual(p.getTransformMatrix, routeModelTransformMatrix(attitude, 0));
-    assert.deepEqual(p._animations, { "*": { speed: 1 } });
+    assertAnimatedTo(p, 2.5);
     assert.equal(built[1].props._animations, undefined);
     assert.equal(built[1].props.id, p.id);
   });
@@ -108,8 +124,8 @@ describe("buildRouteModelDeckLayer", () => {
   it("plays the animations of a custom model in flight", () => {
     const { deck, built } = createFakeDeck();
     const model = { kind: "custom" as const, url: "https://example.com/a.glb" };
-    buildRouteModelDeckLayer(deck, { ...baseOptions, model, flying: true });
-    assert.deepEqual(built[0].props._animations, { "*": { speed: 1 } });
+    buildRouteModelDeckLayer(deck, { ...baseOptions, model, animationSeconds: 0.75 });
+    assertAnimatedTo(built[0].props, 0.75);
   });
 
   it("scales a built-in mesh by the real size and the scale slider", () => {

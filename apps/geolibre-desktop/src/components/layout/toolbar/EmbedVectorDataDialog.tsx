@@ -1,7 +1,7 @@
 /**
- * Save-project prompt asking how to persist local or edited vector layers:
- * embed in the project, save file references, save edits back to sources, or
- * save external copies (issue #3528).
+ * Save-project prompt asking how to persist local or edited vector layers and
+ * local GeoTIFFs: embed in the project, save file references, save edits back to
+ * sources, or save external copies (issue #3528).
  */
 
 import {
@@ -52,6 +52,16 @@ export function EmbedVectorDataDialog({
   onExportEditedCopiesZip,
 }: EmbedVectorDataDialogProps) {
   const { t } = useTranslation();
+  const hasRasters = (prompt?.rasterCount ?? 0) > 0;
+  // An edited service layer is not counted, but declining still drops its edits,
+  // so the wording about edits has to stay.
+  const rastersOnly = hasRasters && prompt?.count === 0 && !prompt.hasGeometryEdits;
+  const rasterDescription = hasRasters
+    ? t("toolbar.item.embedRasterDesc", {
+        count: prompt?.rasterCount ?? 0,
+        size: formatByteSize(prompt?.rasterBytes ?? 0),
+      })
+    : null;
 
   return (
     <Dialog
@@ -64,27 +74,36 @@ export function EmbedVectorDataDialog({
         <DialogHeader>
           <DialogTitle>
             {t(
-              prompt?.hasGeometryEdits
-                ? "toolbar.item.embedEditedVectorTitle"
-                : "toolbar.item.embedVectorTitle",
+              rastersOnly
+                ? "toolbar.item.embedRasterTitle"
+                : prompt?.hasGeometryEdits
+                  ? "toolbar.item.embedEditedVectorTitle"
+                  : hasRasters
+                    ? "toolbar.item.embedLocalDataTitle"
+                    : "toolbar.item.embedVectorTitle",
             )}
           </DialogTitle>
           <DialogDescription>
-            {t(
-              prompt?.hasGeometryEdits
-                ? "toolbar.item.embedEditedFeaturesDesc"
-                : prompt?.allowFileReferences
-                  ? "toolbar.item.embedVectorDescDesktop"
-                  : prompt?.desktop
-                    ? "toolbar.item.embedVectorDescMas"
-                    : "toolbar.item.embedVectorDesc",
-              {
-                count: prompt?.count ?? 0,
-                size: formatByteSize(prompt?.bytes ?? 0),
-              },
-            )}
+            {rastersOnly
+              ? rasterDescription
+              : t(
+                  prompt?.hasGeometryEdits
+                    ? "toolbar.item.embedEditedFeaturesDesc"
+                    : prompt?.allowFileReferences
+                      ? "toolbar.item.embedVectorDescDesktop"
+                      : prompt?.desktop
+                        ? "toolbar.item.embedVectorDescMas"
+                        : "toolbar.item.embedVectorDesc",
+                  {
+                    count: prompt?.count ?? 0,
+                    size: formatByteSize(prompt?.bytes ?? 0),
+                  },
+                )}
           </DialogDescription>
         </DialogHeader>
+        {hasRasters && !rastersOnly ? (
+          <p className="text-sm text-muted-foreground">{rasterDescription}</p>
+        ) : null}
         {(prompt?.bytes ?? 0) >= LARGE_EMBED_WARNING_BYTES ? (
           <p
             role="alert"
@@ -126,10 +145,10 @@ export function EmbedVectorDataDialog({
               {t("toolbar.item.embedVectorOverwriteSourcesButton")}
             </Button>
           ) : null}
-          {prompt?.allowFileReferences || !prompt?.desktop ? (
+          {prompt?.allowFileReferences || !prompt?.desktop || rastersOnly ? (
             <Button variant="outline" onClick={() => onResolve("noembed")}>
               {t(
-                prompt?.desktop
+                prompt?.desktop && !rastersOnly
                   ? "toolbar.item.embedVectorReferenceButton"
                   : "toolbar.item.embedVectorSkipButton",
               )}

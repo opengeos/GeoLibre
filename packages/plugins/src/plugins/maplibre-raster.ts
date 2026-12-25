@@ -62,6 +62,11 @@ import {
 export { clearAllDeferredRasterLayerIds } from "./raster-layer-sync";
 import { rasterMosaicFile, rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterFile,
+  MAX_EMBEDDED_RASTER_BYTES,
+} from "./raster-project-data";
+import {
   activateRasterClassification,
   attachPaneRasterClassification,
   disposeAllRasterClassification,
@@ -966,7 +971,7 @@ export function restoreRasterLayers(
       // early, and the next control event would then prune the not-yet-replayed
       // layers out of the store.
       const scopeDeniedByLayer = new Map<string, string>();
-      const localFiles = await readLocalRasterFiles(
+      const { files: localFiles, embeddedFiles } = await readLocalRasterFiles(
         control,
         skipPaths,
         onlyPaths,
@@ -1140,6 +1145,25 @@ export function restoreRasterLayers(
                 zoomTo: false,
               })
               .then(async () => {
+                const bytesUrl = control.getRaster(layerId)?.source;
+                const current = useAppStore.getState();
+                const liveLayer = current.layers.find((candidate) => candidate.id === layerId);
+                const attachment = layer.metadata[EMBEDDED_RASTER_KEY];
+                if (
+                  bytesUrl?.kind === "file" &&
+                  restoreSource instanceof File &&
+                  embeddedFiles.has(restoreSource) &&
+                  control === rasterControl &&
+                  current.projectGeneration === restoreGeneration &&
+                  typeof attachment === "string" &&
+                  liveLayer &&
+                  liveLayer.metadata[EMBEDDED_RASTER_KEY] === attachment &&
+                  liveLayer.metadata.localBytesUrl !== bytesUrl.objectUrl
+                ) {
+                  current.updateLayer(layerId, {
+                    metadata: { ...liveLayer.metadata, localBytesUrl: bytesUrl.objectUrl },
+                  });
+                }
                 // If a saved raster (Web File, Desktop local URL, or remote URL)
                 // was replaced with a different CRS while the project was closed,
                 // drop the stale approval record so Layer Metadata does not
@@ -1292,9 +1316,11 @@ async function readLocalRasterFiles(
   skipPaths?: ReadonlySet<string>,
   onlyPaths?: ReadonlySet<string>,
   scopeDeniedByLayer?: Map<string, string>,
-): Promise<Map<string, File | string>> {
+): Promise<{ files: Map<string, File | string>; embeddedFiles: Set<File> }> {
   const files = new Map<string, File | string>();
+  const embeddedFiles = new Set<File>();
   const reader = localRasterFileReader;
+  let remainingEmbeddedBytes = MAX_EMBEDDED_RASTER_BYTES;
 
   for (const layer of useAppStore.getState().layers) {
     if (!isRasterControlStoreLayer(layer)) continue;
@@ -1311,6 +1337,13 @@ async function readLocalRasterFiles(
     const mosaic = rasterMosaicOf(layer.metadata);
     if (mosaic) {
       files.set(layer.id, rasterMosaicFile(mosaic));
+      continue;
+    }
+    const embedded = embeddedRasterFile(layer, remainingEmbeddedBytes);
+    if (embedded) {
+      files.set(layer.id, embedded);
+      embeddedFiles.add(embedded);
+      remainingEmbeddedBytes -= embedded.size;
       continue;
     }
     const bytesUrl = layer.metadata.localBytesUrl;
@@ -1338,7 +1371,7 @@ async function readLocalRasterFiles(
       );
     }
   }
-  return files;
+  return { files, embeddedFiles };
 }
 
 async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl | null> {
@@ -2103,6 +2136,13 @@ function patchRasterControlOnRemove(
 ): void {
   const originalOnRemove = control.onRemove.bind(control);
   control.onRemove = () => {
+    const fileUrls = new Map(
+      control
+        .getRasters()
+        .flatMap(({ id, source }) =>
+          source.kind === "file" ? [[id, source.objectUrl] as const] : [],
+        ),
+    );
     originalOnRemove();
     const crsGuardTarget = control as unknown as {
       _geolibreCustomCrsListenerDispose?: () => void;
@@ -2118,6 +2158,25 @@ function patchRasterControlOnRemove(
       restorePanelExpandTimeout = null;
     }
     unwireRasterStoreSync();
+    // The control revokes these URLs on removal. An embedded raster can be
+    // replayed by the next renderer from its attachment.
+    useAppStore.setState((state) => {
+      let changed = false;
+      const layers = state.layers.map((layer) => {
+        const url = fileUrls.get(layer.id);
+        if (
+          !url ||
+          layer.metadata.localBytesUrl !== url ||
+          typeof layer.metadata[EMBEDDED_RASTER_KEY] !== "string"
+        ) {
+          return layer;
+        }
+        const { localBytesUrl: _revoked, ...metadata } = layer.metadata;
+        changed = true;
+        return { ...layer, metadata };
+      });
+      return changed ? { layers } : state;
+    });
     disposeAllRasterClassification();
     disposeAllPaletteLegends();
     // A control torn down mid-restore must not leave its successor
