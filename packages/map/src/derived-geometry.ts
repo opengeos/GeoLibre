@@ -66,9 +66,16 @@ export function awaitsGeometryBuffer(style: LayerStyle, collection?: FeatureColl
 /** Gives a layer sync its buffers once their code is loaded. */
 export class BufferResync {
   private loading = false;
+  private warned = false;
 
-  /** @param resync - Syncs the layers again, with the buffers. */
-  constructor(private readonly resync: () => void) {}
+  /**
+   * @param resync - Syncs the layers again, with the buffers.
+   * @param load - Loads the code. Tests pass one that fails.
+   */
+  constructor(
+    private readonly resync: () => void,
+    private readonly load = loadGeometryBuffer,
+  ) {}
 
   /** Whether buffers are still to be drawn: a map capture waits for them. */
   get pending(): boolean {
@@ -84,10 +91,14 @@ export class BufferResync {
     if (this.loading || !layers.some(waits)) return;
     this.loading = true;
     try {
-      await loadGeometryBuffer();
+      await this.load();
     } catch (error) {
       this.loading = false;
-      console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
+      // The next sync tries again, and syncs are frequent: say it once.
+      if (!this.warned) {
+        this.warned = true;
+        console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
+      }
       return;
     }
     try {

@@ -427,6 +427,8 @@ function runScenario(states: GeoLibreLayer[]): unknown {
   return log;
 }
 
+// The buffers drawn below are built in the sync itself only once their code is loaded. What a sync
+// does before that is in derived-geometry, headless-layer-sync and map-controller.
 await loadGeometryBuffer();
 
 describe("layer-sync vector render call log", () => {

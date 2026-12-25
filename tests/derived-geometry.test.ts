@@ -47,7 +47,9 @@ function pointAt(x: number, y: number): GeoJSON.Feature<GeoJSON.Point> {
 
 const oneSquare = collection(square(0, 0, 1, 1));
 
-/** Read before the load below: the tests in this file all run with it done. */
+// Everything from here to `await loadGeometryBuffer()` reads how it is before the buffer code is
+// loaded. A module cannot be unloaded, so it is read here, once, and checked in the tests below.
+// Those all run with the code loaded, in any order.
 const beforeLoad = [1000, 0, Number.NaN].map((distance) => {
   const style = {
     ...DEFAULT_LAYER_STYLE,
@@ -80,6 +82,24 @@ void resync.afterSync([noFeatures, tiles] as GeoLibreLayer[]);
 const pendingWithoutFeatures = resync.pending;
 // A layer whose data is not in `geojson`, such as a GeoArrow one.
 const layersWaiting = [{ id: "a", type: "geojson", style: bufferStyle } as GeoLibreLayer];
+const failedLoad = { tries: 0, warnings: 0, pending: true };
+{
+  const failing = new BufferResync(
+    () => assert.fail("nothing was loaded"),
+    async () => {
+      failedLoad.tries += 1;
+      throw new Error("offline");
+    },
+  );
+  const warn = console.warn;
+  console.warn = () => {
+    failedLoad.warnings += 1;
+  };
+  await failing.afterSync(layersWaiting);
+  await failing.afterSync(layersWaiting);
+  console.warn = warn;
+  failedLoad.pending = failing.pending;
+}
 const resynced = [resync.afterSync(layersWaiting), resync.afterSync(layersWaiting)];
 const pendingBefore = resync.pending;
 await loadGeometryBuffer();
@@ -106,6 +126,10 @@ describe("BufferResync", () => {
     await Promise.all(resynced);
     assert.equal(resyncs, 1);
     assert.equal(resync.pending, false);
+  });
+
+  it("tries a failed load again on the next sync, and warns once", () => {
+    assert.deepEqual(failedLoad, { tries: 2, warnings: 1, pending: false });
   });
 });
 
