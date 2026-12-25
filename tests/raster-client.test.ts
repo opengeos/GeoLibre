@@ -466,6 +466,46 @@ describe("raster-client compute", () => {
     assert.throws(() => rasterCalc(r, { expression: balanced }), /too complex/);
   });
 
+  it("computes NumPy operators and functions as the sidecar does", () => {
+    const values = [-450, -90, -1.5, -0.5, 0, 0.5, 1.5, 2.5, 2.25, 370.125];
+    const r = makeRaster([values], values.length, 1);
+    // Expected values from NumPy 2 on the same array.
+    const expected: Record<string, number[]> = {
+      "A % 360": [270, 270, 358.5, 359.5, 0, 0.5, 1.5, 2.5, 2.25, 10.125],
+      "(A - 90) % 360": [180, 180, 268.5, 269.5, 270, 270.5, 271.5, 272.5, 272.25, 280.125],
+      "A % -7": [-2, -6, -1.5, -0.5, 0, -6.5, -5.5, -4.5, -4.75, -0.875],
+      "A // 2": [-225, -45, -1, -1, 0, 0, 0, 1, 1, 185],
+      "A // -2": [225, 45, 0, 0, 0, -1, -1, -2, -2, -186],
+      "round(A)": [-450, -90, -2, 0, 0, 0, 2, 2, 2, 370],
+      "round(A, 1)": [-450, -90, -1.5, -0.5, 0, 0.5, 1.5, 2.5, 2.2, 370.1],
+      "round(A, -1)": [-450, -90, 0, 0, 0, 0, 0, 0, 0, 370],
+      "log10(A + 460)": [
+        1, 2.568201724066995, 2.66133934000604, 2.66228551572213, 2.662757831681574,
+        2.663229634532868, 2.6641717053619307, 2.6651117370750512, 2.6648769198312108,
+        2.9191434932469007,
+      ],
+      "arctan(A / 2)": [
+        -1.566351911613937, -1.5485777614681775, -0.6435011087932844, -0.24497866312686414, 0,
+        0.24497866312686414, 0.6435011087932844, 0.8960553845713439, 0.844153986113171,
+        1.5653927995147685,
+      ],
+      "A * pi / 180": values.map((v) => (v * Math.PI) / 180),
+      "e ** (A / 100)": values.map((v) => Math.exp(v / 100)),
+    };
+    for (const [expression, want] of Object.entries(expected)) {
+      const got = [...rasterCalc(r, { expression }).bands[0]];
+      got.forEach((v, i) => {
+        const tolerance = 1e-7 * Math.max(1, Math.abs(want[i]));
+        assert.ok(
+          Math.abs(v - want[i]) <= tolerance,
+          `${expression} at ${values[i]}: ${v}, ${want[i]}`,
+        );
+      });
+    }
+    assert.throws(() => rasterCalc(r, { expression: "round(A, 1.5)" }), /whole number of decimals/);
+    assert.throws(() => rasterCalc(r, { expression: "round(A, B)" }), /whole number of decimals/);
+  });
+
   it("rejects expressions that reach browser globals", () => {
     const raster = makeRaster([[1, 2]], 2, 1);
     assert.throws(

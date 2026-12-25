@@ -4,6 +4,10 @@
  *
  * Compiles an expression once into a flat closure tree that reads directly from
  * typed band arrays by pixel index with zero per-pixel array allocations.
+ *
+ * Operators and functions the sidecar's NumPy calculator (`raster_calc.py`) also
+ * has give the same values as there: `%` takes the sign of the divisor, `//`
+ * rounds down, and `round` rounds a half to the even neighbour.
  */
 
 export interface BandRef {
@@ -37,6 +41,7 @@ const ALLOWED_FUNCTIONS: Readonly<Record<string, { minArgs: number; maxArgs: num
   where: { minArgs: 3, maxArgs: 3 },
   clip: { minArgs: 3, maxArgs: 3 },
   log: { minArgs: 1, maxArgs: 1 },
+  log10: { minArgs: 1, maxArgs: 1 },
   exp: { minArgs: 1, maxArgs: 1 },
   sqrt: { minArgs: 1, maxArgs: 1 },
   abs: { minArgs: 1, maxArgs: 1 },
@@ -47,11 +52,42 @@ const ALLOWED_FUNCTIONS: Readonly<Record<string, { minArgs: number; maxArgs: num
   sin: { minArgs: 1, maxArgs: 1 },
   cos: { minArgs: 1, maxArgs: 1 },
   tan: { minArgs: 1, maxArgs: 1 },
+  arctan: { minArgs: 1, maxArgs: 1 },
   pow: { minArgs: 2, maxArgs: 2 },
   floor: { minArgs: 1, maxArgs: 1 },
   ceil: { minArgs: 1, maxArgs: 1 },
-  round: { minArgs: 1, maxArgs: 1 },
+  round: { minArgs: 1, maxArgs: 2 },
 };
+
+const CONSTANTS: Readonly<Record<string, number>> = { pi: Math.PI, e: Math.E };
+
+const ALLOWED_NAMES = [...Object.keys(ALLOWED_FUNCTIONS), ...Object.keys(CONSTANTS)].join(", ");
+
+function unsupportedIdentifier(name: string): Error {
+  return new Error(
+    `Expression contains unsupported identifiers ("${name}"). Only raster bands (A, B, C, A1, B2 ...) and the math helpers ` +
+      `(${ALLOWED_NAMES}) are allowed.`,
+  );
+}
+
+/** Remainder with the sign of the divisor, as NumPy and Python define `%`. */
+function floorMod(a: number, b: number): number {
+  const rem = a % b;
+  return rem !== 0 && rem < 0 !== b < 0 ? rem + b : rem;
+}
+
+/** Floor division from the exact remainder, as NumPy defines `//`. */
+function floorDivide(a: number, b: number): number {
+  if (b === 0) return a / b;
+  return Math.round((a - floorMod(a, b)) / b);
+}
+
+/** Round to the nearest integer, a half to the even one, as `np.round` does. */
+function roundHalfEven(value: number): number {
+  const floor = Math.floor(value);
+  if (value - floor !== 0.5) return Math.round(value);
+  return floor % 2 === 0 ? floor : floor + 1;
+}
 
 const BAND_REF_RE = /^([A-Z])(\d*)$/;
 
@@ -96,12 +132,10 @@ function tokenize(expr: string): Token[] {
       const ident = expr.slice(start, i);
       if (
         !Object.prototype.hasOwnProperty.call(ALLOWED_FUNCTIONS, ident) &&
+        !Object.prototype.hasOwnProperty.call(CONSTANTS, ident) &&
         !BAND_REF_RE.test(ident)
       ) {
-        throw new Error(
-          `Expression contains unsupported identifiers ("${ident}"). Only raster bands (A, B, C, A1, B2 ...) and the math helpers ` +
-            "(where, clip, log, exp, sqrt, abs, minimum, maximum, min, max, sin, cos, tan, pow, floor, ceil, round) are allowed.",
-        );
+        throw unsupportedIdentifier(ident);
       }
       tokens.push({ kind: "ident", value: ident, pos: start });
       continue;
@@ -127,6 +161,7 @@ function tokenize(expr: string): Token[] {
     const two = expr.slice(i, i + 2);
     if (
       two === "**" ||
+      two === "//" ||
       two === "<=" ||
       two === ">=" ||
       two === "==" ||
@@ -346,7 +381,10 @@ export function compileRasterExpression(
     const first = parseUnary();
     const isMul = () =>
       peek().kind === "op" &&
-      (peek().value === "*" || peek().value === "/" || peek().value === "%");
+      (peek().value === "*" ||
+        peek().value === "/" ||
+        peek().value === "//" ||
+        peek().value === "%");
     if (!isMul()) return first;
     const ops: string[] = [];
     const terms: EvalNode[] = [first];
@@ -362,7 +400,8 @@ export function compileRasterExpression(
         const op = ops[i];
         if (op === "*") acc *= rhs;
         else if (op === "/") acc /= rhs;
-        else acc %= rhs;
+        else if (op === "//") acc = floorDivide(acc, rhs);
+        else acc = floorMod(acc, rhs);
       }
       return acc;
     };
@@ -394,6 +433,16 @@ export function compileRasterExpression(
     return base;
   }
 
+  /** The `decimals` argument of `round`: a whole number, as NumPy requires. */
+  function parseDecimals(): number {
+    const sign = peek().kind === "op" && /^[+-]$/.test(peek().value) ? consume().value : "+";
+    const token = consume();
+    if (token.kind !== "number" || !/^\d{1,2}$/.test(token.value)) {
+      throw new Error('The second argument of "round" must be a whole number of decimals.');
+    }
+    return sign === "-" ? -Number(token.value) : Number(token.value);
+  }
+
   function buildCall(name: string, args: EvalNode[]): EvalNode {
     switch (name) {
       case "where": {
@@ -406,6 +455,8 @@ export function compileRasterExpression(
       }
       case "log":
         return (p) => Math.log(args[0](p));
+      case "log10":
+        return (p) => Math.log10(args[0](p));
       case "exp":
         return (p) => Math.exp(args[0](p));
       case "sqrt":
@@ -440,14 +491,23 @@ export function compileRasterExpression(
         return (p) => Math.cos(args[0](p));
       case "tan":
         return (p) => Math.tan(args[0](p));
+      case "arctan":
+        return (p) => Math.atan(args[0](p));
       case "pow":
         return (p) => Math.pow(args[0](p), args[1](p));
       case "floor":
         return (p) => Math.floor(args[0](p));
       case "ceil":
         return (p) => Math.ceil(args[0](p));
-      case "round":
-        return (p) => Math.round(args[0](p));
+      case "round": {
+        const value = args[0];
+        const decimals = args[1]?.(0) ?? 0;
+        if (decimals === 0) return (p) => roundHalfEven(value(p));
+        const factor = 10 ** Math.abs(decimals);
+        return decimals > 0
+          ? (p) => roundHalfEven(value(p) * factor) / factor
+          : (p) => roundHalfEven(value(p) / factor) * factor;
+      }
       default:
         throw new Error(`Unsupported function "${name}".`);
     }
@@ -489,7 +549,12 @@ export function compileRasterExpression(
         const args: EvalNode[] = [];
         if (peek().kind !== "rparen") {
           while (true) {
-            args.push(withDepth(() => parseOr()));
+            if (name === "round" && args.length === 1) {
+              const decimals = parseDecimals();
+              args.push(() => decimals);
+            } else {
+              args.push(withDepth(() => parseOr()));
+            }
             if (peek().kind === "comma") {
               consume();
               continue;
@@ -507,6 +572,11 @@ export function compileRasterExpression(
           );
         }
         return buildCall(name, args);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(CONSTANTS, name)) {
+        const constant = CONSTANTS[name];
+        return () => constant;
       }
 
       const bandMatch = BAND_REF_RE.exec(name);
@@ -533,10 +603,7 @@ export function compileRasterExpression(
         return (p) => arr[p];
       }
 
-      throw new Error(
-        `Expression contains unsupported identifiers ("${name}"). Only raster bands (A, B, C, A1, B2 ...) and the math helpers ` +
-          "(where, clip, log, exp, sqrt, abs, minimum, maximum, min, max, sin, cos, tan, pow, floor, ceil, round) are allowed.",
-      );
+      throw unsupportedIdentifier(name);
     }
 
     throw new Error(
