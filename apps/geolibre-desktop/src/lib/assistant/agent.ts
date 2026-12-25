@@ -7,8 +7,9 @@ import { Agent, type MessageData, type Tool } from "@strands-agents/sdk";
 import i18next from "i18next";
 import { configForProvider, createModel, readRuntimeEnv, resolveProviderConfig } from "./provider";
 import {
+  OLLAMA_PS_TIMEOUT_MS,
   estimateOllamaPromptTokens,
-  fetchOllamaRunningContextLength,
+  probeOllamaRunningContextLength,
   recommendedOllamaContextLength,
 } from "./ollama";
 import { NAMED_TILE_BASEMAPS } from "./basemaps";
@@ -388,12 +389,18 @@ export class AssistantSession {
   private async readOllamaContextLength(
     baseUrl: string,
     modelId: string,
-  ): Promise<{ contextLength: number | null; aborted: boolean }> {
+    timeoutMs: number = OLLAMA_PS_TIMEOUT_MS,
+  ): Promise<{ ok: boolean; contextLength: number | null; aborted: boolean }> {
     const abort = new AbortController();
     this.contextCheckAbort = abort;
     try {
-      const contextLength = await fetchOllamaRunningContextLength(baseUrl, modelId, abort.signal);
-      return { contextLength, aborted: abort.signal.aborted };
+      const { ok, contextLength } = await probeOllamaRunningContextLength(
+        baseUrl,
+        modelId,
+        abort.signal,
+        timeoutMs,
+      );
+      return { ok, contextLength, aborted: abort.signal.aborted };
     } finally {
       if (this.contextCheckAbort === abort) this.contextCheckAbort = null;
     }
@@ -435,9 +442,13 @@ export class AssistantSession {
           : null;
       let estimatedTokens = 0;
       let warnedContext = false;
+      let preflightOk = false;
       let runningContextLength: number | null = null;
-      let pendingPreflight: Promise<{ contextLength: number | null; aborted: boolean }> | null =
-        null;
+      let pendingPreflight: Promise<{
+        ok: boolean;
+        contextLength: number | null;
+        aborted: boolean;
+      }> | null = null;
 
       if (ollamaConfig) {
         estimatedTokens = estimateOllamaPromptTokens({
@@ -469,6 +480,7 @@ export class AssistantSession {
             ]);
             if (winner.kind === "preflight") {
               pendingPreflight = null;
+              preflightOk = winner.check.ok;
               runningContextLength = winner.check.contextLength;
               if (
                 !winner.check.aborted &&
@@ -527,16 +539,27 @@ export class AssistantSession {
           }
         }
       } finally {
-        if (nextEvent) void nextEvent.catch(() => {});
-        if (!streamDone) void (iterator as AsyncIterator<unknown>).return?.().catch(() => {});
+        if (!streamDone) {
+          // On early consumer exit (e.g. break after a warning) cancel the
+          // captured agent and wait for SDK cleanup before releasing `streaming`.
+          agent.cancel();
+          if (nextEvent) await nextEvent.catch(() => {});
+          await (iterator as AsyncIterator<unknown>).return?.().catch(() => {});
+        } else if (nextEvent) {
+          void nextEvent.catch(() => {});
+        }
       }
 
       const wasCancelled = this.turnCancelled || streamStopReason === "cancelled";
       if (ollamaConfig && !warnedContext && !wasCancelled) {
+        // Bound the combined post-reply diagnostic wait to one PS timeout so a
+        // stalled /api/ps endpoint cannot stack two sequential 3 s waits.
+        const postReplyDeadline = Date.now() + OLLAMA_PS_TIMEOUT_MS;
         if (pendingPreflight) {
           const check = await pendingPreflight;
           pendingPreflight = null;
           if (check.aborted || this.turnCancelled) return;
+          preflightOk = check.ok;
           runningContextLength = check.contextLength;
         }
         // Measure the input sent to the last model step (every message before a
@@ -554,13 +577,15 @@ export class AssistantSession {
             nextUserMessage: "",
           }),
         );
-        // On a cold start the model was not loaded before the turn, so /api/ps
-        // returned null; now that the turn ran, Ollama has loaded it and reports
-        // the active context_length.
-        if (runningContextLength === null) {
+        // On a cold start `/api/ps` succeeded before the turn with no loaded
+        // model; now that the turn ran, probe again within the remaining budget.
+        // If pre-flight failed or timed out, skip the second lookup.
+        const remainingBudgetMs = postReplyDeadline - Date.now();
+        if (preflightOk && runningContextLength === null && remainingBudgetMs > 0) {
           const postCheck = await this.readOllamaContextLength(
             ollamaConfig.baseURL,
             ollamaConfig.modelId,
+            remainingBudgetMs,
           );
           if (postCheck.aborted || this.turnCancelled) return;
           runningContextLength = postCheck.contextLength;

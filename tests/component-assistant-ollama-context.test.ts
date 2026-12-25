@@ -6,6 +6,8 @@ import { createElement } from "react";
 // Loaded after the harness so its CSS imports and Vite globals are handled.
 const { AssistantPanel } =
   await import("../apps/geolibre-desktop/src/components/panels/AssistantPanel");
+const { AssistantSession } =
+  await import("../apps/geolibre-desktop/src/lib/assistant/agent");
 
 type RuntimeEnvWindow = { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> };
 
@@ -197,15 +199,76 @@ describe("AssistantPanel Ollama context-length warning", () => {
       return new Response(null, { status: 404 });
     });
 
-    render(createElement(AssistantPanel, { mapControllerRef: { current: null } }));
-    send("Run a slow query.");
+    const session = new AssistantSession({ getMapController: () => null });
+    const events: unknown[] = [];
+    const run = (async () => {
+      try {
+        for await (const event of session.stream("Run a slow query.")) {
+          events.push(event);
+        }
+      } catch {
+        // Cancellation may reject the stream depending on where the abort lands.
+      }
+    })();
 
     await chatStarted.promise;
-    await waitFor(() => screen.getByRole("button", { name: "Stop" }));
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    session.cancel();
+    await run;
 
-    await waitFor(() => screen.getByRole("button", { name: "Send" }));
     assert.equal(psCalls, 1);
-    assert.equal(screen.queryByRole("status"), null);
+    assert.equal(events.length, 0);
+  });
+
+  it("cleans up SDK state on early consumer break so a follow-up turn succeeds", async () => {
+    (window as unknown as RuntimeEnvWindow).__GEOLIBRE_RUNTIME_ENV__ = {
+      OLLAMA_BASE_URL: "http://127.0.0.1:11434",
+      OLLAMA_MODEL: "qwen2.5:7b-instruct",
+    };
+
+    let chatCalls = 0;
+    const firstChatStarted = Promise.withResolvers<void>();
+    mockFetch(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/api/ps")) {
+        if (chatCalls === 0) await firstChatStarted.promise;
+        return Response.json({
+          models: [{ name: "qwen2.5:7b-instruct", context_length: 4096 }],
+        });
+      }
+      if (url.endsWith("/chat/completions")) {
+        chatCalls += 1;
+        if (chatCalls === 1) {
+          firstChatStarted.resolve();
+          const signal = input instanceof Request ? input.signal : init?.signal;
+          if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+          return await new Promise<Response>((_resolve, reject) => {
+            signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        }
+        return sseReply("Second turn works.");
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const session = new AssistantSession({ getMapController: () => null });
+    let sawWarning = false;
+    for await (const event of session.stream("First turn.")) {
+      if (event.type === "warning") {
+        sawWarning = true;
+        break;
+      }
+    }
+    assert.equal(sawWarning, true);
+    assert.equal(chatCalls, 1);
+
+    let reply = "";
+    for await (const event of session.stream("Second turn.")) {
+      if (event.type === "text") reply += event.text;
+    }
+    assert.match(reply, /Second turn works\./);
   });
 });

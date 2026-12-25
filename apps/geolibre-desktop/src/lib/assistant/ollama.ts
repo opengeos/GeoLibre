@@ -17,7 +17,7 @@ interface OllamaPsResponse {
 const DISCOVERY_TIMEOUT_MS = 10_000;
 
 /** Short budget for the diagnostic `/api/ps` lookup so it never stalls chat. */
-const PS_TIMEOUT_MS = 3_000;
+export const OLLAMA_PS_TIMEOUT_MS = 3_000;
 
 /** Minimum `OLLAMA_CONTEXT_LENGTH` suggested when GeoLibre's prompt overflows. */
 const MIN_RECOMMENDED_CONTEXT_LENGTH = 16_384;
@@ -126,17 +126,28 @@ export function isInstalledOllamaModel(modelId: string, installed: readonly stri
   return installed.some((name) => sameOllamaModelId(name, modelId));
 }
 
+/** Result of probing Ollama's `/api/ps` endpoint for a model's running context. */
+export interface OllamaContextProbeResult {
+  /** True when `/api/ps` responded with HTTP 2xx and a parseable payload. */
+  ok: boolean;
+  /** Loaded context length in tokens, or `null` when unloaded or unavailable. */
+  contextLength: number | null;
+}
+
 /**
- * Read the running context length (in tokens) for `modelId` from Ollama's
- * `/api/ps` endpoint. Returns `null` when the model is not currently loaded,
- * the server omits `context_length`, or the diagnostic request fails.
+ * Probe Ollama's `/api/ps` endpoint for `modelId`'s running context length.
+ * Distinguishes a healthy server where the model is not yet loaded (`ok: true`,
+ * `contextLength: null`) from a failed or timed-out lookup (`ok: false`).
  */
-export async function fetchOllamaRunningContextLength(
+export async function probeOllamaRunningContextLength(
   baseUrl: string,
   modelId: string,
   signal?: AbortSignal,
-): Promise<number | null> {
-  if (!modelId.trim() || signal?.aborted) return null;
+  timeoutMs: number = OLLAMA_PS_TIMEOUT_MS,
+): Promise<OllamaContextProbeResult> {
+  if (!modelId.trim() || signal?.aborted || timeoutMs <= 0) {
+    return { ok: false, contextLength: null };
+  }
   const normalized = normalizeOllamaRootUrl(baseUrl);
   // Combine the caller's signal and the diagnostic deadline via a dedicated
   // controller so both work even on older WebViews without AbortSignal.timeout
@@ -146,11 +157,11 @@ export async function fetchOllamaRunningContextLength(
   signal?.addEventListener("abort", onCallerAbort, { once: true });
   const timer = setTimeout(() => {
     controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
-  }, PS_TIMEOUT_MS);
+  }, timeoutMs);
 
   try {
     const response = await fetch(`${normalized}/api/ps`, { signal: controller.signal });
-    if (!response.ok) return null;
+    if (!response.ok) return { ok: false, contextLength: null };
     const payload = ((await response.json()) ?? {}) as OllamaPsResponse;
     const entries = Array.isArray(payload.models) ? payload.models : [];
     for (const entry of entries) {
@@ -165,16 +176,30 @@ export async function fetchOllamaRunningContextLength(
         Number.isFinite(record.context_length) &&
         record.context_length > 0
       ) {
-        return Math.floor(record.context_length);
+        return { ok: true, contextLength: Math.floor(record.context_length) };
       }
     }
-    return null;
+    return { ok: true, contextLength: null };
   } catch {
-    return null;
+    return { ok: false, contextLength: null };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onCallerAbort);
   }
+}
+
+/**
+ * Read the running context length (in tokens) for `modelId` from Ollama's
+ * `/api/ps` endpoint. Returns `null` when the model is not currently loaded,
+ * the server omits `context_length`, or the diagnostic request fails.
+ */
+export async function fetchOllamaRunningContextLength(
+  baseUrl: string,
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const result = await probeOllamaRunningContextLength(baseUrl, modelId, signal);
+  return result.contextLength;
 }
 
 /** Tool spec fields serialized into the OpenAI Chat Completions request. */
