@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId, type GeoLibreLayer } from "@geolibre/core";
 import {
   fillPolygonGaps,
   fillPolygonGapsTool,
@@ -99,12 +99,24 @@ const POINT: Feature = {
 };
 
 describe("polygonGeodesicArea", () => {
-  it("matches the spherical area of a one-degree cell at the equator", () => {
-    // Exact spherical cell area: R^2 * dLng * (sin(lat1) - sin(lat0)).
-    const R = 6371008.8;
-    const expected = R * R * (Math.PI / 180) * Math.sin(Math.PI / 180);
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  it("matches the geodesic area of a one-degree cell at the equator", () => {
+    // GeographicLib's area of this cell on WGS84.
+    const expected = 12308778361.469;
     const area = polygonGeodesicArea(rect(0, 0, 1, 1).geometry);
-    assert.ok(Math.abs(area - expected) / expected < 1e-9, `${area} vs ${expected}`);
+    assert.ok(Math.abs(area - expected) < 1, `${area} vs ${expected}`);
+  });
+
+  it("measures on the active body", () => {
+    setActiveEllipsoidId("moon");
+    // The Moon is a sphere: R^2 * dLng * (sin(lat1) - sin(lat0)). The cell is
+    // small enough for its geodesic edges to follow the parallels.
+    const R = 1737400;
+    const cell = 0.01 * (Math.PI / 180);
+    const expected = R * R * cell * Math.sin(cell);
+    const area = polygonGeodesicArea(rect(0, 0, 0.01, 0.01).geometry);
+    assert.ok(Math.abs(area - expected) / expected < 1e-6, `${area} vs ${expected}`);
   });
 
   it("subtracts holes", () => {
@@ -145,6 +157,29 @@ describe("resolvePolygonOverlaps", () => {
     const { collection } = resolvePolygonOverlaps(fcOf(B, A), { rule: "first" });
     assert.equal(planarArea(byName(collection, "B")), 6);
     assert.equal(planarArea(byName(collection, "A")), 2);
+  });
+
+  it("ranks polygons beyond the poles last by area", () => {
+    const large = rect(0, 85, 4, 89);
+    const beyond = rect(1, 86, 5, 91);
+    const small = rect(2, 87, 3, 90);
+    assert.ok(Number.isNaN(polygonGeodesicArea(beyond.geometry)));
+    for (const [rule, winner] of [
+      ["largest", large],
+      ["smallest", small],
+    ] as const) {
+      for (const order of [
+        [large, beyond, small],
+        [small, beyond, large],
+        [beyond, large, small],
+      ]) {
+        const { collection } = resolvePolygonOverlaps(fcOf(...order), { rule });
+        const areas = order.map((_, i) => planarArea(collection.features[i]));
+        assert.equal(areas[order.indexOf(winner)], planarArea(winner));
+        // What the other two leave of it: 20 less their part of 9 + 3 - 2.
+        assert.ok(Math.abs(areas[order.indexOf(beyond)] - 10) < 1e-9);
+      }
+    }
   });
 
   it("ranks by attribute priority in either direction", () => {
@@ -240,6 +275,53 @@ describe("fillPolygonGaps", () => {
     assert.equal(bigEnough.filled, 1);
   });
 
+  it("leaves a gap open when it reaches beyond the poles", () => {
+    // Its sides have no length to compare, so no neighbour can claim it.
+    const shifted = [BOTTOM, TOP, LEFT, RIGHT_LOW, RIGHT_HIGH].map((f) => ({
+      ...f,
+      geometry: {
+        ...f.geometry,
+        coordinates: f.geometry.coordinates.map((ring) => ring.map(([x, y]) => [x, y + 88])),
+      },
+    }));
+    const fc = fcOf(...shifted);
+    for (const maxArea of [0, 1]) {
+      const result = fillPolygonGaps(fc, maxArea);
+      assert.equal(result.filled, 0);
+      assert.equal(result.skippedLarge, 0);
+      assert.equal(result.skippedUnassigned, 1);
+      assert.equal(result.collection, fc);
+    }
+  });
+
+  it("ignores beyond-pole neighbour vertices when splitting a polar gap edge", () => {
+    const south = rect(0, 87, 3, 88, { name: "south" });
+    const left = rect(0, 88, 1, 90, { name: "left" });
+    const right = rect(2, 88, 3, 90, { name: "right" });
+    // North neighbour shares the gap's edge at lat 90 and also has a vertex
+    // just beyond 90 within SHARED_EDGE_TOLERANCE that must not enter the split.
+    const north: Feature<Polygon> = {
+      type: "Feature",
+      properties: { name: "north" },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 90],
+            [3, 90],
+            [3, 90.000000005],
+            [1.5, 90.000000005],
+            [0, 90.000000005],
+            [0, 90],
+          ],
+        ],
+      },
+    };
+    const result = fillPolygonGaps(fcOf(south, left, right, north), 0);
+    assert.equal(result.filled, 1);
+    assert.equal(result.skippedUnassigned, 0);
+  });
+
   it("does not fill a hole inside a single polygon", () => {
     const donut: Feature<Polygon> = {
       type: "Feature",
@@ -264,6 +346,8 @@ describe("fillPolygonGaps", () => {
 });
 
 describe("autofix tools", () => {
+  afterEach(() => setActiveEllipsoidId("earth"));
+
   it("fix-polygon-overlaps adds a repaired layer", async () => {
     const { ctx, results, logs } = ctxFor(fcOf(A, B), { rule: "largest" });
     await fixPolygonOverlapsTool.run(ctx);
@@ -286,6 +370,18 @@ describe("autofix tools", () => {
     await fillPolygonGapsTool.run(ctx);
     assert.equal(results.length, 1);
     assert.equal(planarArea(byName(results[0].geojson, "left")), 4);
+  });
+
+  it("fill-polygon-gaps compares the maximum gap area on the active body", async () => {
+    setActiveEllipsoidId("moon");
+    // The 1x2 degree gap is about 1,838 km2 on the Moon and 24,600 km2 on Earth.
+    const fill = async (maxArea: number) => {
+      const { ctx, results } = ctxFor(fcOf(BOTTOM, TOP, LEFT, RIGHT_LOW, RIGHT_HIGH), { maxArea });
+      await fillPolygonGapsTool.run(ctx);
+      return results.length;
+    };
+    assert.equal(await fill(1.9e9), 1);
+    assert.equal(await fill(1.8e9), 0);
   });
 });
 

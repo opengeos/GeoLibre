@@ -63,19 +63,25 @@ export function compositeMapCanvas(
 }
 
 /** Wait across painted frames so async providers have time to register tile work. */
-export async function captureEngineImage(engine: MapEngine): Promise<Blob> {
+export async function waitUntilRendered(isPending: () => boolean): Promise<void> {
   const started = performance.now();
   let settledSince = 0;
   while (true) {
-    const status = engine.getRenderStatus();
-    if (status.errors.length) throw new Error(status.errors.join("; "));
-    if (status.pending.length) settledSince = 0;
+    if (isPending()) settledSince = 0;
     else settledSince ||= performance.now();
     if (settledSince && performance.now() - settledSince >= 500) break;
     if (performance.now() - started > 30_000)
       throw new Error("Timed out waiting for the map to finish rendering");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+}
+
+export async function captureEngineImage(engine: MapEngine): Promise<Blob> {
+  await waitUntilRendered(() => {
+    const status = engine.getRenderStatus();
+    if (status.errors.length) throw new Error(status.errors.join("; "));
+    return status.pending.length > 0;
+  });
   const surface = engine.getRenderSurface();
   if (!surface) throw new Error("The map was destroyed during capture");
   const canvas = compositeMapCanvas(surface);

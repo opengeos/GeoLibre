@@ -14,7 +14,7 @@
  * math is pure and covered by `tests/stac-render.test.ts`.
  */
 import { withGeoKeysDatumShift } from "@geolibre/core";
-import { fromUrl, type GeoTIFF, type GeoTIFFImage } from "geotiff";
+import type { GeoTIFF, GeoTIFFImage } from "geotiff";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import proj4 from "proj4";
 import { compileFormula, formulaNames, isValidFormula } from "./stac-bands";
@@ -529,6 +529,8 @@ function openBand(url: string): Promise<BandDataset> {
     return cached;
   }
   cached = (async () => {
+    // The protocol is registered at startup, so geotiff.js waits for the first band.
+    const { fromUrl } = await import("geotiff");
     const tiff = await fromUrl(url);
     const count = await tiff.getImageCount();
     const pages: GeoTIFFImage[] = [];

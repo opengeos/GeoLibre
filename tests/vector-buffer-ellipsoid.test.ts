@@ -6,7 +6,7 @@
  * ellipsoid (WGS 84 for Earth, IAU 2000 for Mars, sphere for the Moon).
  */
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, before, describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
   geodesicDistance,
@@ -15,7 +15,7 @@ import {
   setActiveEllipsoidId,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { buildGeneratedGeometry } from "@geolibre/map/derived-geometry";
+import { buildGeneratedGeometry, loadGeometryBuffer } from "@geolibre/map/derived-geometry";
 import { getVectorTool, runAlgorithmCapture } from "@geolibre/processing";
 import type { Feature, FeatureCollection, Geometry, Polygon, Position } from "geojson";
 
@@ -266,6 +266,7 @@ describe("ellipsoidal cell-site coverage (#3267)", () => {
 });
 
 describe("ellipsoidal derived-geometry buffer (#3267)", () => {
+  before(loadGeometryBuffer);
   function assertNoAntimeridianJump(geometry: Geometry): void {
     const rings =
       geometry.type === "Polygon"

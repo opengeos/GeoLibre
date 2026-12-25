@@ -16,7 +16,6 @@
  */
 
 import { withGeoKeysDatumShift } from "@geolibre/core";
-import { fromArrayBuffer, fromUrl } from "geotiff";
 import proj4 from "proj4";
 
 /** One pixel's values across a raster's bands, shaped for the profile chart. */
@@ -263,8 +262,14 @@ async function openImage(url: string, fetchBytes?: CogByteLoader): Promise<Image
     return cached;
   }
   const opened = (async () => {
+    // The identify hook is mounted at startup, so geotiff.js waits for a click.
+    const geotiff = await import("geotiff").catch((error: unknown) => {
+      console.warn("[GeoLibre] Failed to load geotiff.js", error);
+      return null;
+    });
+    if (!geotiff) return null;
     try {
-      const tiff = await fromUrl(url);
+      const tiff = await geotiff.fromUrl(url);
       return (await tiff.getImage()) as unknown as ImageLike;
     } catch {
       // Range requests through the raw fetch geotiff.js uses are the fast path,
@@ -277,7 +282,7 @@ async function openImage(url: string, fetchBytes?: CogByteLoader): Promise<Image
       // it rather than every click.
       if (!fetchBytes) return null;
       try {
-        const tiff = await fromArrayBuffer(await fetchBytes(url));
+        const tiff = await geotiff.fromArrayBuffer(await fetchBytes(url));
         return (await tiff.getImage()) as unknown as ImageLike;
       } catch {
         return null;

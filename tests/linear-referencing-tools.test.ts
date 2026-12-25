@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import type { Feature, FeatureCollection, LineString, MultiLineString, Position } from "geojson";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId, type GeoLibreLayer } from "@geolibre/core";
 import {
   createRoutesTool,
   dynamicSegmentationTool,
   getMeasure,
-  haversineMeters,
   locateFeaturesAlongRoutesTool,
   locatePointOnRoute,
   measureLine,
@@ -17,8 +16,8 @@ import {
 import { getVectorTool } from "../packages/processing/src/vector-tool-registry";
 import type { ProcessingContext } from "../packages/processing/src/types";
 
-/** One degree of longitude along the equator, in metres (R = 6371008.8). */
-const DEG_M = (6371008.8 * Math.PI) / 180;
+/** One degree of longitude along the equator of WGS 84, in metres. */
+const DEG_M = (6378137 * Math.PI) / 180;
 
 function close(actual: number, expected: number, tolerance = 1e-6): void {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not ${expected}`);
@@ -128,8 +127,44 @@ describe("measureLine", () => {
     ]);
   });
 
+  it("ends exactly at the end measure", () => {
+    for (let k = 1; k <= 200; k++) {
+      const x = k / 7;
+      const measured = measureLine(
+        {
+          type: "MultiLineString",
+          coordinates: [
+            [
+              [x, 10],
+              [x + 0.003, 10.001],
+              [x + 0.007, 10.004],
+            ],
+            [
+              [x + 0.01, 10.004],
+              [x + 0.012, 10.009],
+              [x + 0.02, 10.01],
+            ],
+          ],
+        },
+        { fromMeasure: 0, toMeasure: 100 },
+      ) as MultiLineString;
+      assert.equal(measured.coordinates[1][2][3], 100);
+    }
+  });
+
   it("returns null for non-line geometry", () => {
     assert.equal(measureLine({ type: "Point", coordinates: [0, 0] }), null);
+  });
+
+  it("returns null for latitudes beyond the poles", () => {
+    const line: LineString = {
+      type: "LineString",
+      coordinates: [
+        [0, 89],
+        [0, 91],
+      ],
+    };
+    assert.equal(measureLine(line), null);
   });
 });
 
@@ -141,7 +176,8 @@ describe("locatePointOnRoute", () => {
     close(hit.measure, 200);
     close(hit.point[0], 2);
     close(hit.point[1], 0);
-    close(hit.distance, haversineMeters([2, 0.001], [2, 0]));
+    // The meridian arc from GeographicLib.
+    close(hit.distance, 110.574275822);
   });
 
   it("clamps to the route end", () => {
@@ -150,9 +186,37 @@ describe("locatePointOnRoute", () => {
     close(hit.distance, DEG_M, 1e-3);
   });
 
+  it("picks the part with the shortest geodesic distance", () => {
+    // Seen from [0, 0], the first part is nearer on a sphere and the second one,
+    // to the north, on WGS 84.
+    const parts: MultiLineString = {
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0.001, -0.0001, 0, 0],
+          [0.001, 0.0001, 0, 1],
+        ],
+        [
+          [-0.0001, 0.001003, 0, 5],
+          [0.0001, 0.001003, 0, 6],
+        ],
+      ],
+    };
+    const reversed = { ...parts, coordinates: [...parts.coordinates].reverse() };
+    for (const line of [parts, reversed]) {
+      const hit = locatePointOnRoute(line, [0, 0])!;
+      close(hit.measure, 5.5);
+      close(hit.distance, 110.905998649);
+    }
+  });
+
   it("measures an unmeasured line by length in metres", () => {
     const hit = locatePointOnRoute(EQUATOR_LINE, [0.5, 0])!;
     close(hit.measure, DEG_M / 2, 1e-6);
+  });
+
+  it("returns null for a point beyond the poles", () => {
+    assert.equal(locatePointOnRoute(route, [0, 91]), null);
   });
 });
 
@@ -382,6 +446,44 @@ it("locates each MultiPoint hit with its matching point geometry", async () => {
   }
 });
 
+describe("linear referencing on another body", () => {
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  /** One degree along the Moon's equator (a sphere of radius 1737.4 km), in metres. */
+  const MOON_DEG_M = (1737400 * Math.PI) / 180;
+
+  it("measures routes on it", () => {
+    setActiveEllipsoidId("moon");
+    const measured = measureLine(EQUATOR_LINE, { unit: "kilometers" }) as LineString;
+    closeAll(measured.coordinates.map(getMeasure) as number[], [
+      0,
+      MOON_DEG_M / 1000,
+      (3 * MOON_DEG_M) / 1000,
+    ]);
+  });
+
+  it("finds points within the search radius on it", async () => {
+    setActiveEllipsoidId("moon");
+    // 0.01 degrees north of the route is 303 m on the Moon and 1106 m on Earth.
+    const point: Feature = {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Point", coordinates: [2, 0.01] },
+    };
+    const route: Feature = { type: "Feature", properties: {}, geometry: EQUATOR_LINE };
+    const locate = (radius: number) =>
+      run(
+        locateFeaturesAlongRoutesTool.run,
+        [layerOf("points", [point]), layerOf("routes", [route])],
+        { layer: "points", routes: "routes", radius },
+      );
+    const { results } = await locate(310);
+    assert.equal(results.length, 1);
+    close(results[0].features[0].properties?.distance_m, MOON_DEG_M / 100, 1e-6);
+    assert.equal((await locate(300)).results.length, 0);
+  });
+});
+
 it("places zero-length line events as points and warns about repeated route IDs", async () => {
   const geometry = measureLine(EQUATOR_LINE)!;
   const routes = layerOf(
@@ -406,6 +508,204 @@ it("places zero-length line events as points and warns about repeated route IDs"
   assert.equal(result.results[0].features[0].geometry?.type, "Point");
   assert.match(result.logs.join("\n"), /multiple features/);
   assert.ok(!result.logs.some((message) => message.includes("outside their route")));
+});
+
+it("places a line event over all the features of its route", async () => {
+  // Route A in three features: measures 0-10, 10-20, and a copy of the first.
+  const stretch = (from: number, to: number): Feature => ({
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [from / 10, 0, 0, from],
+        [to / 10, 0, 0, to],
+      ],
+    },
+  });
+  const place = async (routes: Feature[], from: number, to: number) => {
+    const event: Feature = {
+      type: "Feature",
+      properties: { road: "A", from, to },
+      geometry: { type: "Point", coordinates: [0, 0] },
+    };
+    const result = await run(
+      dynamicSegmentationTool.run,
+      [layerOf("routes", routes), layerOf("events", [event])],
+      {
+        layer: "events",
+        routes: "routes",
+        routeIdField: "route_id",
+        eventRouteField: "road",
+        fromField: "from",
+        toField: "to",
+      },
+    );
+    const geometry = result.results[0].features[0].geometry as LineString | MultiLineString;
+    const parts = geometry.type === "LineString" ? [geometry.coordinates] : geometry.coordinates;
+    return parts.map((part) => part.map(([x, , , m]) => [x, m]));
+  };
+  const routes = [stretch(0, 10), stretch(10, 20), stretch(0, 10)];
+  const first = [
+    [0.5, 5],
+    [1, 10],
+  ];
+  const second = [
+    [1, 10],
+    [1.5, 15],
+  ];
+  assert.deepEqual(await place(routes, 5, 15), [first, second]);
+  assert.deepEqual(await place(routes, 15, 5), [first, second]);
+  // Features with overlapping measures share the event instead of repeating it.
+  assert.deepEqual(await place([stretch(0, 10), stretch(5, 20)], 5, 15), [first, second]);
+  // An event within one feature stays a single line.
+  assert.deepEqual(await place(routes, 5, 10), [first]);
+  // Disjoint MultiLineString coverage leaves its interior gap available for later features.
+  const gapped: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0, 0, 0, 0],
+          [0.5, 0, 0, 5],
+        ],
+        [
+          [1, 0, 0, 10],
+          [1.5, 0, 0, 15],
+        ],
+      ],
+    },
+  };
+  assert.deepEqual(await place([gapped, stretch(5, 10)], 0, 15), [
+    [
+      [0, 0],
+      [0.5, 5],
+    ],
+    [
+      [1, 10],
+      [1.5, 15],
+    ],
+    [
+      [0.5, 5],
+      [1, 10],
+    ],
+  ]);
+  // A shared constant-M segment at a residual boundary is emitted only once.
+  const constFirst: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0, 0, 0, 0],
+        [1, 0, 0, 10],
+        [2, 0, 0, 10],
+      ],
+    },
+  };
+  const constSecond: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [1, 0, 0, 10],
+        [2, 0, 0, 10],
+        [3, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constSecond], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [2, 10],
+      [3, 20],
+    ],
+  ]);
+  // Reversed shared constant-M segment is also deduplicated.
+  const constSecondReversed: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [2, 0, 0, 10],
+        [1, 0, 0, 10],
+        [3, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constSecondReversed], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [1, 10],
+      [3, 20],
+    ],
+  ]);
+  // Distinct constant-M segments at the same measure are both preserved.
+  const constDistinct: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [2, 0, 0, 10],
+        [3, 0, 0, 10],
+        [4, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constDistinct], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [2, 10],
+      [3, 10],
+      [4, 20],
+    ],
+  ]);
+  // Touching only an endpoint measure (even with binary-float coordinates) does not emit a sliver.
+  const floatFirst: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0.1, 0, 0, 0.1],
+        [0.3, 0, 0, 0.3],
+      ],
+    },
+  };
+  const floatSecond: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0.3, 0, 0, 0.3],
+        [0.5, 0, 0, 0.5],
+      ],
+    },
+  };
+  assert.deepEqual(await place([floatFirst, floatSecond], 0.3, 0.5), [
+    [
+      [0.3, 0.3],
+      [0.5, 0.5],
+    ],
+  ]);
 });
 
 it("locates nearby routes across the antimeridian and reports missing IDs", async () => {
@@ -435,6 +735,34 @@ it("locates nearby routes across the antimeridian and reports missing IDs", asyn
   assert.equal(result.results[0].features.length, 1);
   assert.ok(Number(result.results[0].features[0].properties?.distance_m) < 250);
   assert.match(result.logs.join("\n"), /empty route ID/);
+});
+
+it("locates routes across the meridians near a pole", async () => {
+  const geometry: LineString = {
+    type: "LineString",
+    coordinates: [
+      [90, 89.9],
+      [90, 89.90001],
+    ],
+  };
+  const routes = layerOf("routes", [{ type: "Feature", properties: {}, geometry }]);
+  const position = [0, 89.9];
+  const points = layerOf("points", [
+    { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: position } },
+  ]);
+  const { distance } = locatePointOnRoute(geometry, position)!;
+  close(distance, 15795, 5);
+  for (const [radius, found] of [
+    [distance + 1, 1],
+    [distance - 1, 0],
+  ]) {
+    const result = await run(locateFeaturesAlongRoutesTool.run, [routes, points], {
+      layer: "points",
+      routes: "routes",
+      radius,
+    });
+    assert.equal(result.results.length, found);
+  }
 });
 
 it("places point events on a wrapped route at the antimeridian", async () => {

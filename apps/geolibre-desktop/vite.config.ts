@@ -17,7 +17,12 @@ import { wasmToolManifestsPlugin } from "./vite-plugins/wasm-tool-manifests";
 import { fastPathProxyPlugin } from "./vite-fast-path-proxy";
 import { ARCGIS_SDK_HOST, ARCGIS_SDK_VERSION } from "../../packages/map/src/arcgis-sdk";
 import { wmsProxyPlugin } from "./vite-dev-proxy";
-import { CODE_SPLITTING_GROUPS, bootBundleBudgetPlugin, onwarn } from "./vite-chunking";
+import {
+  CODE_SPLITTING_GROUPS,
+  bootBundleBudgetPlugin,
+  holdsEarthEngineSdk,
+  onwarn,
+} from "./vite-chunking";
 import { crsRegistryNoticeText, gdal3NoticeText } from "./src/lib/third-party-notice-text";
 const GIS_CHUNK_WARNING_LIMIT_KB = 14000;
 const APP_BASE = process.env.GEOLIBRE_APP_BASE;
@@ -546,7 +551,6 @@ const GDAL3_CDN_PATHS = gdal3CdnPaths();
 const DUCKDB_WORKER_PATH_PART = "/@duckdb/duckdb-wasm/dist/";
 const DUCKDB_WORKER_SOURCE_MAP_RE =
   /\n?\/\/# sourceMappingURL=duckdb-browser-(?:eh|mvp)\.worker\.js\.map\s*$/;
-const EARTH_ENGINE_PARAMETER_ERROR = "Failed to locate function parameters";
 const RADIX_OPTIMIZE_EXCLUDES = [
   "@developmentseed/geotiff",
   "@developmentseed/lzw-tiff-decoder",
@@ -673,7 +677,7 @@ function selectiveJsMinifyPlugin(): Plugin {
       await Promise.all(
         Object.values(bundle).map(async (asset) => {
           if (asset.type !== "chunk") return;
-          if (shouldPreserveEarthEngineChunk(asset.fileName, asset.code)) {
+          if (holdsEarthEngineSdk(asset.moduleIds, asset.code)) {
             return;
           }
 
@@ -691,14 +695,6 @@ function selectiveJsMinifyPlugin(): Plugin {
       );
     },
   };
-}
-
-function shouldPreserveEarthEngineChunk(fileName: string, code: string): boolean {
-  return (
-    fileName.includes("earth-engine") ||
-    fileName.includes("maplibre-geoagent") ||
-    code.includes(EARTH_ENGINE_PARAMETER_ERROR)
-  );
 }
 
 function isDuckDbWorkerRequest(pathname: string): boolean {

@@ -1,7 +1,7 @@
 import { type GeoLibreLayer, useAppStore, useLayer } from "@geolibre/core";
 import { getPaletteLegend } from "@geolibre/plugins/raster-palette";
 import { savedRasterSymbology } from "@geolibre/plugins/raster-symbology";
-import { readRasterData, type RasterData } from "@geolibre/processing/raster-client";
+import type { RasterData } from "@geolibre/processing/raster-client";
 import { Button, Input, Select } from "@geolibre/ui";
 import { FileDown, ListChecks, Paintbrush, RefreshCw, Table2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -270,6 +270,7 @@ export function RasterAttributeTable() {
           if (!response.ok) {
             throw new Error(t("rasterAttributeTable.readError"));
           }
+          const { readRasterData } = await import("@geolibre/processing/raster-client");
           raster = await readRasterData(await response.arrayBuffer());
           rasterCacheRef.current = { key: cacheKey, raster };
         }

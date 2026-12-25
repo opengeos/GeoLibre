@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { createLayerSync } from "../packages/map/src/headless";
 import { arcgisOpacity } from "../packages/map/src/vector-style";
 
@@ -159,6 +160,41 @@ describe("createLayerSync", () => {
       assert.equal(map.getSource("parcels"), undefined);
     }
   });
+  it("draws buffers once their code is loaded, unless disposed by then", async () => {
+    const layer: GeoLibreLayer = {
+      ...tileLayer("points"),
+      type: "geojson",
+      source: { type: "geojson" },
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0] } },
+        ],
+      },
+      style: { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" },
+    };
+    const kept = makeMapStub();
+    const disposed = makeMapStub();
+    createLayerSync(kept.map as never).sync([layer, tileLayer("above")]);
+    // Something the caller puts between the two layers.
+    kept.map.addLayer({ id: "own" }, "layer-above-raster");
+    const sync = createLayerSync(disposed.map as never);
+    sync.sync([layer]);
+    sync.dispose();
+    const points = kept.order().slice(0, -2);
+    assert.ok(points.length > 0);
+    assert.deepEqual(kept.order().slice(-2), ["own", "layer-above-raster"]);
+    await loadGeometryBuffer();
+    await new Promise(setImmediate);
+    // The buffers join their layer, under all that is drawn above it.
+    assert.deepEqual(kept.order().slice(-2), ["own", "layer-above-raster"]);
+    assert.deepEqual(
+      kept.order().slice(0, -2).sort(),
+      [...points, "layer-points-generator-fill", "layer-points-generator-line"].sort(),
+    );
+    assert.deepEqual(disposed.order(), []);
+  });
+
   it("stacks the first sync bottom-to-top in input order", () => {
     const { map, order } = makeMapStub();
     const sync = createLayerSync(map as never);
