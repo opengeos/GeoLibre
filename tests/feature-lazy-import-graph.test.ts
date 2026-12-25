@@ -229,4 +229,17 @@ describe("first-view feature import graph", () => {
       null,
     );
   });
+
+  it("loads deck.gl for the LiDAR measure mirror only when both panels are open", () => {
+    // The Measure and LiDAR modules import the mirror, and both are in the
+    // first view, so a value import here puts deck.gl in every first view.
+    const mirror = read("packages/plugins/src/plugins/lidar-measure-mirror.ts");
+    const deckImports = [
+      ...mirror.matchAll(/(?:^|\n)import\s+([^;]*?)\s+from\s+["']@deck\.gl\/[^"']+["']/g),
+    ];
+    assert.ok(deckImports.length > 0);
+    assert.ok(deckImports.every((match) => isTypeOnlyClause(match[1])));
+    assert.doesNotMatch(mirror, /^\s*import\s+["']@deck\.gl\//m);
+    assert.match(mirror, /import\(["']@deck\.gl\/layers["']\)/);
+  });
 });

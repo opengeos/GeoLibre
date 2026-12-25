@@ -670,16 +670,17 @@ wrapper goes back to covering the Measure/Colorbar/Legend/HTML/Bookmark panels
 
 `lidar-measure-mirror.ts` draws the Measure tool's line/polygon into that same
 overlay (`LidarControl.getDeckOverlay()`) with `depthTest: false`, the trick the
-plugin's own cross-section line uses to sit above the points. It is added with
-`addLayer(id, layer, { overlay: true })` (0.21+), which draws it after every
-point cloud chunk, including chunks that stream in later; the point cloud
-annotator's highlight, box and vector layers use the same flag. One thing is not
-compiler checked: the geometry is read from the MapLibre/Mapbox `geojson`
-source's `_data` field, since neither library exposes a public reader. Losing it
-costs only the mirror — the measured line goes back to being hidden inside the
-cloud, which is what #2533 was. `tests/upstream-contracts.test.ts` checks both
-shapes against the real libraries (a real MapLibre `GeoJSONSource`, and the
-mapbox-gl bundle's `setData`).
+plugin's own cross-section line uses to sit above the points. The Measure and
+LiDAR modules are in the first view, so deck.gl loads only once both panels are
+open. The line is added with `addLayer(id, layer, { overlay: true })` (0.21+),
+which draws it after every point cloud chunk, including chunks that stream in
+later; the point cloud annotator's highlight, box and vector layers use the same
+flag. One thing is not compiler checked: the geometry is read from the
+MapLibre/Mapbox `geojson` source's `_data` field, since neither library exposes a
+public reader. Losing it costs only the mirror — the measured line goes back to
+being hidden inside the cloud, which is what #2533 was.
+`tests/upstream-contracts.test.ts` checks both shapes against the real libraries
+(a real MapLibre `GeoJSONSource`, and the mapbox-gl bundle's `setData`).
 
 The **class** is a hand-kept copy of the package's `DECK_CANVAS_CLASS`, not an
 import: `maplibre-gl-lidar` builds into its own lazy chunk, and importing even
@@ -1838,14 +1839,14 @@ render when a deployment configures one.
 | --------------------- | ------------------------- | ----------------- |
 | `rawBytes`            | 3 MiB, minified           | ~2.2 MB           |
 | `gzipBytes`           | 900 KiB, gzip level 9     | ~680 kB           |
-| `firstView.rawBytes`  | 10.5 MiB, minified        | ~10.43 MiB        |
-| `firstView.gzipBytes` | 3.25 MiB, gzip level 9    | ~3.23 MiB         |
+| `firstView.rawBytes`  | 9.5 MiB, minified         | ~9.44 MiB         |
+| `firstView.gzipBytes` | 3 MiB, gzip level 9       | ~2.96 MiB         |
 
 The first-view budgets are the measured size rounded up to the next quarter
-MiB, so they act as a tight ratchet: about 0.6% raw and 0.5% gzip headroom on
+MiB, so they act as a tight ratchet: about 0.6% raw and 1.4% gzip headroom on
 the report's figures when set. The Tauri, embed, store and no-CDN builds measured
-the same or smaller. When a change makes the first view smaller, lower them in
-the same PR.
+the same or smaller before deck.gl left the first view. When a change makes the
+first view smaller, lower them in the same PR.
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change
