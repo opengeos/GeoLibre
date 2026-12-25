@@ -3,7 +3,12 @@ import { beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import type * as mapboxgl from "mapbox-gl";
 import type { Geometry } from "geojson";
-import { DEFAULT_LAYER_STYLE, useAppStore, type MapPreferences } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  useAppStore,
+  type LayerStyle,
+  type MapPreferences,
+} from "@geolibre/core";
 import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { MapboxEngine, redactMapboxError } from "../packages/map/src/mapbox-engine";
 import { isMapboxSupportedLayer } from "../packages/map/src/mapbox-layers";
@@ -613,6 +618,96 @@ describe("MapboxEngine.syncLayers", () => {
       engine.syncLayers([layer]);
       assert.equal(labels()["parcels-fill"], "Parcels Polygons");
       assert.equal(labels()["parcels-line"], "Parcels Lines");
+    });
+  });
+
+  it("names the masks, generated shapes and decorations a style option adds", async () => {
+    await loadGeometryBuffer();
+    // The swipe panel lists every style layer on the map, these included.
+    const square: Geometry = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0],
+          [2, 0],
+          [2, 2],
+          [0, 0],
+        ],
+      ],
+    };
+    const styled = (id: string, name: string, geometry: Geometry, style: Partial<LayerStyle>) =>
+      geojsonLayer({
+        id,
+        name,
+        style: { ...DEFAULT_LAYER_STYLE, ...style },
+        geojson: {
+          type: "FeatureCollection",
+          features: [{ type: "Feature", properties: { name: "a", speed: 5 }, geometry }],
+        },
+      });
+    withPublishedLabels((labels) => {
+      engine.syncLayers([
+        styled(
+          "stations",
+          "Stations",
+          { type: "Point", coordinates: [0, 0] },
+          {
+            geometryGenerator: "buffer",
+            labels: {
+              ...DEFAULT_LAYER_STYLE.labels,
+              enabled: true,
+              field: "name",
+              dedupe: "unique",
+            },
+          },
+        ),
+        styled("zones", "Zones", square, {
+          geometryGenerator: "centroid",
+          invertedFillEnabled: true,
+          lineDecoration: "arrow",
+        }),
+        styled(
+          "wind",
+          "Wind",
+          { type: "Point", coordinates: [0, 0] },
+          { geometryGenerator: "arrow", geometryGeneratorArrowProperty: "speed" },
+        ),
+      ]);
+      assert.deepEqual(
+        Object.fromEntries(map.layers.map(({ id }) => [id, labels()[id as string]])),
+        {
+          "geolibre-mapbox-stations-geojson-circle": "Stations Points",
+          "geolibre-mapbox-stations-geojson-labels": "Stations Labels",
+          "geolibre-mapbox-stations-geojson-generator-fill": "Stations Derived polygons",
+          "geolibre-mapbox-stations-geojson-generator-line": "Stations Derived lines",
+          "geolibre-mapbox-zones-geojson-fill-inverted": "Zones Inverted fill",
+          "geolibre-mapbox-zones-geojson-line": "Zones Lines",
+          "geolibre-mapbox-zones-geojson-line-decoration": "Zones Line decorations",
+          "geolibre-mapbox-zones-geojson-generator-circle": "Zones Derived points",
+          "geolibre-mapbox-wind-geojson-circle": "Wind Points",
+          "geolibre-mapbox-wind-geojson-generator-arrow": "Wind Derived arrows",
+        },
+      );
+    });
+  });
+
+  it("does not read a source layer's name as part of the kind", () => {
+    withPublishedLabels((labels) => {
+      engine.syncLayers([
+        geojsonLayer({
+          id: "power",
+          name: "Power",
+          type: "vector-tiles",
+          source: {
+            type: "vector",
+            tiles: ["https://tiles.test/{z}/{x}/{y}.pbf"],
+            sourceLayer: "generator",
+          },
+          geojson: undefined,
+        }),
+      ]);
+      assert.equal(labels()["geolibre-mapbox-power-generator-fill"], "Power Polygons");
+      assert.equal(labels()["geolibre-mapbox-power-generator-line"], "Power Lines");
     });
   });
 

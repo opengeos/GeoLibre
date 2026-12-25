@@ -26,8 +26,28 @@ import {
   sourceId,
   textLayerId,
 } from "./geojson-loader";
-import { BASEMAP_LABEL_KEY, clearLayerLabels, publishLayerLabels } from "./layer-labels";
-import { mbtilesStyleLayerIds, vectorTileStyleLayerIds } from "./layer-sync";
+import {
+  BASEMAP_LABEL_KEY,
+  clearLayerLabels,
+  publishLayerLabels,
+  styleLayerLabel,
+} from "./layer-labels";
+import {
+  externalExtrusionLayerId,
+  mbtilesStyleLayerIds,
+  vectorTileStyleLayerIds,
+} from "./layer-sync";
+import { getExternalNativeLayerIds, getRegisteredSymbolStackIds } from "./layer-sync-common";
+import { pmtilesDrawnLayerIds } from "./layer-sync-external-tiles";
+import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
+import {
+  generatorArrowLayerId,
+  generatorCircleLayerId,
+  generatorFillLayerId,
+  generatorLineLayerId,
+  invertedFillLayerId,
+  lineDecorationLayerId,
+} from "./style-layer-ids";
 import { EDGE_LENGTH_LAYER_ID } from "./edge-lengths";
 import type { ResolvedMapCrs } from "./active-map-crs";
 import type { GeoArrowDeckLayerDescriptor, GeoArrowDeckOverlayHost } from "./geoarrow-deck-layer";
@@ -265,16 +285,57 @@ export class MapControllerBase {
     name: string;
     layer: GeoLibreLayer;
   }> {
-    if (!this.map) return [];
+    const map = this.map;
+    if (!map) return [];
 
-    const existingStyleLayers = this.getCandidateStyleLayers(layer).filter(({ id }) =>
-      this.map?.getLayer(id),
+    // Keyed by id, because an archive's own layers usually come up twice.
+    const suffixes = new Map(
+      [
+        ...this.getCandidateStyleLayers(layer),
+        ...pmtilesDrawnLayerIds(layer).map((id) => ({ id, suffix: nativeLayerSuffix(id) })),
+        ...this.getCompanionStyleLayers(map, layer),
+      ]
+        .filter(({ id }) => map.getLayer(id))
+        .map(({ id, suffix }) => [id, suffix] as const),
     );
-    return existingStyleLayers.map(({ id, suffix }) => ({
+    return [...suffixes].map(([id, suffix]) => ({
       id,
-      name: existingStyleLayers.length > 1 && suffix ? `${layer.name} ${suffix}` : layer.name,
+      name: styleLayerLabel(layer, suffix, suffixes.size),
       layer,
     }));
+  }
+
+  /**
+   * The style layers a style option adds beside a layer's own: an inverted fill,
+   * line decorations, generated geometry, extruded plugin polygons, and the passes
+   * of a symbol stack. `getCandidateStyleLayers` leaves them out because it feeds
+   * identify and the layer control. They still need a name, for the Layer Swipe
+   * panel, which goes by the style layers on the map.
+   */
+  private getCompanionStyleLayers(
+    map: maplibregl.Map,
+    layer: GeoLibreLayer,
+  ): Array<{ id: string; suffix?: string }> {
+    return [
+      { id: invertedFillLayerId(layer.id), suffix: "inverted-fill" },
+      ...[lineDecorationLayerId(layer.id), ...pmtilesLineDecorationLayerIds(layer)].map((id) => ({
+        id,
+        suffix: "line-decoration",
+      })),
+      { id: generatorFillLayerId(layer.id), suffix: "generator-fill" },
+      { id: generatorLineLayerId(layer.id), suffix: "generator-line" },
+      { id: generatorCircleLayerId(layer.id), suffix: "generator-circle" },
+      { id: generatorArrowLayerId(layer.id), suffix: "generator-arrow" },
+      ...getExternalNativeLayerIds(layer).map((id) => ({
+        id: externalExtrusionLayerId(id),
+        suffix: "extrusion",
+      })),
+      // `<layer id>__stack_<position>_<kind>`: casing, stroke, glow, fill or hatch.
+      ...[...(getRegisteredSymbolStackIds(map, layer.id) ?? [])].map((id) => ({
+        id,
+        suffix: nativeLayerSuffix(id.slice(id.lastIndexOf("_") + 1)),
+      })),
+    ];
   }
 
   protected getExternalBeforeStyleLayerId(layer: GeoLibreLayer | undefined): string | undefined {

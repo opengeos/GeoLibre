@@ -99,6 +99,40 @@ it("resolves failed asynchronous factories to a transparent fallback", async () 
   }
 });
 
+it("adds an image that finishes loading late only while its map is still there", async () => {
+  // Mapbox's `addImage` gives a removed map a new style, which nothing releases.
+  const image = { width: 1, height: 1, data: new Uint8Array([0, 249, 0, 255]) };
+  for (const removed of [false, true]) {
+    const handlers = new Map<string, (event?: { id: string }) => void>();
+    const added: string[] = [];
+    const map = {
+      on: (event: string, handler: (event?: { id: string }) => void) =>
+        handlers.set(event, handler),
+      hasImage: () => false,
+      addImage: (id: string) => added.push(id),
+    };
+    const loaded = `test-late-icon-${removed}`;
+    const broken = `test-late-broken-icon-${removed}`;
+    const finish: (() => void)[] = [];
+    registerGeneratedImage(
+      loaded,
+      () => new Promise((resolve) => finish.push(() => resolve({ image, pixelRatio: 1 }))),
+    );
+    registerGeneratedImage(
+      broken,
+      () => new Promise((_resolve, reject) => finish.push(() => reject(new Error("no icon")))),
+    );
+    ensureGeneratedImageHandler(map as never);
+    handlers.get("styleimagemissing")?.({ id: loaded });
+    handlers.get("styleimagemissing")?.({ id: broken });
+    if (removed) handlers.get("remove")?.();
+    assert.equal(finish.length, 2);
+    for (const settle of finish) settle();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(added, removed ? [] : [loaded, broken], `removed: ${removed}`);
+  }
+});
+
 it("hands non-generated ids to a resolver installed before GeoLibre's", async () => {
   const requested: string[] = [];
   let resolveMissing: ((id: string) => void | Promise<void>) | undefined;

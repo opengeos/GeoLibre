@@ -6,6 +6,7 @@ import {
   DEFAULT_LAYER_STYLE,
   DEFAULT_PROJECT_PREFERENCES,
   BLANK_BASEMAP,
+  compileSymbolStack,
   setActiveEllipsoidId,
   type GeoLibreLayer,
   type LayerStyle,
@@ -2543,6 +2544,134 @@ describe("MapController base-layer label", () => {
       // rather than leaving the last label behind.
       controller.destroy();
       assert.deepEqual(win.__GEOLIBRE_LAYER_LABELS__, {});
+    });
+  });
+});
+
+describe("MapController style layer names", () => {
+  /** What the swipe panel calls each style layer a sync draws for `layers`. */
+  function drawnNames(...layers: GeoLibreLayer[]): Record<string, string | undefined> {
+    const { map, fake } = makeFakeMap([]);
+    const names: Record<string, string | undefined> = {};
+    withStubbedLabelWindow((win) => {
+      controllerWith(map).syncLayers(layers);
+      for (const id of fake.order) names[id] = win.__GEOLIBRE_LAYER_LABELS__?.[id];
+    });
+    return names;
+  }
+  const square: GeoLibreLayer["geojson"] = {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0, 0],
+              [2, 0],
+              [2, 2],
+              [0, 0],
+            ],
+          ],
+        },
+      },
+    ],
+  };
+
+  it("names the layers a style option adds beside a layer's own", async () => {
+    await loadGeometryBuffer();
+    assert.deepEqual(
+      drawnNames(
+        pointLayer("stations", { name: "Stations" }, { geometryGenerator: "buffer" }),
+        pointLayer(
+          "zones",
+          { name: "Zones", geojson: square },
+          { geometryGenerator: "centroid", invertedFillEnabled: true, lineDecoration: "arrow" },
+        ),
+        pointLayer(
+          "wind",
+          {
+            name: "Wind",
+            geojson: {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  properties: { speed: 5 },
+                  geometry: { type: "Point", coordinates: [0, 0] },
+                },
+              ],
+            },
+          },
+          { geometryGenerator: "arrow", geometryGeneratorArrowProperty: "speed" },
+        ),
+      ),
+      {
+        "layer-stations-circle": "Stations Points",
+        "layer-stations-generator-fill": "Stations Derived polygons",
+        "layer-stations-generator-line": "Stations Derived lines",
+        "layer-zones-inverted-fill": "Zones Inverted fill",
+        "layer-zones-line": "Zones Lines",
+        "layer-zones-line-decoration": "Zones Line decorations",
+        "layer-zones-generator-circle": "Zones Derived points",
+        "layer-wind-circle": "Wind Points",
+        "layer-wind-generator-arrow": "Wind Derived arrows",
+      },
+    );
+    // Without one, a layer that draws through a single style layer keeps its bare name.
+    assert.deepEqual(drawnNames(pointLayer("stations", { name: "Stations" })), {
+      "layer-stations-circle": "Stations",
+    });
+  });
+
+  it("names the passes of a symbol stack", () => {
+    const passes = compileSymbolStack("roads", "source-roads", [
+      { kind: "casing", color: "#111827", width: 6 },
+      { kind: "fill", color: "#facc15" },
+    ]);
+    const layer = pointLayer("roads", {
+      name: "Roads",
+      geojson: square,
+      metadata: { symbolStack: passes },
+    });
+    const names = drawnNames(layer);
+    assert.equal(names["roads__stack_0_casing"], "Roads Casing");
+    // Told apart from the layer's own fill, which is "Polygons".
+    assert.equal(names["roads__stack_1_fill"], "Roads Fill");
+    assert.equal(names["layer-roads-fill"], "Roads Polygons");
+  });
+
+  const archive = (id: string, name: string, style: Partial<LayerStyle>) =>
+    createPMTilesStoreLayer({
+      id,
+      name,
+      url: `https://example.com/${id}.pmtiles`,
+      tileType: "vector",
+      sourceLayers: ["main"],
+      style,
+    });
+
+  it("names a tile archive's line decorations and extrusions", () => {
+    const names = drawnNames(
+      archive("flow", "Flow", { lineDecoration: "arrow" }),
+      archive("blocks", "Blocks", { extrusionEnabled: true }),
+    );
+    assert.equal(names["layer-flow-line-decoration-main"], "Flow Line decorations");
+    assert.equal(names["blocks-main-fill-geolibre-extrusion"], "Blocks Extrusions");
+    assert.ok(Object.values(names).every(Boolean), JSON.stringify(names));
+  });
+
+  it("names a tile archive from the Python package, which lists no real layer ids", () => {
+    const rivers = archive("rivers", "Rivers", { lineDecoration: "arrow" });
+    // What `pmtiles_layer` writes for a vector archive: the source id alone.
+    rivers.metadata.nativeLayerIds = ["rivers"];
+    assert.deepEqual(drawnNames(rivers), {
+      "rivers-main-fill": "Rivers Fill",
+      "rivers-main-line": "Rivers Line",
+      "rivers-main-circle": "Rivers Circle",
+      "layer-rivers-line-decoration-main": "Rivers Line decorations",
     });
   });
 });

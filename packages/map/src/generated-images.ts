@@ -215,6 +215,7 @@ function addGeneratedImage(map: maplibregl.Map, id: string): void | Promise<void
   if (result instanceof Promise) {
     return result
       .then((resolved) => {
+        if (!wiredMaps.has(map)) return;
         if (resolved && !map.hasImage(id)) {
           map.addImage(id, resolved.image, { pixelRatio: resolved.pixelRatio });
         } else if (!map.hasImage(id)) {
@@ -222,7 +223,7 @@ function addGeneratedImage(map: maplibregl.Map, id: string): void | Promise<void
         }
       })
       .catch(() => {
-        if (!map.hasImage(id)) {
+        if (wiredMaps.has(map) && !map.hasImage(id)) {
           map.addImage(id, { width: 1, height: 1, data: TRANSPARENT_1X1 });
         }
       });
@@ -255,6 +256,9 @@ export function ensureGeneratedImageHandler(map: maplibregl.Map): void {
       generatedImageFactory(id) ? addGeneratedImage(map, id) : fallback?.(id),
     );
   } else {
+    // An image can finish loading after its map was removed. mapbox-gl would give
+    // that map a new style to hold it, and nothing would ever release that style.
+    map.on("remove", () => wiredMaps.delete(map));
     // Mapbox GL and older MapLibre versions still request images by event.
     map.on("styleimagemissing", (event) => {
       void addGeneratedImage(map, event.id);
