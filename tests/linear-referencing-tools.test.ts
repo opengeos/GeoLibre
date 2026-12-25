@@ -526,6 +526,55 @@ it("places a line event over all the features of its route", async () => {
       [3, 20],
     ],
   ]);
+  // Reversed shared constant-M segment is also deduplicated.
+  const constSecondReversed: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [2, 0, 0, 10],
+        [1, 0, 0, 10],
+        [3, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constSecondReversed], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [1, 10],
+      [3, 20],
+    ],
+  ]);
+  // Distinct constant-M segments at the same measure are both preserved.
+  const constDistinct: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [2, 0, 0, 10],
+        [3, 0, 0, 10],
+        [4, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constDistinct], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [2, 10],
+      [3, 10],
+      [4, 20],
+    ],
+  ]);
   // Touching only an endpoint measure (even with binary-float coordinates) does not emit a sliver.
   const floatFirst: Feature = {
     type: "Feature",

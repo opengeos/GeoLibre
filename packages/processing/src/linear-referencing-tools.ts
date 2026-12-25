@@ -215,12 +215,18 @@ export function sliceRouteByMeasure(
   return sliceMeasuredParts(parts, fromMeasure, toMeasure);
 }
 
+function constantMSegmentKey(a: Position, b: Position, m: number): string {
+  const ka = `${a[0]},${a[1]},${a[2] ?? 0}`;
+  const kb = `${b[0]},${b[1]},${b[2] ?? 0}`;
+  return ka <= kb ? `${ka}|${kb}|${m}` : `${kb}|${ka}|${m}`;
+}
+
 /** Slice already validated route parts without revalidating each event. */
 function sliceMeasuredParts(
   parts: Position[][],
   fromMeasure: number,
   toMeasure: number,
-  excludeConstantM?: ReadonlySet<number>,
+  excludeConstantSegments?: ReadonlySet<string>,
 ): LineString | MultiLineString | null {
   const lo = Math.min(fromMeasure, toMeasure);
   const hi = Math.max(fromMeasure, toMeasure);
@@ -246,7 +252,7 @@ function sliceMeasuredParts(
         segHi < lo ||
         segLo > hi ||
         (ma !== mb && (segHi === lo || segLo === hi)) ||
-        (ma === mb && excludeConstantM?.has(ma))
+        (ma === mb && excludeConstantSegments?.has(constantMSegmentKey(a, b, ma)))
       ) {
         flush();
         continue;
@@ -518,7 +524,7 @@ function collectRoutes(
  * Subtract a feature's covered measure spans from `[lo, hi]`, leaving any
  * interior or edge gaps for later features. Degenerate zero-width spans
  * (constant-M segments) cover no measure length and are deduplicated
- * separately via `coveredConstantM`.
+ * separately by endpoint geometry via `coveredConstantSegments`.
  */
 function subtractMeasureSpans(
   lo: number,
@@ -555,21 +561,16 @@ function sliceRouteFeatures(
   let missing: [number, number][] = [
     [Math.min(fromMeasure, toMeasure), Math.max(fromMeasure, toMeasure)],
   ];
-  const coveredConstantM = new Set<number>();
+  const coveredConstantSegments = new Set<string>();
   for (const { parts, minM, maxM } of features) {
     const stillMissing: [number, number][] = [];
-    const newlyCoveredConstantM: number[] = [];
+    const newlyCoveredConstantSegments: string[] = [];
     for (const [lo, hi] of missing) {
-      if (
-        maxM < lo ||
-        minM > hi ||
-        (maxM === lo && coveredConstantM.has(lo)) ||
-        (minM === hi && coveredConstantM.has(hi))
-      ) {
+      if (maxM < lo || minM > hi) {
         stillMissing.push([lo, hi]);
         continue;
       }
-      const slice = lineParts(sliceMeasuredParts(parts, lo, hi, coveredConstantM));
+      const slice = lineParts(sliceMeasuredParts(parts, lo, hi, coveredConstantSegments));
       if (!slice) {
         stillMissing.push([lo, hi]);
         continue;
@@ -583,13 +584,15 @@ function sliceRouteFeatures(
           const m = part[i][3];
           spanLo = Math.min(spanLo, m);
           spanHi = Math.max(spanHi, m);
-          if (i + 1 < part.length && m === part[i + 1][3]) newlyCoveredConstantM.push(m);
+          if (i + 1 < part.length && m === part[i + 1][3]) {
+            newlyCoveredConstantSegments.push(constantMSegmentKey(part[i], part[i + 1], m));
+          }
         }
         spans.push([spanLo, spanHi]);
       }
       stillMissing.push(...subtractMeasureSpans(lo, hi, spans));
     }
-    for (const m of newlyCoveredConstantM) coveredConstantM.add(m);
+    for (const key of newlyCoveredConstantSegments) coveredConstantSegments.add(key);
     missing = stillMissing;
     if (missing.length === 0) break;
   }
