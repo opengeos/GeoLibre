@@ -220,6 +220,8 @@ export function useEmbedApi(
       const { isKnownWhiteboxToolId } = await import("../lib/whitebox-tool-url");
       if (disposed) return;
       const state = useAppStore.getState();
+      // Re-check after awaiting the catalog chunk in case a sign-out or policy
+      // update revoked processing:run while the import was in flight.
       if (!state.deploymentCapabilities.has("processing:run")) {
         throw new Error("Missing processing:run capability");
       }

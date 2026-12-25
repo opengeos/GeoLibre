@@ -1,6 +1,8 @@
 import { useAppStore } from "@geolibre/core";
+import i18next from "i18next";
 import { useEffect } from "react";
 
+import { notify } from "../lib/notify";
 import { WHITEBOX_TOOL_PARAM } from "../lib/whitebox-tool-param";
 
 /**
@@ -33,8 +35,8 @@ export function useWhiteboxToolUrl(): void {
     if (!new URLSearchParams(search).get(WHITEBOX_TOOL_PARAM)?.trim()) return;
     let cancelled = false;
 
-    void import("../lib/whitebox-tool-url")
-      .then(({ whiteboxToolFromSearch }) => {
+    void import("../lib/whitebox-tool-url").then(
+      ({ whiteboxToolFromSearch }) => {
         const target = whiteboxToolFromSearch(search);
         if (cancelled || !target) return;
 
@@ -60,13 +62,13 @@ export function useWhiteboxToolUrl(): void {
         }
         setProcessingInitialTool(target.toolId);
         setProcessingOpen(true);
-      })
-      .catch((error: unknown) => {
+      },
+      (error: unknown) => {
         if (cancelled) return;
         console.warn("[tool link] failed to load the tool catalog", error);
-        setProcessingInitialTool(null);
-        setProcessingOpen(true);
-      });
+        notify.error(i18next.t("notifications.dialogLoadFailed"), { error });
+      },
+    );
 
     return () => {
       cancelled = true;
