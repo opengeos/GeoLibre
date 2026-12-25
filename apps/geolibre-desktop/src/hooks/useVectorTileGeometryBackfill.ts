@@ -24,8 +24,8 @@ interface TileFeatureMap {
   querySourceFeatures(sourceId: string, options?: { sourceLayer?: string }): Feature[];
   /** Present on both GL maps; optional so a bare query stub still type-checks. */
   getSource?(sourceId: string): unknown;
-  on(event: "idle", listener: () => void): unknown;
-  off(event: "idle", listener: () => void): unknown;
+  on(event: "idle" | "moveend" | "sourcedata", listener: () => void): unknown;
+  off(event: "idle" | "moveend" | "sourcedata", listener: () => void): unknown;
 }
 
 /** Select the native tile-query map without treating Mapbox as MapLibre. */
@@ -108,6 +108,39 @@ export function loadedVectorTileFeatures(
   } catch {
     return []; // source not added yet
   }
+}
+
+/**
+ * Call a listener whenever the map has settled with tiles that may be others than before.
+ *
+ * A map settles after every frame of an animated layer too. Reading all loaded tiles that often
+ * would take most of the time there is between two frames.
+ *
+ * @param map - The map whose tiles are read.
+ * @param listener - Reads them.
+ * @returns A function that ends it.
+ */
+export function onTilesSettled(
+  map: Pick<TileFeatureMap, "on" | "off">,
+  listener: () => void,
+): () => void {
+  let changed = false;
+  const onChange = (): void => {
+    changed = true;
+  };
+  const onIdle = (): void => {
+    if (!changed) return;
+    changed = false;
+    listener();
+  };
+  map.on("sourcedata", onChange);
+  map.on("moveend", onChange);
+  map.on("idle", onIdle);
+  return () => {
+    map.off("sourcedata", onChange);
+    map.off("moveend", onChange);
+    map.off("idle", onIdle);
+  };
 }
 
 /** The dominant geometry kind among sampled tile features, or null. */
@@ -229,9 +262,6 @@ export function useVectorTileGeometryBackfill(
 
     // Try now (tiles may already be loaded) and again whenever the map settles.
     backfill();
-    map.on("idle", backfill);
-    return () => {
-      map.off("idle", backfill);
-    };
+    return onTilesSettled(map, backfill);
   }, [app, pendingKey, mapReadyGeneration]);
 }
