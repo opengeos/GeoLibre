@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { rendererAppliesOpacity, type MapRendererKind } from "@geolibre/core";
+import {
+  ARCGIS_VALUE_ARROW_MAX_LENGTH,
+  rendererAppliesOpacity,
+  type MapRendererKind,
+} from "@geolibre/core";
 import { ARCGIS_CAPABILITIES, ARCGIS_DECK_CAPABILITIES } from "../packages/map/src/arcgis-engine";
 import { CESIUM_CAPABILITIES, CESIUM_PANE_CAPABILITIES } from "../packages/map/src/cesium-engine";
 import { MAPBOX_CAPABILITIES } from "../packages/map/src/mapbox-engine";
@@ -127,7 +131,14 @@ describe("rendererCapabilities", () => {
     const keys = Object.keys(MAPLIBRE_CAPABILITIES).sort();
     for (const renderer of RENDERERS) {
       for (const capabilities of variants(renderer)) {
-        assert.deepEqual(Object.keys(capabilities).sort(), keys, renderer);
+        // A limit rather than a flag, so an engine without one leaves it out.
+        const { maxValueArrowLength, ...flags } = capabilities;
+        assert.equal(
+          maxValueArrowLength,
+          renderer === "arcgis" ? ARCGIS_VALUE_ARROW_MAX_LENGTH : undefined,
+          renderer,
+        );
+        assert.deepEqual(Object.keys(flags).sort(), keys, renderer);
         for (const key of keys) {
           // The one table among the flags (see tests/layer-support-matrix.test.ts).
           if (key === "supportedLayerKinds") {
