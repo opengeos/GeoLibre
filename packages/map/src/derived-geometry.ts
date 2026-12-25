@@ -77,9 +77,10 @@ export class BufferResync {
 
   /** Called with the layers just synced. Loads the code if one of them waits for it. */
   async afterSync(layers: readonly GeoLibreLayer[]): Promise<void> {
-    // A vector layer can have its features elsewhere than in `geojson`, so without it, it waits.
+    // A vector layer waits without `geojson` too: its features can be elsewhere.
     const waits = (layer: GeoLibreLayer) =>
-      layer.type === "geojson" && awaitsGeometryBuffer(layer.style, layer.geojson);
+      (layer.geojson || layer.type === "geojson") &&
+      awaitsGeometryBuffer(layer.style, layer.geojson);
     if (this.loading || !layers.some(waits)) return;
     this.loading = true;
     try {
