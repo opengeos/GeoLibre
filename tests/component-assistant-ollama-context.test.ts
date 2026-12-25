@@ -6,8 +6,7 @@ import { createElement } from "react";
 // Loaded after the harness so its CSS imports and Vite globals are handled.
 const { AssistantPanel } =
   await import("../apps/geolibre-desktop/src/components/panels/AssistantPanel");
-const { AssistantSession } =
-  await import("../apps/geolibre-desktop/src/lib/assistant/agent");
+const { AssistantSession } = await import("../apps/geolibre-desktop/src/lib/assistant/agent");
 
 type RuntimeEnvWindow = { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> };
 
