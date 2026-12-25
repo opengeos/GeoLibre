@@ -32,6 +32,7 @@ import {
   type ArcgisWidget,
 } from "./arcgis-sdk";
 import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
+import { waitUntilRendered } from "./map-capture";
 import {
   type ArcgisEngineMessages,
   DEFAULT_ARCGIS_MESSAGES,
@@ -667,6 +668,7 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
   getRenderStatus(): { pending: string[]; errors: string[] } {
     const pending: string[] = [];
     if (!this.view?.ready || this.view.updating) pending.push("ArcGIS map loading");
+    if (this.bufferResync.pending) pending.push("Buffer geometry");
     for (const entry of this.natives.values())
       for (const native of entry.layers)
         if (native.loadStatus === "failed" && native.loadError && !isAbortError(native.loadError)) {
@@ -699,6 +701,14 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
   async captureImage(): Promise<Blob> {
     const view = this.view;
     if (!view) throw new Error("ArcGIS map is not available");
+    // The screenshot takes the view as it is, so buffers still to come are waited for.
+    if (this.bufferResync.pending) {
+      await waitUntilRendered(() => {
+        if (this.view !== view) throw new Error("The map was destroyed during capture");
+        return this.getRenderStatus().pending.length > 0;
+      });
+      if (this.view !== view) throw new Error("The map was destroyed during capture");
+    }
     const shot = await view.takeScreenshot({ format: "png", ignorePadding: true });
     const response = await fetch(shot.dataUrl);
     return response.blob();

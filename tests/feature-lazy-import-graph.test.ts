@@ -304,6 +304,18 @@ describe("first-view feature import graph", () => {
     );
   });
 
+  it("keeps the buffer code out of the derived geometry module", () => {
+    // Every engine's layer sync imports derived-geometry, and the buffer code
+    // brings JSTS with it.
+    assert.equal(
+      findStaticImportPath(
+        "packages/map/src/derived-geometry.ts",
+        "packages/map/src/ellipsoidal-buffer.ts",
+      ),
+      null,
+    );
+  });
+
   it("loads deck.gl for the LiDAR measure mirror only when both panels are open", () => {
     // The Measure and LiDAR modules import the mirror, and both are in the
     // first view, so a value import here puts deck.gl in every first view.

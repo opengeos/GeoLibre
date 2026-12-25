@@ -91,6 +91,10 @@ export function useScreenshotReadiness(
                 raster: getRasterLoadState,
                 swipe: getSwipeRasterLoadState,
                 deck: getSharedDeckLoadState,
+                enginePending: () =>
+                  engine
+                    ?.getRenderStatus()
+                    .pending.filter((item) => item !== "Map tiles and camera") ?? [],
               })
             : { pending: ["Project and map initialization"], errors: [] };
       errors.push(...result.errors);

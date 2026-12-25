@@ -9,6 +9,7 @@ import {
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { intersectZoomRange, syncLayer } from "../packages/map/src/layer-sync";
 
 // A golden call log for the vector render path of MapLibre's layer sync. The
@@ -425,6 +426,10 @@ function runScenario(states: GeoLibreLayer[]): unknown {
   }
   return log;
 }
+
+// The buffers drawn below are built in the sync itself only once their code is loaded. What a sync
+// does before that is in derived-geometry, headless-layer-sync and map-controller.
+await loadGeometryBuffer();
 
 describe("layer-sync vector render call log", () => {
   const actual: Record<string, unknown> = {};

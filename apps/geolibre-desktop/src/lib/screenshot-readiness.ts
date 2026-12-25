@@ -23,6 +23,7 @@ export interface LayerLoadProbe {
     deckTracked: boolean;
   };
   deck: (id: string) => { found: boolean; loading: boolean; error: string | null };
+  enginePending?: () => string[];
 }
 
 /**
@@ -155,6 +156,9 @@ export function inspectScreenshotLayers(
       )
     )
       pending.push(layer.name);
+  }
+  for (const item of probe.enginePending?.() ?? []) {
+    if (!pending.includes(item)) pending.push(item);
   }
   return { pending, errors };
 }
