@@ -458,6 +458,103 @@ it("places a line event over all the features of its route", async () => {
   assert.deepEqual(await place([stretch(0, 10), stretch(5, 20)], 5, 15), [first, second]);
   // An event within one feature stays a single line.
   assert.deepEqual(await place(routes, 5, 10), [first]);
+  // Disjoint MultiLineString coverage leaves its interior gap available for later features.
+  const gapped: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0, 0, 0, 0],
+          [0.5, 0, 0, 5],
+        ],
+        [
+          [1, 0, 0, 10],
+          [1.5, 0, 0, 15],
+        ],
+      ],
+    },
+  };
+  assert.deepEqual(await place([gapped, stretch(5, 10)], 0, 15), [
+    [
+      [0, 0],
+      [0.5, 5],
+    ],
+    [
+      [1, 10],
+      [1.5, 15],
+    ],
+    [
+      [0.5, 5],
+      [1, 10],
+    ],
+  ]);
+  // A shared constant-M segment at a residual boundary is emitted only once.
+  const constFirst: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0, 0, 0, 0],
+        [1, 0, 0, 10],
+        [2, 0, 0, 10],
+      ],
+    },
+  };
+  const constSecond: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [1, 0, 0, 10],
+        [2, 0, 0, 10],
+        [3, 0, 0, 20],
+      ],
+    },
+  };
+  assert.deepEqual(await place([constFirst, constSecond], 0, 20), [
+    [
+      [0, 0],
+      [1, 10],
+      [2, 10],
+    ],
+    [
+      [2, 10],
+      [3, 20],
+    ],
+  ]);
+  // Touching only an endpoint measure (even with binary-float coordinates) does not emit a sliver.
+  const floatFirst: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0.1, 0, 0, 0.1],
+        [0.3, 0, 0, 0.3],
+      ],
+    },
+  };
+  const floatSecond: Feature = {
+    type: "Feature",
+    properties: { route_id: "A" },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [0.3, 0, 0, 0.3],
+        [0.5, 0, 0, 0.5],
+      ],
+    },
+  };
+  assert.deepEqual(await place([floatFirst, floatSecond], 0.3, 0.5), [
+    [
+      [0.3, 0.3],
+      [0.5, 0.5],
+    ],
+  ]);
 });
 
 it("locates nearby routes across the antimeridian and reports missing IDs", async () => {

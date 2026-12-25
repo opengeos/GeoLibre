@@ -220,6 +220,7 @@ function sliceMeasuredParts(
   parts: Position[][],
   fromMeasure: number,
   toMeasure: number,
+  excludeConstantM?: ReadonlySet<number>,
 ): LineString | MultiLineString | null {
   const lo = Math.min(fromMeasure, toMeasure);
   const hi = Math.max(fromMeasure, toMeasure);
@@ -241,7 +242,12 @@ function sliceMeasuredParts(
       const mb = getMeasure(b)!;
       const segLo = Math.min(ma, mb);
       const segHi = Math.max(ma, mb);
-      if (segHi < lo || segLo > hi) {
+      if (
+        segHi < lo ||
+        segLo > hi ||
+        (ma !== mb && (segHi === lo || segLo === hi)) ||
+        (ma === mb && excludeConstantM?.has(ma))
+      ) {
         flush();
         continue;
       }
@@ -453,6 +459,8 @@ interface IndexedRoute {
   geometry: Geometry;
   parts: Position[][];
   bounds: [number, number, number, number];
+  minM: number;
+  maxM: number;
 }
 
 function collectRoutes(
@@ -475,15 +483,27 @@ function collectRoutes(
     if (!source || !parts) return;
     if (source.some((part) => part.some((point) => getMeasure(point) === undefined))) fallback++;
     const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    let minM = Infinity;
+    let maxM = -Infinity;
     for (const part of parts)
       for (const point of part) {
         bounds[0] = Math.min(bounds[0], point[0]);
         bounds[1] = Math.min(bounds[1], point[1]);
         bounds[2] = Math.max(bounds[2], point[0]);
         bounds[3] = Math.max(bounds[3], point[1]);
+        const m = getMeasure(point)!;
+        minM = Math.min(minM, m);
+        maxM = Math.max(maxM, m);
       }
     const list = routes.get(id) ?? [];
-    list.push({ id, geometry: { type: "MultiLineString", coordinates: parts }, parts, bounds });
+    list.push({
+      id,
+      geometry: { type: "MultiLineString", coordinates: parts },
+      parts,
+      bounds,
+      minM,
+      maxM,
+    });
     routes.set(id, list);
   });
   if (missingId) log(`Skipped ${missingId} route(s) with an empty route ID`);
@@ -492,6 +512,31 @@ function collectRoutes(
   const repeated = [...routes.values()].filter((parts) => parts.length > 1).length;
   if (repeated) log(`${repeated} route ID(s) occur on multiple features`);
   return routes;
+}
+
+/**
+ * Subtract a feature's covered measure spans from `[lo, hi]`, leaving any
+ * interior or edge gaps for later features. Degenerate zero-width spans
+ * (constant-M segments) cover no measure length and are deduplicated
+ * separately via `coveredConstantM`.
+ */
+function subtractMeasureSpans(
+  lo: number,
+  hi: number,
+  spans: [number, number][],
+): [number, number][] {
+  const sorted = spans
+    .map(([a, b]): [number, number] => [Math.max(lo, a), Math.min(hi, b)])
+    .filter(([a, b]) => a < b)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const remaining: [number, number][] = [];
+  let cursor = lo;
+  for (const [start, end] of sorted) {
+    if (start > cursor) remaining.push([cursor, start]);
+    if (end > cursor) cursor = end;
+  }
+  if (cursor < hi) remaining.push([cursor, hi]);
+  return remaining;
 }
 
 /**
@@ -507,27 +552,44 @@ function sliceRouteFeatures(
   toMeasure: number,
 ): LineString | MultiLineString | null {
   const placed: Position[][] = [];
-  let missing = [[Math.min(fromMeasure, toMeasure), Math.max(fromMeasure, toMeasure)]];
-  for (const { parts } of features) {
-    const stillMissing: number[][] = [];
+  let missing: [number, number][] = [
+    [Math.min(fromMeasure, toMeasure), Math.max(fromMeasure, toMeasure)],
+  ];
+  const coveredConstantM = new Set<number>();
+  for (const { parts, minM, maxM } of features) {
+    const stillMissing: [number, number][] = [];
+    const newlyCoveredConstantM: number[] = [];
     for (const [lo, hi] of missing) {
-      const slice = lineParts(sliceMeasuredParts(parts, lo, hi));
+      if (
+        maxM < lo ||
+        minM > hi ||
+        (maxM === lo && coveredConstantM.has(lo)) ||
+        (minM === hi && coveredConstantM.has(hi))
+      ) {
+        stillMissing.push([lo, hi]);
+        continue;
+      }
+      const slice = lineParts(sliceMeasuredParts(parts, lo, hi, coveredConstantM));
       if (!slice) {
         stillMissing.push([lo, hi]);
         continue;
       }
-      let first = Infinity;
-      let last = -Infinity;
+      const spans: [number, number][] = [];
       for (const part of slice) {
         placed.push(part);
-        for (const position of part) {
-          first = Math.min(first, position[3]);
-          last = Math.max(last, position[3]);
+        let spanLo = Infinity;
+        let spanHi = -Infinity;
+        for (let i = 0; i < part.length; i++) {
+          const m = part[i][3];
+          spanLo = Math.min(spanLo, m);
+          spanHi = Math.max(spanHi, m);
+          if (i + 1 < part.length && m === part[i + 1][3]) newlyCoveredConstantM.push(m);
         }
+        spans.push([spanLo, spanHi]);
       }
-      if (first > lo) stillMissing.push([lo, first]);
-      if (last < hi) stillMissing.push([last, hi]);
+      stillMissing.push(...subtractMeasureSpans(lo, hi, spans));
     }
+    for (const m of newlyCoveredConstantM) coveredConstantM.add(m);
     missing = stillMissing;
     if (missing.length === 0) break;
   }
@@ -718,6 +780,7 @@ export const dynamicSegmentationTool: ProcessingAlgorithm = {
         geometry = sliceRouteFeatures(candidates, from, to!);
       } else {
         for (const route of candidates) {
+          if (from < route.minM || from > route.maxM) continue;
           const point = pointInMeasuredParts(route.parts, from);
           if (!point) continue;
           geometry = { type: "Point", coordinates: point };
