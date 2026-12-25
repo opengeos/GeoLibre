@@ -3,15 +3,23 @@
 import "./geojson-vt-worker-factory";
 
 export { boundsCenter, focusSearchResult, searchBounds } from "./search-focus";
-export { MapboxCanvas, type MapboxCanvasProps } from "./MapboxCanvas";
-export { ArcgisCanvas, type ArcgisCanvasProps } from "./ArcgisCanvas";
+// The Mapbox, ArcGIS and Cesium canvases load when a map uses them. A value
+// export of a canvas or its engine here would put that engine's code into the
+// app's first view.
+export const loadMapboxCanvas = () => import("./MapboxCanvas");
+export const loadArcgisCanvas = () => import("./ArcgisCanvas");
+export const loadCesiumCanvas = () => import("./CesiumCanvas");
+export type { MapboxCanvasProps } from "./MapboxCanvas";
+export type { ArcgisCanvasProps } from "./ArcgisCanvas";
+export type { ArcgisEngine, ArcgisEngineMessages } from "./arcgis-engine";
 export {
-  ArcgisEngine,
   ARCGIS_CAPABILITIES,
   ARCGIS_DECK_CAPABILITIES,
-  arcgisSceneMode,
-  type ArcgisEngineMessages,
-} from "./arcgis-engine";
+  CESIUM_CAPABILITIES,
+  CESIUM_PANE_CAPABILITIES,
+  MAPBOX_CAPABILITIES,
+} from "./engine-capabilities";
+export { arcgisSceneMode } from "./arcgis-scene-mode";
 export {
   arcgisRasterEffect,
   arcgisUnsupportedStyleSettings,
@@ -25,7 +33,7 @@ export {
   planArcgisBasemap,
 } from "./arcgis-basemap";
 export { ARCGIS_SDK_CDN, ARCGIS_SDK_HOST, ARCGIS_SDK_VERSION } from "./arcgis-sdk";
-export { MapboxEngine, MAPBOX_CAPABILITIES } from "./mapbox-engine";
+export type { MapboxEngine } from "./mapbox-engine";
 export { rendererCapabilities } from "./renderer-capabilities";
 export { resolveMapCrs, type ResolvedMapCrs } from "./map-crs";
 export { requestInitialMapCrsFrame } from "./active-map-crs";
@@ -89,17 +97,20 @@ export {
   type PaneLayerMirror,
   type SecondaryMapCanvasProps,
 } from "./SecondaryMapCanvas";
-export { CesiumCanvas, type CesiumCanvasProps } from "./CesiumCanvas";
-export { getPrimaryCesiumControlHost } from "./cesium-control-host";
+export type { CesiumCanvasProps } from "./CesiumCanvas";
+export {
+  getPrimaryCesiumControlHost,
+  resetPrimaryCesiumBuiltInControlState,
+} from "./cesium-primary-state";
 // Type-only: `cesium-widget-controls` statically imports `@cesium/widgets`, so
 // a value export here would drag the widget chrome onto the 2D boot path that
 // `CesiumCanvas`'s dynamic import exists to keep it off.
 export type { CesiumWidgetControlLabels } from "./cesium-widget-controls";
-export {
-  isCesiumSupportedLayerType,
-  type CesiumPointCloudBridge,
-  type CesiumPointCloudSnapshot,
-  type CesiumPointCloudSummary,
+export { isCesiumSupportedLayerType } from "./cesium-layer-records";
+export type {
+  CesiumPointCloudBridge,
+  CesiumPointCloudSnapshot,
+  CesiumPointCloudSummary,
 } from "./cesium-layer-sync";
 export type {
   PointCloudClassStyle,
@@ -114,14 +125,7 @@ export {
   type SupportedLayerKinds,
 } from "./layer-kind";
 export { arcgisVectorStyle } from "./vector-style";
-export {
-  CESIUM_CAPABILITIES,
-  CESIUM_PANE_CAPABILITIES,
-  CesiumEngine,
-  type CesiumEngineOptions,
-  type CesiumSceneHandle,
-  resetPrimaryCesiumBuiltInControlState,
-} from "./cesium-engine";
+export type { CesiumEngine, CesiumEngineOptions, CesiumSceneHandle } from "./cesium-engine";
 export {
   applyMapViewToCamera,
   cameraFovy,

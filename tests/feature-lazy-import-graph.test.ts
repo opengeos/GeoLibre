@@ -201,7 +201,26 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
-  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider"]) {
+  it("keeps the Mapbox, ArcGIS and Cesium engines out of the first-view static import graph", () => {
+    const graph = new Set(firstViewGraph());
+    const engines = [
+      "mapbox-engine",
+      "arcgis-engine",
+      "arcgis-engine-base",
+      "cesium-engine",
+      "cesium-layer-sync",
+      "cesium-control-host",
+      "cesium-deck-viz",
+    ].map((engine) => `packages/map/src/${engine}.ts`);
+    for (const engine of engines) assert.ok(existsSync(path.join(root, engine)), engine);
+    assert.deepEqual(
+      engines.filter((engine) => graph.has(path.join(root, engine))),
+      [],
+    );
+    assert.ok(graph.has(path.join(root, "packages/map/src/map-controller.ts")));
+  });
+
+  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider", "@cesium/engine"]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(

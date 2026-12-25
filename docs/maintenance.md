@@ -1839,11 +1839,11 @@ render when a deployment configures one.
 | --------------------- | ------------------------- | ----------------- |
 | `rawBytes`            | 3 MiB, minified           | ~2.2 MB           |
 | `gzipBytes`           | 900 KiB, gzip level 9     | ~680 kB           |
-| `firstView.rawBytes`  | 8.25 MiB, minified        | ~8.06 MiB         |
-| `firstView.gzipBytes` | 2.75 MiB, gzip level 9    | ~2.56 MiB         |
+| `firstView.rawBytes`  | 7.75 MiB, minified        | ~7.69 MiB         |
+| `firstView.gzipBytes` | 2.5 MiB, gzip level 9     | ~2.43 MiB         |
 
 The first-view budgets are the measured size rounded up to the next quarter
-MiB, so they act as a tight ratchet: about 2.3% raw and 7.5% gzip headroom on
+MiB, so they act as a tight ratchet: about 0.8% raw and 2.7% gzip headroom on
 the report's figures when set. The Tauri, embed, store and no-CDN builds measured
 the same or smaller before deck.gl left the first view. When a change makes the
 first view smaller, lower them in the same PR.
