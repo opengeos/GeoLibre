@@ -648,3 +648,50 @@ describe("LayerPanelPlaceSearch map-area filter", () => {
     assert.equal(addressInput.value, "Parcel 99");
   });
 });
+
+describe("LayerPanelPlaceSearch H3 cells", () => {
+  afterEach(() => {
+    setGeocodingFetch(null);
+  });
+
+  function searchFor(text: string): string[] {
+    const requested: string[] = [];
+    setGeocodingFetch((input) => {
+      requested.push(String(input));
+      return Promise.resolve(
+        Response.json([{ lat: "1", lon: "2", display_name: "Geocoder answer" }]),
+      );
+    });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        geocoding: {
+          ...state.preferences.geocoding,
+          providerId: "nominatim",
+          forwardEndpoint: FAST_ENDPOINT,
+        },
+      },
+      layers: [],
+    }));
+    render(
+      createElement(LayerPanelPlaceSearch, { mapControllerRef: mockEngine(KNOXVILLE_BBOX).ref }),
+    );
+    const input = screen.getByRole("combobox", { name: "Search places" });
+    input.focus();
+    fireEvent.change(input, { target: { value: text } });
+    return requested;
+  }
+
+  it("offers the cell without asking the geocoder", async () => {
+    const requested = searchFor("617700169958293503");
+    await waitFor(() => assert.ok(screen.getByText(/8928308280fffff/)), { timeout: 3000 });
+    assert.deepEqual(requested, []);
+  });
+
+  it("sends text that only has the shape of a cell to the geocoder", async () => {
+    // A directed edge: the right length, but h3-js says it is no cell.
+    const requested = searchFor("115283473fffffff");
+    await waitFor(() => assert.ok(screen.getByText("Geocoder answer")), { timeout: 3000 });
+    assert.equal(requested.length, 1);
+  });
+});

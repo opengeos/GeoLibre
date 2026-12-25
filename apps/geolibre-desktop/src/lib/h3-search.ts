@@ -9,9 +9,10 @@
  *
  * Kept separate from the React component so the parsing can be unit tested in
  * isolation, mirroring `coordinates.ts`.
+ *
+ * The search box is in the first view, so h3-js loads only when the text has
+ * the shape of a cell index.
  */
-
-import { cellToBoundary, cellToLatLng, getResolution, isValidCell } from "h3-js";
 
 /** A resolved H3 cell: its canonical index, center, resolution, and outline. */
 export interface H3CellMatch {
@@ -74,6 +75,39 @@ function unwrapRing(ring: number[][], centerLon: number): [number, number][] {
 }
 
 /**
+ * The hexadecimal indexes free text could mean, before h3-js judges them.
+ *
+ * @param input Raw text from the search box.
+ * @returns Up to two candidates, or none when the text cannot be a cell.
+ */
+function h3CellCandidates(input: string): string[] {
+  const raw = input.trim().toLowerCase();
+  const hexOnly = raw.startsWith("0x");
+  const text = hexOnly ? raw.slice(2) : raw;
+
+  const candidates: string[] = [];
+  if (HEX_INDEX.test(text)) candidates.push(text);
+  if (!hexOnly) {
+    const fromDecimal = decimalToHex(text);
+    if (fromDecimal && fromDecimal !== text && HEX_INDEX.test(fromDecimal)) {
+      candidates.push(fromDecimal);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Whether the text has the shape of an H3 cell index, so it is worth asking
+ * {@link parseH3Cell}.
+ *
+ * @param input Raw text from the search box.
+ * @returns True when the text could be a cell in either spelling.
+ */
+export function looksLikeH3Cell(input: string): boolean {
+  return h3CellCandidates(input).length > 0;
+}
+
+/**
  * Parse free text as an H3 cell index in either the hexadecimal or the unsigned
  * 64-bit integer spelling, and resolve it to a center, resolution, and outline.
  *
@@ -85,19 +119,12 @@ function unwrapRing(ring: number[][], centerLon: number): [number, number][] {
  *
  * @param input Raw text such as `8928308280fffff` or `617700169958293503`.
  * @returns The resolved cell, or null if the text is not an H3 cell index.
+ *   Rejects when h3-js cannot be loaded.
  */
-export function parseH3Cell(input: string): H3CellMatch | null {
-  const raw = input.trim().toLowerCase();
-  if (!raw) return null;
-  const hexOnly = raw.startsWith("0x");
-  const text = hexOnly ? raw.slice(2) : raw;
-
-  const candidates: string[] = [];
-  if (HEX_INDEX.test(text)) candidates.push(text);
-  if (!hexOnly) {
-    const fromDecimal = decimalToHex(text);
-    if (fromDecimal && fromDecimal !== text) candidates.push(fromDecimal);
-  }
+export async function parseH3Cell(input: string): Promise<H3CellMatch | null> {
+  const candidates = h3CellCandidates(input);
+  if (candidates.length === 0) return null;
+  const { cellToBoundary, cellToLatLng, getResolution, isValidCell } = await import("h3-js");
 
   for (const cell of candidates) {
     if (!isValidCell(cell)) continue;

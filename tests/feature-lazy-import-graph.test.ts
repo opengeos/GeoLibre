@@ -144,6 +144,16 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
+  it("loads h3-js only for a search that looks like an H3 cell", () => {
+    const importers = staticImportGraph("apps/geolibre-desktop/src/App.tsx").filter((file) =>
+      /(?:^|\n)import\s+(?!type\b)[^;]*?\s+from\s+["']h3-js["']/.test(readFileSync(file, "utf8")),
+    );
+    assert.deepEqual(
+      importers.map((file) => path.relative(root, file)),
+      [],
+    );
+  });
+
   it("keeps the processing tool library out of the default shell graph", () => {
     const entry = "apps/geolibre-desktop/src/App.tsx";
     const barrel =
