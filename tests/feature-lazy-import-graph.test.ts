@@ -198,6 +198,12 @@ describe("first-view feature import graph", () => {
     });
   }
 
+  it("keeps the processing tool catalog out of the first-view static import graph", () => {
+    const catalog = path.join(root, "apps/geolibre-desktop/src/lib/whitebox-menu-catalog.ts");
+    assert.ok(existsSync(catalog));
+    assert.equal(firstViewGraph().includes(catalog), false);
+  });
+
   it("keeps the vector control out of the chunk with its error helpers", () => {
     const chunkName = (file: string) => {
       const name = CODE_SPLITTING_GROUPS.map((group) => group.name).find(
