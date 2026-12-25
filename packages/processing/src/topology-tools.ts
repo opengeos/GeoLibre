@@ -30,6 +30,7 @@ import type {
   Position,
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
+import { geodesicDistance, geodesicRingArea, isLonLat } from "@geolibre/core/geodesic";
 import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 // Mirrors the same helper in vector-tools.ts, h3-tools.ts and registry.ts;
@@ -652,36 +653,20 @@ export const fixTopologyTool: ProcessingAlgorithm = {
 type PolygonFeature = Feature<Polygon | MultiPolygon>;
 type BBox = [number, number, number, number];
 
-/** WGS84 mean radius used by `@turf/area`, so areas match the other vector tools. */
-const EARTH_RADIUS_M = 6371008.8;
-
-function ringGeodesicArea(ring: Position[]): number {
-  // Spherical excess formula (Chamberlain and Duquette), as in @turf/area.
-  const n = ring.length;
-  if (n <= 2) return 0;
-  let total = 0;
-  for (let i = 0; i < n; i++) {
-    const lower = ring[i];
-    const middle = ring[(i + 1) % n];
-    const upper = ring[(i + 2) % n];
-    total += (((upper[0] - lower[0]) * Math.PI) / 180) * Math.sin((middle[1] * Math.PI) / 180);
-  }
-  return Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
-}
-
 /**
- * Geodesic area of a polygon or multipolygon in square metres (holes
- * subtracted), using the same formula and earth radius as `@turf/area`.
+ * Geodesic area of a polygon or multipolygon in square metres on the active
+ * body (holes subtracted), measured like the Measure tool.
  *
- * @param geometry - A Polygon or MultiPolygon in WGS84 longitude/latitude.
- * @returns The area in square metres.
+ * @param geometry - A Polygon or MultiPolygon in longitude/latitude.
+ * @returns The area in square metres, or NaN when a vertex lies beyond a pole.
+ *   A ring that encloses more than half the body yields its smaller side.
  */
 export function polygonGeodesicArea(geometry: Polygon | MultiPolygon): number {
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
   let area = 0;
   for (const rings of polygons) {
     rings.forEach((ring, index) => {
-      area += index === 0 ? ringGeodesicArea(ring) : -ringGeodesicArea(ring);
+      area += index === 0 ? geodesicRingArea(ring) : -geodesicRingArea(ring);
     });
   }
   return Math.max(0, area);
@@ -753,7 +738,7 @@ function compareValues(a: unknown, b: unknown): number {
  * the higher-priority polygons already processed have not claimed.
  *
  * - `largest` / `smallest`: the polygon with the larger / smaller original
- *   (geodesic) area wins.
+ *   (geodesic) area wins; polygons beyond the poles have no area and rank last.
  * - `attribute`: ranked by `priorityField` (highest first unless
  *   `priorityOrder` is `"low"`); features with no value rank last.
  * - `first`: the earlier feature in the layer wins.
@@ -780,10 +765,16 @@ export function resolvePolygonOverlaps(
     });
   });
   const order = polygons.slice();
-  if (options.rule === "largest") {
-    order.sort((a, b) => b.area - a.area || a.index - b.index);
-  } else if (options.rule === "smallest") {
-    order.sort((a, b) => a.area - b.area || a.index - b.index);
+  if (options.rule === "largest" || options.rule === "smallest") {
+    const sign = options.rule === "smallest" ? 1 : -1;
+    order.sort((a, b) => {
+      const aMissing = Number.isNaN(a.area);
+      const bMissing = Number.isNaN(b.area);
+      if (aMissing || bMissing) {
+        return aMissing === bMissing ? a.index - b.index : aMissing ? 1 : -1;
+      }
+      return sign * (a.area - b.area) || a.index - b.index;
+    });
   } else if (options.rule === "attribute") {
     const field = options.priorityField ?? "";
     const sign = options.priorityOrder === "low" ? 1 : -1;
@@ -889,17 +880,6 @@ function distanceToBoundary(p: Position, geometry: Polygon | MultiPolygon): numb
   return best;
 }
 
-/** Great-circle length of a segment in metres (haversine). */
-function segmentLengthM(a: Position, b: Position): number {
-  const toRad = Math.PI / 180;
-  const dLat = (b[1] - a[1]) * toRad;
-  const dLng = (b[0] - a[0]) * toRad;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a[1] * toRad) * Math.cos(b[1] * toRad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 /** Coordinate tolerance (degrees) for "this gap edge lies on that polygon's boundary". */
 const SHARED_EDGE_TOLERANCE = 1e-8;
 
@@ -989,7 +969,13 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
           : vacant.geometry.coordinates;
       for (const coordinates of gaps) {
         const gap: Polygon = { type: "Polygon", coordinates };
-        if (maxArea > 0 && polygonGeodesicArea(gap) > maxArea) {
+        const area = polygonGeodesicArea(gap);
+        // A gap beyond the poles has no area, and its edges have no length.
+        if (Number.isNaN(area)) {
+          skippedUnassigned++;
+          continue;
+        }
+        if (maxArea > 0 && area > maxArea) {
           skippedLarge += 1;
           continue;
         }
@@ -1020,7 +1006,9 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
         // length to the polygon whose boundary its midpoint lies on.
         // The union merges collinear edges, so first split each gap edge at
         // every neighbour vertex lying on it.
-        const neighbourVertices = neighbours.flatMap((n) => polygonVertices(n.feature.geometry));
+        const neighbourVertices = neighbours
+          .flatMap((n) => polygonVertices(n.feature.geometry))
+          .filter(isLonLat);
         const shared = new Map<number, number>();
         let unassigned = false;
         // Interior islands occupy the gap but cannot claim its enclosing shell.
@@ -1045,7 +1033,12 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
                 unassigned = true;
                 continue;
               }
-              shared.set(owner, (shared.get(owner) ?? 0) + segmentLengthM(a, b));
+              const length = geodesicDistance(a, b);
+              if (!Number.isFinite(length)) {
+                unassigned = true;
+                continue;
+              }
+              shared.set(owner, (shared.get(owner) ?? 0) + length);
             }
           }
         }
@@ -1066,6 +1059,10 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
             winner = index;
             longest = Math.max(length, longest);
           }
+        }
+        if (winner < 0) {
+          skippedUnassigned++;
+          continue;
         }
         const list = additions.get(winner) ?? [];
         list.push(gap);
