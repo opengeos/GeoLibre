@@ -10441,7 +10441,7 @@
           "params": {
             "expression": {
               "label": "Выражение",
-              "description": "Выражение NumPy над A, B, C (и A1, A2, …). Функции: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "Выражение NumPy над A, B, C (и A1, A2, …). Функции: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "Растр B (необязательно)",

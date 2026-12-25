@@ -10111,7 +10111,7 @@
           "params": {
             "expression": {
               "label": "अभिव्यक्ति",
-              "description": "A, B, C (और A1, A2, …) पर एक NumPy अभिव्यक्ति। फ़ंक्शन: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan।"
+              "description": "A, B, C (और A1, A2, …) पर एक NumPy अभिव्यक्ति। फ़ंक्शन: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan।"
             },
             "b_path": {
               "label": "रास्टर B (वैकल्पिक)",

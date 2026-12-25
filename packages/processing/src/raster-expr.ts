@@ -433,7 +433,10 @@ export function compileRasterExpression(
     return base;
   }
 
-  /** The `decimals` argument of `round`: a whole number, as NumPy requires. */
+  /**
+   * The `decimals` argument of `round`: a whole number, as NumPy requires. Two
+   * digits are more than a Float32 band can show, and keep `10 ** decimals` finite.
+   */
   function parseDecimals(): number {
     const sign = peek().kind === "op" && /^[+-]$/.test(peek().value) ? consume().value : "+";
     const token = consume();

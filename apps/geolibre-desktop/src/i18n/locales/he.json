@@ -10341,7 +10341,7 @@
           "params": {
             "expression": {
               "label": "ביטוי",
-              "description": "ביטוי NumPy מעל A, B, C (וכן A1, A2, …). פונקציות: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "ביטוי NumPy מעל A, B, C (וכן A1, A2, …). פונקציות: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "רסטר B (רשות)",
