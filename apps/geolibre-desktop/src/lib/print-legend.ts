@@ -141,7 +141,9 @@ export function legendSwatchesForLayer(
 
   if (isVectorStyledLayer(layer)) {
     const generator = geometryGeneratorLegendParts(layer, options);
-    const withGenerator = (base: LegendSwatch[]): LegendSwatch[] => {
+    const isHeatmap =
+      legendGeometryKind(layer) === "point" && styleValue(layer.style, "pointRenderer") === "heatmap";
+    const withGenerator = (base: LegendSwatch[], panelOffset?: number): LegendSwatch[] => {
       if (!generator) return base;
       // A formerly single-symbol entry becomes a grouped entry once the
       // generated geometry is appended. Give its otherwise-unlabelled base
@@ -149,11 +151,13 @@ export function legendSwatchesForLayer(
       const labelledBase = base.map((swatch) =>
         swatch.label === undefined ? { ...swatch, label: layer.name } : swatch,
       );
-      const generated = generator.swatches.map((swatch) => ({
+      const generated = generator.swatches.map((swatch, index) => ({
         ...swatch,
+        generated: true,
         label: generator.fieldLabel
           ? `${generator.label} (${generator.fieldLabel}): ${swatch.label ?? ""}`
           : generator.label,
+        ...(panelOffset !== undefined ? { panelRowIndex: panelOffset + index } : {}),
       }));
       return [...labelledBase, ...generated];
     };
@@ -194,49 +198,69 @@ export function legendSwatchesForLayer(
       // panel row is its stop index.
       const ramp = withPanelRowIndices(rampSwatches(displayedStops, mode), displayedIndices);
       const classProperty = styleValue(layer.style, "vectorStyleProperty");
+      const panelClassCount = Math.min(stops.length, MAX_CATEGORY_SWATCHES);
       // Same field classified and sized: merge sizes into the class rows so the
       // print legend matches the on-map auto-legend (one block, not two).
       if (sizeRange && mode === "graduated" && sizeRange.property === classProperty) {
-        return withGenerator([
-          ...sizeClassSwatches(ramp, displayedStops, sizeRange, sizeMarker),
-          ...diagrams,
-        ]);
+        return withGenerator(
+          [...sizeClassSwatches(ramp, displayedStops, sizeRange, sizeMarker), ...diagrams],
+          isHeatmap ? diagrams.length : panelClassCount + diagrams.length,
+        );
       }
-      return withGenerator([
-        ...ramp,
-        ...(sizeRange
-          ? proportionalSizeSwatches(sizeRange, sizeRampColor(ramp, layer.style), sizeMarker)
-          : []),
-        ...diagrams,
-      ]);
+      return withGenerator(
+        [
+          ...ramp,
+          ...(sizeRange
+            ? proportionalSizeSwatches(sizeRange, sizeRampColor(ramp, layer.style), sizeMarker)
+            : []),
+          ...diagrams,
+        ],
+        isHeatmap ? diagrams.length : panelClassCount + (sizeRange ? 3 : 0) + diagrams.length,
+      );
     }
     if (mode === "rule-based") {
       const swatches = ruleSwatches(layer);
       if (swatches.length > 0) {
-        return withGenerator([
-          ...swatches,
-          ...(sizeRange
-            ? proportionalSizeSwatches(sizeRange, sizeRampColor(swatches, layer.style), sizeMarker)
-            : []),
-          ...diagrams,
-        ]);
+        const { rules, elseRule } = effectiveVectorRules(layer.style);
+        const panelRuleCount =
+          Math.min(rules.length, MAX_CATEGORY_SWATCHES) +
+          (elseRule && isHexColor(elseRule.color) ? 1 : 0);
+        return withGenerator(
+          [
+            ...swatches,
+            ...(sizeRange
+              ? proportionalSizeSwatches(sizeRange, sizeRampColor(swatches, layer.style), sizeMarker)
+              : []),
+            ...diagrams,
+          ],
+          isHeatmap ? diagrams.length : panelRuleCount + (sizeRange ? 3 : 0) + diagrams.length,
+        );
       }
     }
+    const singlePanelOffset =
+      mode === "expression"
+        ? undefined
+        : isHeatmap
+          ? diagrams.length
+          : (sizeRange ? 3 : 0) + diagrams.length;
     // Single symbology with proportional sizing: the size ramp IS the legend.
     if (sizeRange) {
-      return withGenerator([
-        ...proportionalSizeSwatches(
-          sizeRange,
-          styleValue(layer.style, "fillColor") || NEUTRAL_SWATCH,
-          sizeMarker,
-        ),
-        ...diagrams,
-      ]);
+      return withGenerator(
+        [
+          ...proportionalSizeSwatches(
+            sizeRange,
+            styleValue(layer.style, "fillColor") || NEUTRAL_SWATCH,
+            sizeMarker,
+          ),
+          ...diagrams,
+        ],
+        singlePanelOffset,
+      );
     }
     const primary = pointMarkerSwatch(layer.style) ?? {
       color: styleValue(layer.style, "fillColor"),
     };
-    return withGenerator([primary, ...diagrams]);
+    return withGenerator([primary, ...diagrams], singlePanelOffset);
   }
 
   // Raster / service layers: a single neutral marker swatch.

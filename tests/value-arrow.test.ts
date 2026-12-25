@@ -78,11 +78,13 @@ describe("valueArrowSettings", () => {
 
   it("bounds the sizes and falls back from colors it cannot read", () => {
     const settings = settingsOf({
+      geometryGeneratorArrowMaxValue: 1e30,
       geometryGeneratorArrowMaxLength: 5000,
       geometryGeneratorArrowWidth: 500,
       geometryGeneratorArrowPositiveColor: "ABCDEF",
       geometryGeneratorArrowNegativeColor: "rgb(1, 2, 3)",
     });
+    assert.equal(settings.maxValue, 1e18);
     assert.equal(settings.maxLength, 200);
     assert.equal(settings.width, 20);
     // JavaScript writes 1e-7 with a dash, which is what separates the parts of an image id.
@@ -341,8 +343,17 @@ describe("valueArrowSymbol", () => {
   });
 
   it("draws no image larger than an arrow can be, whatever asks for it", () => {
-    for (const sizes of ["100000-3-32", "200-3-1000", "48-100000-32", ""]) {
-      assert.equal(generatedImageFactory(`geolibre-value-arrow-ff0000-${sizes}`)!(), null, sizes);
+    for (const id of [
+      "geolibre-value-arrow-ff0000-100000-3-32",
+      "geolibre-value-arrow-ff0000-200-3-1000",
+      "geolibre-value-arrow-ff0000-48-100000-32",
+      "geolibre-value-arrow-ff0000-48--100000-32",
+      "geolibre-value-arrow-ff0000-48-0-32",
+      "geolibre-value-arrow-ff0000-48-3-1.5",
+      "geolibre-value-arrow-nothex-48-3-32",
+      "geolibre-value-arrow-ff0000-",
+    ]) {
+      assert.equal(generatedImageFactory(id)!(), null, id);
     }
   });
 

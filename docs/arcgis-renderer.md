@@ -88,8 +88,9 @@ override draws Esri World Imagery instead.
   (clamped to the Web Mercator latitude limit, as on Mapbox), the **geometry
   generator** (centroids, bounding boxes, convex hulls, buffers) in its own
   fill, stroke and proportional circle size, or its value arrows as picture
-  markers (a scene turns arrows with a bearing once its camera settles, and
-  does not lay them flat when tilted), and **line decorations** as a CIM
+  markers (capped at 99 px to stay within the SDK's 200 px marker size limit
+  while keeping lengths proportional; a scene turns arrows with a bearing once
+  its camera settles, and does not lay them flat when tilted), and **line decorations** as a CIM
   marker line that repeats the shape at the style's spacing and turns arrows
   to follow the line (a flat `MapView` only; the SDK draws no CIM line symbols
   in a scene). **Label de-duplication** labels the aggregated points from a

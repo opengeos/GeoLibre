@@ -34,12 +34,19 @@ function imageIdStem({ maxLength, width }: ValueArrowSettings, color: string): s
 }
 
 function drawValueArrow(id: string): GeneratedImageResult | null {
-  const [color, maxLength, width, step] = id.slice(IMAGE_PREFIX.length).split("-");
-  const length = (Number(maxLength) * Number(step)) / VALUE_ARROW_STEPS;
-  // A basemap's own style can ask for any id, so the sizes are checked here too.
-  if (!(length > 0 && length <= VALUE_ARROW_MAX_LENGTH)) return null;
-  if (!(Number(width) <= VALUE_ARROW_MAX_WIDTH)) return null;
-  const outline = valueArrowOutline(length, Number(width));
+  const parts = id.slice(IMAGE_PREFIX.length).split("-");
+  if (parts.length !== 4) return null;
+  const [color, rawMaxLength, rawWidth, rawStep] = parts;
+  if (!/^[0-9a-f]{6}$/i.test(color)) return null;
+  const maxLength = Number(rawMaxLength);
+  const width = Number(rawWidth);
+  const step = Number(rawStep);
+  // A basemap's own style can ask for any id, so every bound is checked here too.
+  if (!(maxLength >= 1 && maxLength <= VALUE_ARROW_MAX_LENGTH)) return null;
+  if (!(width >= 1 && width <= VALUE_ARROW_MAX_WIDTH)) return null;
+  if (!(Number.isInteger(step) && step >= 1 && step <= VALUE_ARROW_STEPS)) return null;
+  const length = (maxLength * step) / VALUE_ARROW_STEPS;
+  const outline = valueArrowOutline(length, width);
   const halfWidth = Math.max(...outline.map(([x]) => x)) + VALUE_ARROW_EDGE;
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(halfWidth * 2 * PIXEL_RATIO);

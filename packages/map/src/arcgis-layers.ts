@@ -1600,6 +1600,10 @@ function valueArrowParts(
   settings: ValueArrowSettings,
 ): ArcgisGeoJsonPart[] {
   const hasBearing = settings.direction === "bearing";
+  // ArcGIS caps PictureMarkerSymbol width and height at 200px, scaling larger
+  // images down. Keep the longest arrow within that box so every step stays
+  // proportional instead of flattening long arrows to the same length.
+  const maxLength = Math.min(settings.maxLength, 100 - VALUE_ARROW_EDGE);
   const symbols = new Map<string, ArcgisSymbolJson>();
   const arrows: { step: number; feature: Feature }[] = [];
   for (const point of buildValueArrowPoints(source, settings).features) {
@@ -1609,7 +1613,7 @@ function valueArrowParts(
     const id = `${value < 0 ? "n" : "p"}${step}`;
     const rotation = valueArrowRotation(settings, value);
     if (!symbols.has(id)) {
-      const length = (settings.maxLength * step) / VALUE_ARROW_STEPS;
+      const length = (maxLength * step) / VALUE_ARROW_STEPS;
       const svg = valueArrowSvg(
         length,
         settings.width,

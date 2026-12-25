@@ -573,6 +573,36 @@ describe("ArcGIS style companions", () => {
       ["n32", "130px", "130px", "-60"],
       ["p32", "130px", "130px", "60"],
     ]);
+
+    // Lengths above 99px stay proportional inside ArcGIS's 200px picture-marker cap.
+    const cappedLayer = geojsonLayer({
+      geojson: {
+        type: "FeatureCollection",
+        features: [50, 100].map((change, index) => ({
+          type: "Feature",
+          properties: { change },
+          geometry: { type: "Point", coordinates: [index, 0] },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "change",
+        geometryGeneratorArrowMaxLength: 200,
+      },
+    });
+    const [, cappedArrows] = parts(cappedLayer);
+    assert.ok(cappedArrows.renderer.type === "unique-value");
+    assert.deepEqual(
+      cappedArrows.renderer.uniqueValueInfos.map(({ value, symbol }) => {
+        const picture = symbol as unknown as Record<"width" | "height", string>;
+        return [value, picture.width, picture.height];
+      }),
+      [
+        ["p16", "101px", "101px"],
+        ["p32", "200px", "200px"],
+      ],
+    );
   });
 
   it("turns value arrows by a field when they have a bearing", () => {

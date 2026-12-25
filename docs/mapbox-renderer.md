@@ -247,7 +247,8 @@ decorations and value arrows (generated sprites supplied through
 `styleimagemissing`), the inverted fill and the geometry generator (companion
 GeoJSON sources), the flat fill below a zoom-stepped extrusion, and attribute
 labels (de-duplicated labels read an aggregated companion source; the
-data-defined size, color, opacity, visibility and priority expressions apply). Layer blend modes are not
+data-defined size, color, opacity, visibility and priority expressions apply).
+Layer blend modes are not
 reproduced, and the Style panel says so on a layer that sets one. Large
 GeoJSON (over 50,000 features) keeps mapbox-gl's own GeoJSON source: MapLibre
 serves such layers as vector tiles through a geojson-vt protocol, and mapbox-gl

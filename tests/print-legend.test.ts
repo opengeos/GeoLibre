@@ -79,7 +79,7 @@ describe("buildLegend geometry generators", () => {
 
     assert.deepEqual(entry.swatches, [
       { color: DEFAULT_LAYER_STYLE.fillColor, label: "Regions" },
-      { color: "#f59e0b", label: "Centroids", size: 7 },
+      { color: "#f59e0b", label: "Centroids", size: 7, generated: true, panelRowIndex: 0 },
     ]);
   });
 
@@ -214,6 +214,8 @@ describe("buildLegend geometry generators", () => {
       assert.deepEqual(entry.swatches.at(-1), {
         color: "#22c55e",
         label: expectedLabel,
+        generated: true,
+        panelRowIndex: 0,
       });
     }
 
@@ -1225,6 +1227,57 @@ describe("print legend follows the on-map Legend panel's class names (#3471)", (
       }),
     );
     assert.equal(applied[0].swatches[1].label, "≥ 1000");
+  });
+
+  it("carries arrow labels renamed in the on-map Legend panel into Print Layout", () => {
+    const singleArrow = makeLayer({
+      geojson: polygonGeojson(),
+      metadata: { geometryType: "polygon" },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "count",
+        geometryGeneratorArrowMaxValue: 10,
+      },
+    });
+    const baseSingle = buildLegend([singleArrow]);
+    assert.equal(baseSingle[0].swatches[1].generated, true);
+    assert.equal(baseSingle[0].swatches[1].panelRowIndex, 0);
+    assert.equal(baseSingle[0].swatches[2].panelRowIndex, 1);
+    const appliedSingle = applyLegendConfig(
+      baseSingle,
+      config({
+        overrides: { [legendRowKey("layer-1", 0)]: { label: "Peak growth" } },
+      }),
+    );
+    assert.equal(appliedSingle[0].swatches[1].label, "Peak growth");
+
+    const graduatedArrow = makeLayer({
+      geojson: polygonGeojson(),
+      metadata: { geometryType: "polygon" },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        vectorStyleMode: "graduated",
+        vectorStyleStops: [
+          { value: 0, color: "#111111" },
+          { value: 5, color: "#222222" },
+          { value: 10, color: "#333333" },
+        ],
+        geometryGenerator: "arrow",
+        geometryGeneratorArrowProperty: "count",
+        geometryGeneratorArrowMaxValue: 10,
+      },
+    });
+    const baseGraduated = buildLegend([graduatedArrow]);
+    assert.equal(baseGraduated[0].swatches[3].panelRowIndex, 3);
+    assert.equal(baseGraduated[0].swatches[4].panelRowIndex, 4);
+    const appliedGraduated = applyLegendConfig(
+      baseGraduated,
+      config({
+        overrides: { [legendRowKey("layer-1", 3)]: { label: "Max flow" } },
+      }),
+    );
+    assert.equal(appliedGraduated[0].swatches[3].label, "Max flow");
   });
 
   it("prints the class labels set in the Style panel", () => {

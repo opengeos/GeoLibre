@@ -75,7 +75,7 @@ export function valueArrowSettings(style: LayerStyle): ValueArrowSettings | null
     bearingProperty,
     direction,
     bearingOffset: styleValue(style, "geometryGeneratorArrowBearingFrom") ? 180 : 0,
-    maxValue,
+    maxValue: Math.min(VALUE_ARROW_MAX_VALUE, maxValue),
     maxLength: Math.min(VALUE_ARROW_MAX_LENGTH, Math.max(1, maxLength)),
     width: Number.isFinite(width) ? Math.min(VALUE_ARROW_MAX_WIDTH, Math.max(1, width)) : 1,
     positiveColor: color("geometryGeneratorArrowPositiveColor"),
