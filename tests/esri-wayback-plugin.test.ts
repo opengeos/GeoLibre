@@ -111,6 +111,7 @@ describe("Esri Wayback acquisition dates in layer names", () => {
     const steps = undoSteps();
     control.emit("statechange", { acquisitionDates: { 12718: october } });
     assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
+    control.emit("statechange");
     assert.equal(undoSteps(), steps);
   });
 
@@ -179,5 +180,37 @@ describe("Esri Wayback acquisition dates in layer names", () => {
     undo();
     await Promise.resolve();
     assert.equal(layer(PERSISTENT_ID), undefined);
+  });
+
+  it("restores each layer's own late date, even after the panel was closed", async (t) => {
+    const coalesceMs = getHistoryCoalesceMs();
+    setHistoryCoalesceMs(0);
+    t.after(() => setHistoryCoalesceMs(coalesceMs));
+    const store = useAppStore.getState();
+    const control = fakeControl([PERSISTENT_ID]);
+
+    // Added and hidden in one place before its date loads, then removed.
+    control.emit("statechange", { acquisitionDates: {}, acquisitionDatesLoading: true });
+    store.setLayerVisibility(PERSISTENT_ID, false);
+    control.emit("statechange", { acquisitionDates: { 12718: october } });
+    store.removeLayer(PERSISTENT_ID);
+
+    // The same release, added in another place before that date loads.
+    control.moveTo(36.82, -1.29);
+    control.emit("statechange", {
+      acquisitionDates: {},
+      localChangesPoint: { longitude: 36.82, latitude: -1.29 },
+    });
+    control.emit("statechange", { acquisitionDates: { 12718: Date.UTC(2020, 0, 1) } });
+    assert.match(layer(PERSISTENT_ID)!.name, /acquired 2020-01-01/);
+
+    // Undo the second add, the removal, and the hiding while the panel is closed.
+    detachStoreSync(attached!);
+    undo();
+    undo();
+    undo();
+    assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17");
+    fakeControl([PERSISTENT_ID]);
+    assert.match(layer(PERSISTENT_ID)!.name, /acquired 2025-10-24/);
   });
 });

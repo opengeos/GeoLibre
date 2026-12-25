@@ -41,15 +41,17 @@ let releaseChangeHandler: EsriWaybackControlEventHandler | null = null;
 let stateChangeHandler: EsriWaybackControlEventHandler | null = null;
 let unregisterPanel: (() => void) | null = null;
 let unsubscribeHistory: (() => void) | null = null;
+interface MapPoint {
+  lng: number;
+  lat: number;
+}
+
 /**
- * Persistent layers added before their acquisition date had loaded: the map
- * center they were added at, and the date once it is known. The date is kept
- * so it can be put back when an undo restores the undated layer.
+ * Acquisition dates that loaded after a persistent layer was added, keyed by
+ * release and place. A layer records where it was added in its metadata, so an
+ * undo that restores an undated layer can find the right date again.
  */
-const lateDatedLayers = new Map<
-  string,
-  { center: { lng: number; lat: number }; acquisitionDate?: string }
->();
+const lateAcquisitionDates = new Map<string, string>();
 
 export const maplibreEsriWaybackPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-esri-wayback"),
@@ -134,13 +136,13 @@ export function attachStoreSync(control: EsriWaybackControl): void {
       restoreLateDates();
     });
   });
+  restoreLateDates();
 }
 
 /** Undo {@link attachStoreSync}. @internal Exported for tests. */
 export function detachStoreSync(control: EsriWaybackControl): void {
   unsubscribeHistory?.();
   unsubscribeHistory = null;
-  lateDatedLayers.clear();
   if (releaseChangeHandler) {
     control.off("releasechange", releaseChangeHandler);
     releaseChangeHandler = null;
@@ -210,7 +212,7 @@ function syncCurrentWaybackAcquisitionDate(control: EsriWaybackControl): void {
 }
 
 /** Whether the control's acquisition dates describe this place, to about a meter. */
-function isDatedPoint(state: EsriWaybackState, center: { lng: number; lat: number }): boolean {
+function isDatedPoint(state: EsriWaybackState, center: MapPoint): boolean {
   const point = state.localChangesPoint;
   return (
     point !== null &&
@@ -236,6 +238,7 @@ function acquisitionDateLabel(
 
 /**
  * Name a Wayback layer after its release, plus when its imagery was acquired.
+ * Not translated: the name is saved in the project, whatever language opens it.
  *
  * @param releaseDate - Release date label.
  * @param acquisitionDate - Acquisition date label, when known.
@@ -265,20 +268,24 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
     const existing = useAppStore.getState().layers.find((item) => item.id === styleLayer.id);
     const date = release && acquisitionDateLabel(map, state, release);
     if (!existing) {
-      if (date) lateDatedLayers.delete(styleLayer.id);
-      else lateDatedLayers.set(styleLayer.id, { center: map.getCenter() });
-      addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, date));
+      const { lng, lat } = map.getCenter();
+      const addedAt = date ? undefined : { lng, lat };
+      addOrUpdateWaybackStoreLayer(
+        createPersistentWaybackStoreLayer(styleLayer, release, date, addedAt),
+      );
       continue;
     }
 
-    const late = lateDatedLayers.get(styleLayer.id);
-    if (late && !late.acquisitionDate && date && isDatedPoint(state, late.center)) {
-      late.acquisitionDate = date;
+    const keptDate = existing.metadata.waybackAcquisitionDate as string | undefined;
+    const addedAt = existing.metadata.waybackAddedAt as MapPoint | undefined;
+    if (!keptDate && date && release && addedAt && isDatedPoint(state, addedAt)) {
+      lateAcquisitionDates.set(lateDateKey(release.releaseNum, addedAt), date);
       restoreLateDates();
       continue;
     }
-    const keptDate = existing.metadata.waybackAcquisitionDate as string | undefined;
-    addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, keptDate));
+    addOrUpdateWaybackStoreLayer(
+      createPersistentWaybackStoreLayer(styleLayer, release, keptDate, addedAt),
+    );
   }
 
   const store = useAppStore.getState();
@@ -294,13 +301,22 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
   }
 }
 
+function lateDateKey(releaseNum: unknown, { lng, lat }: MapPoint): string {
+  return `${releaseNum}/${lng}/${lat}`;
+}
+
 /** Give persistent layers the date that loaded after they were added, outside undo history. */
 function restoreLateDates(): void {
-  for (const [id, { acquisitionDate }] of lateDatedLayers) {
-    const layer = useAppStore.getState().layers.find((item) => item.id === id);
-    if (!layer || !acquisitionDate || layer.metadata.waybackAcquisitionDate) continue;
-    const metadata = { ...layer.metadata, waybackAcquisitionDate: acquisitionDate };
-    const name = waybackLayerName(layer.metadata.waybackReleaseDate, acquisitionDate);
+  for (const layer of useAppStore.getState().layers) {
+    const { waybackAddedAt, waybackAcquisitionDate, waybackReleaseDate, waybackReleaseNumber } =
+      layer.metadata;
+    if (!waybackAddedAt || waybackAcquisitionDate) continue;
+    const date = lateAcquisitionDates.get(
+      lateDateKey(waybackReleaseNumber, waybackAddedAt as MapPoint),
+    );
+    if (!date) continue;
+    const metadata = { ...layer.metadata, waybackAcquisitionDate: date };
+    const name = waybackLayerName(waybackReleaseDate, date);
     withoutHistory(() => addOrUpdateWaybackStoreLayer({ ...layer, name, metadata }));
   }
 }
@@ -369,9 +385,11 @@ function createPersistentWaybackStoreLayer(
   styleLayer: LayerSpecification,
   release: EsriWaybackRelease | undefined,
   acquisitionDate?: string,
+  addedAt?: MapPoint,
 ): GeoLibreLayer {
   return createWaybackStoreLayer({
     acquisitionDate,
+    addedAt,
     id: styleLayer.id,
     name: release
       ? waybackLayerName(release.releaseDateLabel, acquisitionDate)
@@ -385,6 +403,7 @@ function createPersistentWaybackStoreLayer(
 
 function createWaybackStoreLayer(options: {
   acquisitionDate?: string;
+  addedAt?: MapPoint;
   id: string;
   name: string;
   nativeLayerId: string;
@@ -411,12 +430,14 @@ function createWaybackStoreLayer(options: {
       sourceId: options.sourceId,
       sourceIds: [options.sourceId],
       sourceKind: options.sourceKind,
-      ...(options.acquisitionDate ? { waybackAcquisitionDate: options.acquisitionDate } : {}),
       waybackItemId: options.release?.itemID,
       waybackItemUrl: options.release?.itemURL,
       waybackMetadataLayerUrl: options.release?.metadataLayerUrl,
       waybackReleaseDate: options.release?.releaseDateLabel,
       waybackReleaseNumber: options.release?.releaseNum,
+      ...(options.addedAt ? { waybackAddedAt: options.addedAt } : {}),
+      // Last, where restoreLateDates appends it: updates compare the JSON.
+      ...(options.acquisitionDate ? { waybackAcquisitionDate: options.acquisitionDate } : {}),
     },
     sourcePath: options.release?.itemURL,
   };
