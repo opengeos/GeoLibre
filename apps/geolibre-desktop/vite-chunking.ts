@@ -87,6 +87,10 @@ function manualChunks(id: string): string | undefined {
   // chunk defined it, so Add Data → 3D Tiles threw (#3074). Unnamed, the
   // package and its private dependencies share one chunk again.
   if (id.includes("/node_modules/maplibre-gl-3d-tiles/")) return undefined;
+  // The first view imports `maplibre-gl-vector/errors` to tell a cancelled
+  // choice from a failure. In the package's named chunk, that small module
+  // brought the whole control along.
+  if (/\/node_modules\/maplibre-gl-vector\/dist\/errors[.-]/.test(id)) return undefined;
   const mapLibrePlugin = id.match(/\/node_modules\/(maplibre-gl-[^/]+)\//);
   if (mapLibrePlugin) return mapLibrePlugin[1];
   if (id.includes("maplibre-gl")) return "maplibre";
@@ -150,7 +154,7 @@ export const CODE_SPLITTING_GROUPS = [
 // the new eager code actually belongs at boot or in the first view (see "Boot
 // bundle budget" in docs/maintenance.md).
 const BOOT_BUDGET = JSON.parse(
-  readFileSync(path.resolve(__dirname, "boot-budget.json"), "utf8"),
+  readFileSync(path.resolve(import.meta.dirname, "boot-budget.json"), "utf8"),
 ) as {
   rawBytes: number;
   gzipBytes: number;
