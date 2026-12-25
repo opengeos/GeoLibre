@@ -23,7 +23,7 @@
  */
 
 import type { Layer } from "@deck.gl/core";
-import { GeoJsonLayer } from "@deck.gl/layers";
+import type { GeoJsonLayer } from "@deck.gl/layers";
 import type { MeasureControl, MeasureEvent } from "maplibre-gl-components";
 import { measureSourceId } from "./terrain-measure";
 
@@ -84,6 +84,35 @@ interface Attachment {
 
 let attachment: Attachment | null = null;
 
+type GeoJsonLayerConstructor = typeof GeoJsonLayer;
+
+let geoJsonLayerClass: GeoJsonLayerConstructor | null = null;
+let geoJsonLayerPromise: Promise<void> | null = null;
+
+/**
+ * Load deck.gl's layer class. The app imports this module at startup, so a
+ * static import would put deck.gl and luma.gl in every first view. A failed
+ * load is retried on the next sync, not on every pointer move.
+ *
+ * @param load Loads deck.gl's layers; tests pass one that fails.
+ * @returns Resolves once the mirror can draw, or once loading has failed.
+ */
+export function loadMeasureMirrorLayer(
+  load: () => Promise<{ GeoJsonLayer: GeoJsonLayerConstructor }> = () => import("@deck.gl/layers"),
+): Promise<void> {
+  geoJsonLayerPromise ??= load()
+    .then((layers) => {
+      geoJsonLayerClass = layers.GeoJsonLayer;
+      // The panels may have closed or been rebuilt while this loaded.
+      if (attachment) redraw(attachment);
+    })
+    .catch((error: unknown) => {
+      geoJsonLayerPromise = null;
+      console.warn("Could not draw measurements above LiDAR points:", error);
+    });
+  return geoJsonLayerPromise;
+}
+
 /**
  * Point the mirror at the current Measure control and LiDAR deck overlay, or
  * tear it down when either is gone. Idempotent, so every call site that can
@@ -114,6 +143,7 @@ export function syncLidarMeasureMirror(deps: {
     if (!sourceId) return;
     attachment = attach(map, overlay, control, sourceId);
   }
+  if (!geoJsonLayerClass) void loadMeasureMirrorLayer();
   redraw(attachment);
 }
 
@@ -173,12 +203,17 @@ function redraw(current: Attachment): void {
     current.layer = null;
     return;
   }
-  place(current, measureMirrorLayer(data));
+  // Still loading: loadMeasureMirrorLayer redraws when it is done.
+  if (!geoJsonLayerClass) return;
+  place(current, measureMirrorLayer(geoJsonLayerClass, data));
 }
 
 /** The deck.gl layer that redraws `data` above the points. */
-export function measureMirrorLayer(data: GeoJSON.FeatureCollection): Layer {
-  return new GeoJsonLayer({
+export function measureMirrorLayer(
+  LayerClass: GeoJsonLayerConstructor,
+  data: GeoJSON.FeatureCollection,
+): Layer {
+  return new LayerClass({
     id: MIRROR_LAYER_ID,
     data,
     stroked: true,
