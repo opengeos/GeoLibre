@@ -17,6 +17,7 @@ import {
 import {
   buildGeoLensChangeSet,
   createGeoLensSyncAdapter,
+  geolensFingerprint,
   geolensOutboxId,
   geolensOutboxTarget,
   reconcileGeoLensLayerAfterSync,
@@ -43,6 +44,8 @@ class FakeGeoLens {
   rows = new Map<number, Feature>();
   nextGid = 900;
   calls: string[] = [];
+  /** The body of every write, in order. */
+  bodies: unknown[] = [];
   offline = false;
   refuse = new Set<number>();
   /** Drop the answer of the next write after applying it. */
@@ -69,6 +72,7 @@ class FakeGeoLens {
       return json(200, { type: "FeatureCollection", features: [...this.rows.values()], links: [] });
     }
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    this.bodies.push(body);
     let result;
     if (method === "POST") {
       const gid = this.nextGid++;
@@ -181,7 +185,8 @@ describe("GeoLens sync adapter", () => {
     assert.equal(server.rows.get(1)!.properties!.height, 99);
     assert.equal(server.rows.has(3), false);
     assert.equal(server.rows.get(900)!.properties!.height, 5);
-    assert.ok(server.calls.includes("PUT /api/datasets/ds-1/features/1"));
+    assert.ok(server.calls.includes("PATCH /api/datasets/ds-1/features/1"));
+    assert.deepEqual(server.bodies[0], { properties: { height: 99 } });
   });
 
   it("holds a feature edited on the server as a conflict and resolves keep theirs", async () => {
@@ -201,6 +206,21 @@ describe("GeoLens sync adapter", () => {
     assert.equal(second.kind, "synced");
     assert.deepEqual(second.theirsKeys, ["1"]);
     assert.equal(server.rows.get(1)!.properties!.height, 1234);
+  });
+
+  it("sends no request for a feature that only lost its geometry", async () => {
+    const { server, baseline } = seed();
+    const lost = { ...building(1, 10), geometry: null as never };
+    const entry = entryFor([lost, building(2, 25), building(3, 30)], baseline);
+    assert.equal(entry.ops.length, 2);
+    const outcome = await syncOutboxEntry(
+      entry,
+      createGeoLensSyncAdapter(entry, server.connection()),
+    );
+    // GeoLens refuses an empty update, which would leave the feature queued.
+    assert.equal(outcome.kind, "synced");
+    assert.deepEqual(server.bodies, [{ properties: { height: 25 } }]);
+    assert.deepEqual(server.rows.get(1), building(1, 10));
   });
 
   it("dedupes an insert whose answer was lost and keeps refused features queued", async () => {
@@ -283,6 +303,95 @@ describe("GeoLens sync adapter", () => {
     const client = server.connection().client;
     assert.equal((await fetchDatasetFeature(client, DATASET, 2, server.fetch))!.id, 2);
     assert.equal(await fetchDatasetFeature(client, DATASET, 77, server.fetch), null);
+  });
+});
+
+describe("GeoLens columns added after the layer was loaded", () => {
+  function addStatusColumn(server: FakeGeoLens): void {
+    for (const row of server.rows.values()) row.properties!.status = "checked";
+  }
+  const moved = (gid: number, height: number | null): Feature => ({
+    ...building(gid, 0),
+    geometry: { type: "Point", coordinates: [gid, 5] },
+    properties: { id: null, height },
+  });
+
+  it("syncs only the edits and leaves the new column alone", async () => {
+    const { server, baseline } = seed();
+    const cleared = { ...building(2, 0), properties: { id: null, height: null } };
+    const entry = entryFor([building(1, 99), cleared, moved(3, 30)], baseline);
+    addStatusColumn(server);
+    const outcome = await syncOutboxEntry(
+      entry,
+      createGeoLensSyncAdapter(entry, server.connection()),
+    );
+    assert.equal(outcome.kind, "synced", "a new column is not a conflict");
+    assert.deepEqual(server.bodies, [
+      { properties: { height: 99 } },
+      { properties: { height: null } },
+      { geometry: { type: "Point", coordinates: [3, 5] } },
+    ]);
+    for (const row of server.rows.values()) assert.equal(row.properties!.status, "checked");
+  });
+
+  it("queues nothing for a column only the baseline has", () => {
+    const { server, loaded } = seed();
+    addStatusColumn(server);
+    // A refresh and an undo leave the layer older than its baseline.
+    const baseline = captureFeatureBaseline({
+      type: "FeatureCollection",
+      features: [...server.rows.values()],
+    });
+    assert.deepEqual(buildGeoLensChangeSet(loaded, baseline), []);
+  });
+
+  it("still holds a changed value as a conflict, and keep mine spares the new column", async () => {
+    const { server, baseline } = seed();
+    const entry = entryFor([building(1, 11), building(2, 20), building(3, 30)], baseline);
+    server.rows.set(1, building(1, 1234));
+    addStatusColumn(server);
+    const adapter = createGeoLensSyncAdapter(entry, server.connection());
+    const first = await syncOutboxEntry(entry, adapter);
+    assert.equal(first.kind, "conflict");
+    assert.deepEqual(first.entry!.conflicts[0].theirs!.properties, { id: null, height: 1234 });
+    const resolved = applyConflictResolutions(
+      first.entry!,
+      new Map([[first.entry!.ops[0].id, "mine" as const]]),
+    );
+    assert.equal((await syncOutboxEntry(resolved, adapter)).kind, "synced");
+    assert.deepEqual(server.rows.get(1)!.properties, { id: null, height: 11, status: "checked" });
+  });
+
+  it("never clears a missing attribute for an update queued by an older version", async () => {
+    const { server, loaded } = seed();
+    addStatusColumn(server);
+    // An older version read the baseline back with the new column in it, so it
+    // queued feature 2 although nobody edited it.
+    const baseline = captureFeatureBaseline({
+      type: "FeatureCollection",
+      features: [...server.rows.values()],
+    });
+    const entry = entryFor([building(1, 99), building(2, 99), moved(3, null)], baseline);
+    entry.ops.forEach((op, index) => {
+      op.baseFingerprint = geolensFingerprint(server.rows.get(index + 1)!);
+    });
+    entry.ops[1].feature = loaded.features[1];
+    entry.ops[1].mineFingerprint = geolensFingerprint(loaded.features[1]);
+    const adapter = createGeoLensSyncAdapter(entry, server.connection());
+    const first = await syncOutboxEntry(entry, adapter);
+    assert.equal(first.alreadyApplied, 1, "the unedited feature is settled without a write");
+    // The recorded base holds the new column, so the real edits are reviewed.
+    assert.equal(first.kind, "conflict");
+    const resolved = applyConflictResolutions(
+      first.entry!,
+      new Map(first.entry!.ops.map((op) => [op.id, "mine" as const])),
+    );
+    assert.equal((await syncOutboxEntry(resolved, adapter)).kind, "synced");
+    assert.deepEqual(server.bodies, [
+      { properties: { height: 99 } },
+      { geometry: { type: "Point", coordinates: [3, 5] }, properties: { height: null } },
+    ]);
+    for (const row of server.rows.values()) assert.equal(row.properties!.status, "checked");
   });
 });
 

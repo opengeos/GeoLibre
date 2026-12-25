@@ -21,7 +21,7 @@
  *  - **STAC 1.0** — `/api/stac` catalog + `/api/stac/collections`, the natural
  *    path for raster/COG datasets.
  *  - **Feature editing** — `POST /api/datasets/{id}/features/` and
- *    `PUT`/`PATCH`/`DELETE /api/datasets/{id}/features/{gid}` write single
+ *    `PATCH`/`DELETE /api/datasets/{id}/features/{gid}` write single
  *    features back to PostGIS. There is no bulk/transaction endpoint, so an
  *    edited layer is saved as one request per changed feature (see
  *    {@link applyFeatureEdits}). Writes always need credentials, and the
@@ -123,7 +123,7 @@ export interface GeoLensHttpResponse {
 export type GeoLensFetch = (
   url: string,
   init?: {
-    /** Defaults to GET; the feature-editing calls set POST/PUT/PATCH/DELETE. */
+    /** Defaults to GET; the feature-editing calls set POST/PATCH/DELETE. */
     method?: string;
     headers?: Record<string, string>;
     /**
@@ -893,18 +893,16 @@ export interface GeoLensBaselineEntry {
 /** Snapshot of a dataset's features as loaded, for diffing on save. */
 export type GeoLensFeatureBaseline = Map<string, GeoLensBaselineEntry>;
 
-/** One feature to write back, and how. */
+/**
+ * What changed on one existing feature. GeoLens merges a PATCH into the row, so
+ * anything left out here keeps the value the server has.
+ */
 export interface GeoLensFeatureUpdate {
   gid: GeoLensGid;
-  /**
-   * `replace` sends PUT with the whole feature, `patch` sends PATCH with only
-   * the geometry. Attribute changes always go through PUT because GeoLens does
-   * not document whether PATCH merges or replaces the `properties` map — and a
-   * merge would silently keep an attribute the user cleared.
-   */
-  mode: "replace" | "patch";
-  geometry: import("geojson").Geometry | null;
-  properties: Record<string, unknown>;
+  /** The new geometry, when it changed. */
+  geometry?: import("geojson").Geometry;
+  /** Only the attributes that changed, with `null` for a cleared one. */
+  properties?: Record<string, unknown>;
 }
 
 /** A feature that exists only locally, plus where it sits in the collection. */
@@ -999,31 +997,24 @@ function canonicalGeometry(geometry: import("geojson").Geometry | null | undefin
 }
 
 /**
- * Canonical form of a feature's attributes for change detection, with keys
- * holding `null` treated as absent.
+ * The attributes of `next` that differ from `original`, as the values to send.
+ * Undefined when none do.
  *
- * A GeoLens row exposes every column, so a feature with nothing filled in comes
- * back as `{"id": null, "height": null}` — but a GeoEditor session returns it as
- * `{}`, because the editor drops null-valued keys on the round trip. Comparing
- * those literally makes **every** feature in such a dataset look edited the
- * moment the user opens the editor, and a 540-feature layer then issues 540
- * writes that set null columns to null (verified against the Las Vegas
- * Buildings demo dataset: geometry byte-identical, `{"id":null,…}` vs `{}`).
+ * A key missing from `next` is never a change. Clearing a value leaves the key
+ * with `null`, so a missing one is a column the layer's copy does not have:
+ * added on the server after the copy was loaded, or a field deleted from the
+ * layer. Neither may empty the column on the server.
  *
- * Absent and null mean the same thing to the server here — both leave the
- * column NULL — so folding them together drops writes that could not change
- * anything. A key whose real value disappears still registers as a change,
- * which is the case that must not be masked.
+ * `null` equals a key missing from `original`: both mean the column is NULL.
  */
-function canonicalProperties(properties: Record<string, unknown>): string {
-  const keys = Object.keys(properties)
-    .filter((key) => properties[key] !== null && properties[key] !== undefined)
-    .sort();
-  try {
-    return JSON.stringify(keys.map((key) => [key, properties[key]]));
-  } catch {
-    return "";
-  }
+export function changedProperties(
+  original: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const changed = Object.entries(next)
+    .map(([key, value]) => [key, value ?? null] as const)
+    .filter(([key, value]) => JSON.stringify(original[key] ?? null) !== JSON.stringify(value));
+  return changed.length > 0 ? Object.fromEntries(changed) : undefined;
 }
 
 /**
@@ -1060,18 +1051,12 @@ export function diffFeatures(
       seen.add(key);
       const geometryChanged =
         canonicalGeometry(feature.geometry) !== canonicalGeometry(original.geometry);
-      const propertiesChanged =
-        canonicalProperties(properties) !== canonicalProperties(original.properties);
-      if (!geometryChanged && !propertiesChanged) return;
-      plan.updates.push({
-        gid: gid as GeoLensGid,
-        // Attributes replace wholesale; a geometry-only move can PATCH. A
-        // feature with no geometry cannot be PUT (GeoLens requires one), so it
-        // falls back to a properties PATCH.
-        mode: propertiesChanged && feature.geometry ? "replace" : "patch",
-        geometry: feature.geometry ?? null,
-        properties,
-      });
+      const update: GeoLensFeatureUpdate = { gid: gid as GeoLensGid };
+      // GeoLens cannot take a row's geometry away, so losing it is not sent.
+      if (geometryChanged && feature.geometry) update.geometry = feature.geometry;
+      const changed = changedProperties(original.properties, properties);
+      if (changed) update.properties = changed;
+      if (update.geometry || update.properties) plan.updates.push(update);
       return;
     }
 
@@ -1188,7 +1173,13 @@ export async function createFeature(
   }
 }
 
-/** Write one changed feature back, replacing it or patching its geometry. */
+/**
+ * Write one feature's changes back, leaving the rest of its row alone.
+ *
+ * GeoLens has documented PATCH on this route as a partial update, and PUT as a
+ * full replacement, in its OpenAPI schema since 1.2.0, so a column missing from
+ * the body keeps its value.
+ */
 export async function updateFeature(
   options: GeoLensClientOptions,
   datasetId: string,
@@ -1196,18 +1187,11 @@ export async function updateFeature(
   fetchImpl: GeoLensFetch = defaultGeoLensFetch,
   signal?: AbortSignal,
 ): Promise<void> {
-  const url = `${featuresUrl(options, datasetId)}${update.gid}`;
-  const body =
-    update.mode === "replace"
-      ? { geometry: update.geometry, properties: update.properties }
-      : update.geometry
-        ? { geometry: update.geometry }
-        : { properties: update.properties };
   await writeRequest(
-    url,
-    update.mode === "replace" ? "PUT" : "PATCH",
+    `${featuresUrl(options, datasetId)}${update.gid}`,
+    "PATCH",
     options,
-    body,
+    { geometry: update.geometry, properties: update.properties },
     fetchImpl,
     signal,
     `Could not update feature ${update.gid}`,
