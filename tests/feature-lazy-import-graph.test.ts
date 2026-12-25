@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CODE_SPLITTING_GROUPS } from "../apps/geolibre-desktop/vite-chunking";
+import { CODE_SPLITTING_GROUPS, holdsEarthEngineSdk } from "../apps/geolibre-desktop/vite-chunking";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -309,5 +309,25 @@ describe("first-view feature import graph", () => {
     assert.ok(deckImports.every((match) => isTypeOnlyClause(match[1])));
     assert.doesNotMatch(mirror, /^\s*import\s+["']@deck\.gl\//m);
     assert.match(mirror, /import\(["']@deck\.gl\/layers["']\)/);
+  });
+
+  it("leaves only the chunks with the Earth Engine SDK unminified", () => {
+    // Our panel module shares the package's name and is in the first view.
+    const panel = "/repo/packages/plugins/src/plugins/maplibre-earth-engine.ts";
+    assert.equal(holdsEarthEngineSdk([panel], ""), false);
+    // main.tsx imports the package's style sheet.
+    const modules = "/repo/node_modules/";
+    assert.equal(
+      holdsEarthEngineSdk([`${modules}maplibre-gl-earth-engine/dist/style.css`], ""),
+      false,
+    );
+    for (const id of [
+      "@google/earthengine/build/browser.js",
+      "maplibre-gl-earth-engine/dist/index.mjs",
+      "maplibre-gl-geoagent/dist/browser-abc.js",
+    ]) {
+      assert.equal(holdsEarthEngineSdk([panel, modules + id], ""), true, id);
+    }
+    assert.equal(holdsEarthEngineSdk([panel], "Failed to locate function parameters"), true);
   });
 });

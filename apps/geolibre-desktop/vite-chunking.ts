@@ -13,6 +13,29 @@ const EARTH_ENGINE_CONTROL_BUNDLE = "maplibre-gl-earth-engine/dist/";
 
 const EARTH_ENGINE_BROWSER_BUNDLE = "@google/earthengine/build/browser.js";
 
+const EARTH_ENGINE_SDK_MODULE =
+  /node_modules\/(?:@google\/earthengine|maplibre-gl-earth-engine|maplibre-gl-geoagent)\/.*\.[mc]?js(?:\?|$)/;
+
+const EARTH_ENGINE_PARAMETER_ERROR = "Failed to locate function parameters";
+
+/**
+ * Whether a chunk holds the Earth Engine browser SDK, whose functions must keep
+ * their source text (see `build.minify` in vite.config.ts).
+ *
+ * Reads the chunk's modules, not its name: our own modules that only load the
+ * SDK on demand are called `maplibre-earth-engine` too. The packages' style
+ * sheets do not count, since the boot chunk imports those.
+ *
+ * @param moduleIds - The ids of the modules in the chunk.
+ * @param code - The chunk's code.
+ */
+export function holdsEarthEngineSdk(moduleIds: readonly string[], code: string): boolean {
+  return (
+    moduleIds.some((id) => EARTH_ENGINE_SDK_MODULE.test(id)) ||
+    code.includes(EARTH_ENGINE_PARAMETER_ERROR)
+  );
+}
+
 function manualChunks(id: string): string | undefined {
   // Lazy per-locale i18n catalogs (src/i18n/index.ts dynamic-imports every
   // non-English locale). Give each its own predictably named `i18n-locale-<code>`
