@@ -114,6 +114,79 @@ describe("buildLegend geometry generators", () => {
     );
   });
 
+  it("lists value arrows at the length and direction they have on the map", () => {
+    const legendOf = (values: unknown[], style: Partial<LayerStyle> = {}) => {
+      const [entry] = buildLegend(
+        [
+          makeLayer({
+            geojson: {
+              type: "FeatureCollection",
+              features: values.map((change) => ({
+                type: "Feature",
+                properties: { change, from: 90 },
+                geometry: { type: "Point", coordinates: [0, 0] },
+              })),
+            },
+            metadata: { geometryType: "point" },
+            style: {
+              ...DEFAULT_LAYER_STYLE,
+              geometryGenerator: "arrow",
+              geometryGeneratorArrowProperty: "change",
+              geometryGeneratorArrowMaxValue: 20,
+              geometryGeneratorArrowMaxLength: 40,
+              ...style,
+            },
+          }),
+        ],
+        { labels: { arrow: "Frecce" } },
+      );
+      return entry.swatches.slice(1).map((swatch) => {
+        assert.equal(swatch.marker?.shape, "custom");
+        const [, turn] = swatch.marker?.svg?.match(/rotate\(([^)]+)\)/) ?? [];
+        return [swatch.label, swatch.size, swatch.color, Number(turn)];
+      });
+    };
+    const [up, down] = [
+      DEFAULT_LAYER_STYLE.geometryGeneratorArrowPositiveColor,
+      DEFAULT_LAYER_STYLE.geometryGeneratorArrowNegativeColor,
+    ];
+    // `size` is half the drawn length. -35 is past the scale, 20 is on it.
+    assert.deepEqual(legendOf([20, 3, -35]), [
+      ["Frecce (change): 20", 20, up, 60],
+      ["Frecce (change): 10", 10, up, 60],
+      ["Frecce (change): -10", 10, down, -60],
+      ["Frecce (change): ≤ -20", 20, down, -60],
+    ]);
+    // Only the signs the map draws; 0.01 is too small for an arrow.
+    assert.deepEqual(
+      legendOf([-5, 0.01]).map(([label]) => label),
+      ["Frecce (change): -10", "Frecce (change): -20"],
+    );
+    // A small scale keeps the digits that two decimals would round away.
+    assert.deepEqual(
+      legendOf([0.0011, -0.0004], { geometryGeneratorArrowMaxValue: 0.0012 }).map(
+        ([label]) => label,
+      ),
+      [
+        "Frecce (change): 0.0012",
+        "Frecce (change): 0.0006",
+        "Frecce (change): -0.0006",
+        "Frecce (change): -0.0012",
+      ],
+    );
+    // Bearings differ from arrow to arrow, so these lie along the row.
+    assert.deepEqual(
+      legendOf([5], {
+        geometryGeneratorArrowDirection: "bearing",
+        geometryGeneratorArrowBearingProperty: "from",
+        geometryGeneratorArrowBearingFrom: true,
+      }).map((row) => row.at(-1)),
+      [90, 90],
+    );
+    assert.deepEqual(legendOf([0, null]), []);
+    assert.deepEqual(legendOf([5], { geometryGeneratorArrowProperty: "" }), []);
+  });
+
   it("lists generated polygon types and omits renderer-suppressed generators", () => {
     for (const [geometryGenerator, expectedLabel] of [
       ["bounding-box", "Bounding boxes"],
@@ -144,6 +217,20 @@ describe("buildLegend geometry generators", () => {
     });
     for (const candidate of [
       { ...base, style: { ...base.style, extrusionEnabled: true } },
+      {
+        ...base,
+        geojson: {
+          type: "FeatureCollection" as const,
+          features: [
+            {
+              type: "Feature" as const,
+              properties: {},
+              geometry: { type: "Point" as const, coordinates: [0, 0, 25] },
+            },
+          ],
+        },
+        style: { ...base.style, elevation3dEnabled: true },
+      },
       { ...base, timeFilter: ["==", ["get", "year"], 2026] },
       { ...base, embedFilter: ["==", ["get", "kind"], "active"] },
       { ...base, metadata: { ...base.metadata, externalDeckLayer: true } },

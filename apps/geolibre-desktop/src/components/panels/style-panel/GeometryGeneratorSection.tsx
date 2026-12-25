@@ -9,6 +9,7 @@ import { ColorField, Label, Select } from "@geolibre/ui";
 import { useTranslation } from "react-i18next";
 import { proportionalSizeBounds } from "../../../lib/vector-style-classification";
 import { NumericFieldSelect, NumericStyleInput } from "./style-inputs";
+import { ValueArrowControls } from "./ValueArrowControls";
 
 interface GeometryGeneratorSectionProps {
   layer: GeoLibreLayer;
@@ -17,7 +18,7 @@ interface GeometryGeneratorSectionProps {
 
 /**
  * Geometry generator controls (per-feature derived geometry symbology:
- * centroid, bounding box, convex hull, buffer).
+ * centroid, bounding box, convex hull, buffer, arrow).
  *
  * @param props - The layer and its numeric attribute candidates.
  * @returns The geometry generator section.
@@ -74,9 +75,13 @@ export function GeometryGeneratorSection({
           <option value="bounding-box">{t("style.generator.typeBoundingBox")}</option>
           <option value="convex-hull">{t("style.generator.typeConvexHull")}</option>
           <option value="buffer">{t("style.generator.typeBuffer")}</option>
+          <option value="arrow">{t("style.generator.typeArrow")}</option>
         </Select>
       </div>
-      {generatorType !== "none" && (
+      {generatorType === "arrow" && (
+        <ValueArrowControls layer={layer} numericPropertyOptions={numericPropertyOptions} />
+      )}
+      {generatorType !== "none" && generatorType !== "arrow" && (
         <>
           {generatorType === "buffer" && (
             <>

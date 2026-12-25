@@ -73,6 +73,8 @@ interface NumericStyleInputProps {
   min: number;
   max: number;
   step: number;
+  /** Significant digits a value keeps, instead of the decimals `step` has. */
+  precision?: number;
   onChange: (value: number) => void;
   tooltip?: string;
 }
@@ -84,11 +86,17 @@ export function NumericStyleInput({
   min,
   max,
   step,
+  precision,
   onChange,
   tooltip,
 }: NumericStyleInputProps) {
   const { t } = useTranslation();
-  const normalize = (next: number) => Number(clamp(next, min, max).toFixed(stepPrecision(step)));
+  const normalize = (next: number) => {
+    const bounded = clamp(next, min, max);
+    return Number(
+      precision ? bounded.toPrecision(precision) : bounded.toFixed(stepPrecision(step)),
+    );
+  };
   // The text being typed, shown in place of `value` until the field loses
   // focus; null when the field shows the stored value.
   const [draft, setDraft] = useState<string | null>(null);

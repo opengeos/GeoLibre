@@ -112,6 +112,24 @@ describe("Mapbox symbology compilation", () => {
     assert.equal(data.features[0].geometry.type, "Point");
   });
 
+  it("draws value arrows as symbols from a companion source", () => {
+    const style = {
+      geometryGenerator: "arrow",
+      geometryGeneratorArrowProperty: "change",
+    } as const;
+    const plan = compileMapboxLayer(
+      layerOf([feature(square, { change: 5 }), feature(square, { change: 0 })], style),
+    );
+    const generated = plan.layers.filter((spec) => spec.id.includes("-generator-"));
+    assert.equal(generated.length, 1);
+    const [arrow] = generated;
+    assert.ok(arrow.id.endsWith("-generator-arrow") && isInternalMapboxLayer(arrow));
+    assert.equal(arrow.type, "symbol");
+    const source = (arrow as { source: string }).source;
+    const data = (plan.additionalSources?.[source] as { data: FeatureCollection }).data;
+    assert.equal(data.features.length, 1);
+  });
+
   it("draws a flat fill below a zoom-stepped extrusion's cutoff", () => {
     const layers = byType(
       layerOf([feature(square)], {

@@ -281,6 +281,7 @@ export function MapLegendPanel({
           "bounding-box": t("style.generator.typeBoundingBox"),
           "convex-hull": t("style.generator.typeConvexHull"),
           buffer: t("style.generator.typeBuffer"),
+          arrow: t("style.generator.typeArrow"),
         },
       }),
     // colormapGeneration re-derives once an async colormap sample lands.
@@ -320,10 +321,11 @@ export function MapLegendPanel({
         ? entry.rows.map((row) => ({
             label: row.label,
             color: normalizeHexColor(row.color) ?? row.color,
-            ...(row.shape === "circle" || row.shape === "line" ? { shape: row.shape } : {}),
             // Carry proportional sizes so customizing a graduated-size entry
             // renames/reorders its rows without flattening every symbol.
-            ...(row.size !== undefined ? { size: row.size } : {}),
+            ...(row.shape === "circle" || row.shape === "line"
+              ? { shape: row.shape, ...(row.size !== undefined ? { size: row.size } : {}) }
+              : {}),
           }))
         : [
             {
@@ -746,11 +748,15 @@ function LegendEntryRow({
   const visibleRows = editing ? entry.rows : entry.rows.filter((row) => !row.hidden);
   // The entry's largest proportional symbol, so every row scales by one factor
   // (see GeometrySwatch). Taken over all rows, not just the visible ones, so
-  // hiding a class does not resize the ones left behind.
-  const maxRowSize = entry.rows.reduce(
-    (largest, row) => (row.size !== undefined && row.size > largest ? row.size : largest),
-    0,
-  );
+  // hiding a class does not resize the ones left behind. The geometry generator's
+  // rows scale apart from the layer's own, or a long arrow would thin its lines.
+  const maxSizeOf = (rows: AutoLegendRow[]) =>
+    rows.reduce(
+      (largest, row) => (row.size !== undefined && row.size > largest ? row.size : largest),
+      0,
+    );
+  const maxOwnRowSize = maxSizeOf(entry.rows.filter((row) => !row.generated));
+  const maxGeneratedRowSize = maxSizeOf(entry.rows.filter((row) => row.generated));
   const editingCustom = editing && entry.custom && customEntry;
   const schemeLabelKey = entry.classification
     ? graduatedSchemeLabelKey(entry.classification.scheme)
@@ -947,7 +953,7 @@ function LegendEntryRow({
                 key={row.key}
                 row={row}
                 entry={entry}
-                maxRowSize={maxRowSize}
+                maxRowSize={row.generated ? maxGeneratedRowSize : maxOwnRowSize}
                 editing={editing && !entry.custom}
                 legend={legend}
                 onCommit={onCommit}
@@ -1012,7 +1018,7 @@ function LegendClassRow({
             marker={row.marker}
             size={row.size}
             maxSize={maxRowSize > 0 ? maxRowSize : undefined}
-            opacity={entry.opacity}
+            opacity={row.opacity ?? entry.opacity}
           />
         ) : (
           <GeometrySwatch
@@ -1020,7 +1026,7 @@ function LegendClassRow({
             color={row.color}
             size={row.size}
             maxSize={maxRowSize > 0 ? maxRowSize : undefined}
-            opacity={entry.opacity}
+            opacity={row.opacity ?? entry.opacity}
           />
         )}
         {editing ? (

@@ -2020,6 +2020,66 @@ describe("ArcgisEngine 3D scenes", () => {
     assert.equal(makeEngine().engine.readProjection(), "mercator");
   });
 
+  it("points arrows with a bearing by the scene's heading, again after each turn", () => {
+    const arrowLayer = (direction: "sides" | "bearing") =>
+      geojsonLayer({
+        id: direction,
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { speed: 5, to: 90 },
+              geometry: { type: "Point", coordinates: [5, 5] },
+            },
+          ],
+        },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          geometryGenerator: "arrow",
+          geometryGeneratorArrowProperty: "speed",
+          geometryGeneratorArrowDirection: direction,
+          geometryGeneratorArrowBearingProperty: "to",
+        },
+      });
+    const variablesOf = (layer: { renderer?: unknown }) =>
+      (layer.renderer as { visualVariables?: Record<string, unknown>[] }).visualVariables;
+    const turnedBy = (heading: number) => [
+      {
+        type: "rotation",
+        rotationType: "geographic",
+        valueExpression: `$feature.gl__bearing - (${heading})`,
+      },
+    ];
+
+    const { engine, created, rawView, fireWatchers } = makeSceneEngine();
+    engine.syncLayers([arrowLayer("bearing"), arrowLayer("sides")]);
+    // Each layer's own points, then its arrows.
+    const [, bearing, , sides] = created.filter((layer) => layer.kind === "geojson");
+    fireWatchers();
+    assert.deepEqual(variablesOf(bearing), turnedBy(30));
+    rawView.camera!.heading = 200.4;
+    fireWatchers();
+    assert.deepEqual(variablesOf(bearing), turnedBy(200));
+    assert.equal(variablesOf(sides), undefined);
+    // Nothing to redraw while the heading holds.
+    const { renderer } = bearing;
+    fireWatchers();
+    assert.equal(bearing.renderer, renderer);
+    // A layer added later starts out by the current heading.
+    engine.syncLayers([{ ...arrowLayer("bearing"), id: "later" }]);
+    assert.deepEqual(variablesOf(created.at(-1)!), turnedBy(200));
+
+    // A flat map turns them with itself.
+    const flat = makeEngine();
+    flat.rawView.rotation = 90;
+    flat.engine.syncLayers([arrowLayer("bearing")]);
+    flat.fireWatchers();
+    assert.deepEqual(variablesOf(flat.created.at(-1)!), [
+      { type: "rotation", rotationType: "geographic", field: "gl__bearing" },
+    ]);
+  });
+
   it("reports non-Mercator 2D spatial references via readDisplayWkid", () => {
     const webMercator = makeEngine();
     (webMercator.rawView as { spatialReference: unknown }).spatialReference = {

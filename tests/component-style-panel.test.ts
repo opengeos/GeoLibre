@@ -259,6 +259,60 @@ describe("StylePanel", () => {
     assert.equal(style("blocks").fillColor, "transparent");
   });
 
+  it("draws arrows by a value field, scaled to the field's data", () => {
+    const geojson = towns();
+    const changes = [4, -23.71, 0.5];
+    geojson.features.forEach((feature, index) => {
+      feature.properties = { change: changes[index], from: 90 * index };
+    });
+    useAppStore.setState({
+      layers: [geojsonLayer({ id: "towns", name: "Towns", geojson })],
+      selectedLayerId: "towns",
+    });
+    renderStylePanel();
+    const select = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    select("Derived geometry", "arrow");
+    // A point's size and the other generators' colors say nothing about arrows.
+    assert.equal(screen.queryByLabelText("Generated fill color"), null);
+    select("Value field", "change");
+    assert.equal(style("towns").geometryGeneratorArrowProperty, "change");
+    assert.equal(style("towns").geometryGeneratorArrowMaxValue, 25);
+
+    // Any scale can be typed, however far from the one the data gave.
+    const scale = input("Longest at value");
+    for (const [value, stored] of [
+      ["12.5", 12.5],
+      ["0", 12.5],
+      ["0.04", 0.04],
+      ["3000", 3000],
+    ] as const) {
+      fireEvent.change(scale, { target: { value } });
+      assert.equal(style("towns").geometryGeneratorArrowMaxValue, stored, value);
+    }
+    fireEvent.change(scale, { target: { value: "0" } });
+    fireEvent.blur(scale);
+    assert.equal(scale.value, "3000", "no arrow can stand for zero");
+    // The buttons change the second digit, whatever the size of the number.
+    for (const [value, raised] of [
+      ["0.00000004", 0.000000041],
+      ["30000000000000", 31000000000000],
+      ["3000", 3100],
+    ] as const) {
+      fireEvent.change(scale, { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "Increase Longest at value" }));
+      assert.equal(style("towns").geometryGeneratorArrowMaxValue, raised);
+    }
+
+    assert.equal(screen.queryByLabelText(/^Bearing field/), null);
+    select("Direction", "bearing");
+    select("Bearing field (degrees from north)", "from");
+    fireEvent.click(screen.getByLabelText(/^Bearings say where it comes from/));
+    assert.equal(style("towns").geometryGeneratorArrowBearingProperty, "from");
+    assert.equal(style("towns").geometryGeneratorArrowBearingFrom, true);
+  });
+
   it("switches to the newly selected layer", () => {
     selectPolygonLayer();
     renderStylePanel();

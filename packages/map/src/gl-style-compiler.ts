@@ -7,6 +7,7 @@ import {
   DEFAULT_LAYER_STYLE,
   resolveLayerTileAddress,
   styleValue,
+  valueArrowSettings,
   type GeoLibreLayer,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
@@ -28,8 +29,8 @@ import {
 } from "./style-mapper";
 import { authoredClusterInput, resolveVectorRenderMode } from "./cluster-input";
 import {
-  buildGeneratedGeometry,
   buildInvertedMask,
+  generatedGeometryForStyle,
   generatedGeometryKinds,
   mapboxRenderableMask,
 } from "./derived-geometry";
@@ -42,6 +43,7 @@ import {
   prepareKmlFeatureIcons,
 } from "./markers";
 import { flatExtrusionCutoff, hasTextMarkerFeatures } from "./symbology-shared";
+import { valueArrowSymbol } from "./value-arrows";
 import {
   DEDUPED_LABEL_PROPERTY,
   GEOMAN_TEXT_PROPERTY,
@@ -456,6 +458,21 @@ export function compileMapboxLayer(
     id: string,
     collection: FeatureCollection,
   ): LayerSpecification[] => {
+    const arrows = valueArrowSettings(layer.style);
+    if (arrows) {
+      const symbol = valueArrowSymbol(arrows);
+      return [
+        {
+          ...base,
+          id: `${id}-generator-arrow`,
+          type: "symbol",
+          metadata: { "geolibre:internal": true },
+          filter: symbol.filter,
+          layout: { ...layout, ...symbol.layout },
+          paint: { "icon-opacity": layer.opacity },
+        } as LayerSpecification,
+      ];
+    }
     const kinds = generatedGeometryKinds(collection);
     const fillColor = styleValue(layer.style, "geometryGeneratorFillColor");
     const strokeColor = styleValue(layer.style, "geometryGeneratorStrokeColor");
@@ -517,18 +534,9 @@ export function compileMapboxLayer(
       ? mapboxMask(buildInvertedMask(layer.geojson))
       : null;
   const invertedSourceId = `${sourceId}-inverted`;
-  const generatorType =
-    style.extrusionEnabled || hasFeatureFilter
-      ? "none"
-      : styleValue(layer.style, "geometryGenerator");
   const generated =
-    generatorType !== "none" && layer.geojson
-      ? buildGeneratedGeometry(
-          layer.geojson,
-          generatorType,
-          styleValue(layer.style, "geometryGeneratorBufferDistance"),
-          styleValue(layer.style, "geometryGeneratorBufferProperty"),
-        )
+    !style.extrusionEnabled && !hasFeatureFilter && layer.geojson
+      ? generatedGeometryForStyle(layer.geojson, layer.style)
       : null;
   const generatedSourceId = `${sourceId}-generated`;
   const fillPatternId = prepareFillPattern(layer.style);

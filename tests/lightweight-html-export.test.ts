@@ -555,6 +555,29 @@ describe("lightweightLegendEntries", () => {
     );
     assert.deepEqual(result.gradient, { colors: ["#000", "#fff"], min: "Basso", max: "100" });
   });
+
+  it("leaves out the geometry generator's shapes, which the page does not draw", () => {
+    const row = (key: string, generated?: true): AutoLegendEntry["rows"][number] => ({
+      key,
+      label: key,
+      defaultLabel: key,
+      color: "#2563eb",
+      shape: "square",
+      hidden: false,
+      ...(generated ? { generated } : {}),
+    });
+    const [single, classed] = lightweightLegendEntries(
+      [entry({ rows: [row("arrow", true)] }), entry({ rows: [row("a"), row("arrow", true)] })],
+      new Set(["services"]),
+      labels,
+    );
+    assert.deepEqual(single.rows, []);
+    assert.equal(single.color, "#123456", "the layer's own symbol is all there is to show");
+    assert.deepEqual(
+      classed.rows.map(({ label }) => label),
+      ["a"],
+    );
+  });
 });
 
 describe("lightweightExportCandidates", () => {

@@ -13,13 +13,21 @@ import type {
   Polygon,
   Position,
 } from "geojson";
-import type { Ellipsoid, GeometryGeneratorType, LayerStyle } from "@geolibre/core";
+import type {
+  Ellipsoid,
+  GeometryGeneratorType,
+  LayerStyle,
+  ValueArrowSettings,
+} from "@geolibre/core";
 import {
+  VALUE_ARROW_MAX_VALUE,
   contiguousCenterLongitude,
   getActiveEllipsoid,
   horizontalBbox,
+  popupNumericValue,
   splitPolygonalAtAntimeridian,
   styleValue,
+  valueArrowSettings,
 } from "@geolibre/core";
 import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 
@@ -183,9 +191,84 @@ export function mapboxRenderableMask(
 }
 
 /**
+ * The geometry generator's derived collection for a layer style, or null when
+ * the style generates nothing.
+ *
+ * @param collection - The layer's feature collection.
+ * @param style - The layer style.
+ * @returns The derived collection (possibly empty), or null.
+ */
+export function generatedGeometryForStyle(
+  collection: FeatureCollection,
+  style: LayerStyle,
+): FeatureCollection | null {
+  const type = styleValue(style, "geometryGenerator");
+  if (type === "arrow") {
+    const settings = valueArrowSettings(style);
+    return settings && buildValueArrowPoints(collection, settings);
+  }
+  return buildGeneratedGeometry(
+    collection,
+    type,
+    styleValue(style, "geometryGeneratorBufferDistance"),
+    styleValue(style, "geometryGeneratorBufferProperty"),
+  );
+}
+
+/** The value and bearing an arrow point carries, read as numbers. */
+export const VALUE_ARROW_VALUE_PROPERTY = "geolibre:arrow-value";
+export const VALUE_ARROW_BEARING_PROPERTY = "geolibre:arrow-bearing";
+
+/**
+ * Build the points the `"arrow"` generator's arrows start from: each feature's
+ * centroid, with only its value and bearing, as numbers that fit in a vector
+ * tile. A feature is left out when its value is zero, missing or not a number,
+ * or its bearing is missing or not a number.
+ *
+ * @param collection - The layer's feature collection.
+ * @param settings - The layer's arrow settings.
+ * @returns The points (possibly none).
+ */
+export function buildValueArrowPoints(
+  collection: FeatureCollection,
+  settings: ValueArrowSettings,
+): FeatureCollection {
+  if (collection.features.length > MAX_DERIVED_FEATURES) return EMPTY;
+  const { property, bearingProperty } = settings;
+  return cachedGeneratedGeometry(
+    collection,
+    `arrow:${JSON.stringify([property, bearingProperty])}`,
+    () => {
+      const features: Feature[] = [];
+      for (const feature of collection.features) {
+        const value = popupNumericValue(feature.properties?.[property]);
+        const bearing =
+          bearingProperty === null ? 0 : popupNumericValue(feature.properties?.[bearingProperty]);
+        if (!value || bearing === null || !feature.geometry) continue;
+        const point = deriveFeature(feature, "centroid", 0);
+        if (!point) continue;
+        features.push({
+          type: "Feature",
+          properties: {
+            [VALUE_ARROW_VALUE_PROPERTY]: Math.max(
+              -VALUE_ARROW_MAX_VALUE,
+              Math.min(VALUE_ARROW_MAX_VALUE, value),
+            ),
+            [VALUE_ARROW_BEARING_PROPERTY]: bearing % 360,
+          },
+          geometry: point.geometry,
+        });
+      }
+      return { type: "FeatureCollection", features };
+    },
+  );
+}
+
+/**
  * Build the geometry generator's derived collection: one derived feature per
  * source feature, preserving the source properties (so popups and filters
- * keep working against the derived symbols).
+ * keep working against the derived symbols). Arrows come from
+ * {@link buildValueArrowPoints} instead.
  *
  * - `"centroid"`: a point per feature (any geometry kind).
  * - `"bounding-box"`: the feature's axis-aligned bbox polygon.
@@ -208,7 +291,7 @@ export function mapboxRenderableMask(
  */
 export function buildGeneratedGeometry(
   collection: FeatureCollection,
-  type: GeometryGeneratorType,
+  type: Exclude<GeometryGeneratorType, "arrow">,
   bufferDistance: number,
   bufferProperty = "",
 ): FeatureCollection | null {
@@ -224,6 +307,17 @@ export function buildGeneratedGeometry(
   // entry computed for the previous body.
   const key =
     type === "buffer" ? `buffer:${distance}:${property}:${getActiveEllipsoid().id}` : type;
+  return cachedGeneratedGeometry(collection, key, () =>
+    computeGeneratedGeometry(collection, type, distance, property),
+  );
+}
+
+/** Memoize one derived collection per source collection and `key`. */
+function cachedGeneratedGeometry(
+  collection: FeatureCollection,
+  key: string,
+  compute: () => FeatureCollection,
+): FeatureCollection {
   let byKey = generatorCache.get(collection);
   if (!byKey) {
     byKey = new Map();
@@ -231,7 +325,7 @@ export function buildGeneratedGeometry(
   }
   const cached = byKey.get(key);
   if (cached) return cached;
-  const result = computeGeneratedGeometry(collection, type, distance, property);
+  const result = compute();
   // The buffer key space is user-typed and unbounded, so cap the
   // per-collection cache (oldest evicted first) — unlike the sibling caches
   // whose key cardinality is naturally small.
@@ -245,7 +339,7 @@ export function buildGeneratedGeometry(
 
 function computeGeneratedGeometry(
   collection: FeatureCollection,
-  type: Exclude<GeometryGeneratorType, "none">,
+  type: Exclude<GeometryGeneratorType, "none" | "arrow">,
   bufferDistance: number,
   bufferProperty: string,
 ): FeatureCollection {
@@ -289,7 +383,7 @@ function featureBufferDistance(feature: Feature, property: string, fallback: num
 
 function deriveFeature(
   feature: Feature,
-  type: Exclude<GeometryGeneratorType, "none">,
+  type: Exclude<GeometryGeneratorType, "none" | "arrow">,
   bufferDistance: number,
 ): Feature | null {
   try {

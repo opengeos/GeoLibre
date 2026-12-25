@@ -87,7 +87,9 @@ override draws Esri World Imagery instead.
   features: the **inverted fill** as a world mask with the polygons cut out
   (clamped to the Web Mercator latitude limit, as on Mapbox), the **geometry
   generator** (centroids, bounding boxes, convex hulls, buffers) in its own
-  fill, stroke and proportional circle size, and **line decorations** as a CIM
+  fill, stroke and proportional circle size, or its value arrows as picture
+  markers (a scene turns arrows with a bearing once its camera settles, and
+  does not lay them flat when tilted), and **line decorations** as a CIM
   marker line that repeats the shape at the style's spacing and turns arrows
   to follow the line (a flat `MapView` only; the SDK draws no CIM line symbols
   in a scene). **Label de-duplication** labels the aggregated points from a

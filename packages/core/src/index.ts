@@ -14,6 +14,7 @@ export * from "./wms-tile-response";
 export * from "./wmts-capabilities";
 export * from "./diagram";
 export * from "./marker-shape";
+export * from "./value-arrow";
 export * from "./hyperlink";
 export * from "./photo";
 export * from "./ellipsoids";

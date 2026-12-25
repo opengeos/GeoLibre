@@ -15,6 +15,7 @@ import {
 import type { FeatureCollection } from "geojson";
 import * as maplibregl from "maplibre-gl";
 import {
+  generatorArrowLayerId,
   generatorCircleLayerId,
   generatorFillLayerId,
   generatorLineLayerId,
@@ -53,6 +54,7 @@ import {
 } from "./geoarrow-deck-layer";
 import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
 import { MapControllerStyle } from "./map-controller-style";
+import { removeUnusedValueArrowImages } from "./value-arrows";
 
 const OPACITY_PAINT_PROPERTIES = STORY_OPACITY_PAINT_PROPERTIES;
 
@@ -629,6 +631,7 @@ export class MapControllerLayers extends MapControllerStyle {
       generatorFillLayerId(layer.id),
       generatorLineLayerId(layer.id),
       generatorCircleLayerId(layer.id),
+      generatorArrowLayerId(layer.id),
     ]) {
       if (!seen.has(id) && this.map?.getLayer(id)) ids.push(id);
     }
@@ -986,6 +989,7 @@ export class MapControllerLayers extends MapControllerStyle {
       this.blendSignature = blendSignature;
       map.triggerRepaint();
     }
+    removeUnusedValueArrowImages(map, layers);
     const styleLayers = map.getStyle().layers ?? [];
     this.applyBasemapVisibility(styleLayers);
     this.applyBasemapOpacity(styleLayers);

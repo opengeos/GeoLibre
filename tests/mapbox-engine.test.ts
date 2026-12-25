@@ -1317,6 +1317,21 @@ describe("MapboxEngine companion symbology", () => {
     assert.deepEqual(engine.identifyFeatures([5, 5]), []);
     assert.equal(engine.featureIdAtPoint("layer-a", { x: 0, y: 0 }), null);
   });
+
+  it("drops the value arrow images of colors a layer no longer has", () => {
+    const { engine, map } = makeEngine();
+    const images = new Set<string>();
+    for (let index = 0; index < 300; index += 1) {
+      images.add(`geolibre-value-arrow-${index.toString(16).padStart(6, "0")}-48-3-32`);
+    }
+    Object.assign(map, {
+      hasImage: (id: string) => images.has(id),
+      listImages: () => [...images],
+      removeImage: (id: string) => images.delete(id),
+    });
+    engine.syncLayers([geojsonLayer()]);
+    assert.equal(images.size, 0);
+  });
 });
 
 describe("MapboxEngine camera and preferences", () => {

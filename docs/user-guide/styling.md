@@ -62,6 +62,18 @@ The map legend names the method under a graduated layer's field, for example "Qu
 
 Below the renderer controls, a **Diagram** control draws a small chart on each feature instead of (or as well as) a plain symbol: **Pie chart**, **Donut chart**, **Bar chart**, or **Stacked bar chart**, built from the numeric fields you pick. Set it to **None** to turn diagrams off. It is the usual way to show a composition — vote share, land-cover mix, age structure — per polygon or per point.
 
+### Arrows sized by a value
+
+Under **Geometry generator**, set **Derived geometry** to **Arrows by value** to draw one arrow per feature, starting at its center: the larger the value, the longer the arrow, in one color for positive values and another for negative ones. It suits a change since the last count, a swing between two votes, or wind.
+
+- **Value field** is the number the arrows show. A feature gets no arrow if its value is missing, not a number, or too close to zero to show (less than 1/64 of the value that gets the longest arrow).
+- **Longest at value** and **Longest (px)** set the scale: the value that gets the longest arrow, and how long that arrow is on screen. Choosing a value field fills in the first from the data. Lengths grow in proportion from zero, so an arrow half as long stands for half the value. A value past the scale gets the longest arrow, and the legend then puts "≥" or "≤" in front of that arrow's value.
+- **Direction** is **Right if positive, left if negative**, **Up if positive, down if negative**, or **From a bearing field**, which turns each arrow by a column of degrees clockwise from north. A negative value then points the other way, and a feature without a bearing gets no arrow. Tick **Bearings say where it comes from, as for wind** when 270 means a wind from the west, which blows to the east.
+
+Arrows keep their size on screen as you zoom, though a tilted map draws distant ones smaller. On MapLibre and Mapbox, arrows with a bearing lie on the ground, so they also look shorter on a tilted map and toward the edge of the globe. The legends show the longest arrow and one half as long, at the length they have on a flat map, or smaller where they would not fit: the on-map legend panel shrinks arrows longer than 48 pixels.
+
+Like the other derived geometries, arrows need a layer of up to 50,000 features whose data is loaded into GeoLibre. They are not drawn on the Cesium globe or in the lightweight HTML, story-map and style-file exports. On MapLibre and Mapbox they are not drawn either while the layer is shown in 3D (as an extrusion or by its Z values), or while some of its features are hidden by a filter, the Time Slider, or a rule-based style. The legends leave them out in those cases, even on ArcGIS, which goes on drawing them for a filtered layer.
+
 ### Quick filters
 
 Below the renderer and label controls, the **Quick filters** section narrows what

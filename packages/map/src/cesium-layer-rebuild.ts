@@ -73,6 +73,15 @@ const GLOBE_IGNORED_STYLE_KEYS: ReadonlySet<string> = new Set([
   "geometryGeneratorSizeMaxValue",
   "geometryGeneratorSizeMinRadius",
   "geometryGeneratorSizeMaxRadius",
+  "geometryGeneratorArrowProperty",
+  "geometryGeneratorArrowMaxValue",
+  "geometryGeneratorArrowMaxLength",
+  "geometryGeneratorArrowWidth",
+  "geometryGeneratorArrowDirection",
+  "geometryGeneratorArrowBearingProperty",
+  "geometryGeneratorArrowBearingFrom",
+  "geometryGeneratorArrowPositiveColor",
+  "geometryGeneratorArrowNegativeColor",
 ]);
 
 export function styleSignature(layer: GeoLibreLayer): string {

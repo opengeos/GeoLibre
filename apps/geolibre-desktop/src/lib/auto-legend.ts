@@ -73,6 +73,10 @@ export interface AutoLegendRow {
   marker?: LegendMarker;
   /** Circle radius or line width in px for proportional-size rows. */
   size?: number;
+  /** Opacity of the row's symbol, when it differs from the entry's. */
+  opacity?: number;
+  /** Set on rows for the geometry generator's shapes, which some exports do not draw. */
+  generated?: true;
   /** Hidden by a user override; the panel dims it in edit mode. */
   hidden: boolean;
 }
@@ -193,6 +197,8 @@ interface RawRow {
   shape: LayerSwatchShape;
   marker?: LegendMarker;
   size?: number;
+  opacity?: number;
+  generated?: true;
   caption?: string;
 }
 
@@ -708,12 +714,18 @@ function vectorParts(
   const generated = geometryGeneratorLegendParts(layer, {
     labels: geometryGeneratorLabels,
     formatValue: (value) => formatLegendNumber(value, locale),
+    locale,
   });
+  // The fill's opacity does not apply to arrows on the map either.
+  const arrows = styleValue(style, "geometryGenerator") === "arrow";
   const generatorRows: RawRow[] = generated
     ? generated.swatches.map((swatch, index) => ({
         label: generated.fieldLabel ? (swatch.label ?? "") : generated.label,
         color: swatch.color,
         shape: generated.shape,
+        generated: true,
+        ...(swatch.marker ? { marker: swatch.marker } : {}),
+        ...(arrows ? { opacity: entryOpacity(layer, false) } : {}),
         ...(swatch.size !== undefined ? { size: swatch.size } : {}),
         ...(index === 0 && generated.fieldLabel
           ? { caption: `${generated.label} · ${generated.fieldLabel}` }
@@ -872,10 +884,10 @@ function customRows(entry: LegendCustomEntry): RawRow[] {
   }));
 }
 
-/** Compound swatch opacity for a layer (layer opacity × fill opacity). */
-function entryOpacity(layer: GeoLibreLayer): number {
+/** Compound swatch opacity for a layer (layer opacity × fill opacity, for symbols with a fill). */
+function entryOpacity(layer: GeoLibreLayer, hasFill = isVectorStyledLayer(layer)): number {
   const layerOpacity = typeof layer.opacity === "number" ? layer.opacity : 1;
-  const fillOpacity = isVectorStyledLayer(layer) ? styleValue(layer.style, "fillOpacity") : 1;
+  const fillOpacity = hasFill ? styleValue(layer.style, "fillOpacity") : 1;
   const compound = layerOpacity * (typeof fillOpacity === "number" ? fillOpacity : 1);
   return Math.min(1, Math.max(0.15, compound));
 }
@@ -1081,6 +1093,8 @@ function finishEntry(
         shape: row.shape,
         ...(row.marker ? { marker: row.marker } : {}),
         ...(row.size !== undefined ? { size: row.size } : {}),
+        ...(row.opacity !== undefined ? { opacity: row.opacity } : {}),
+        ...(row.generated ? { generated: true } : {}),
         hidden: Boolean(override?.hidden),
       };
     }),

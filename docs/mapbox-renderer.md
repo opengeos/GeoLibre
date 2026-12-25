@@ -242,12 +242,12 @@ on the map instead of being silently omitted. The heatmap and clustered point
 renderers compile to native Mapbox layers, with a clustered layer's authored
 filters applied to its data before clustering, as on MapLibre.
 The Style panel's symbology compiles to native Mapbox layers as on MapLibre:
-marker and KML icons, Geo Editor text markers, fill patterns and line
-decorations (generated sprites supplied through `styleimagemissing`), the
-inverted fill and the geometry generator (companion GeoJSON sources), the flat
-fill below a zoom-stepped extrusion, and attribute labels (de-duplicated labels
-read an aggregated companion source; the data-defined size, color, opacity,
-visibility and priority expressions apply). Layer blend modes are not
+marker and KML icons, Geo Editor text markers, fill patterns, line
+decorations and value arrows (generated sprites supplied through
+`styleimagemissing`), the inverted fill and the geometry generator (companion
+GeoJSON sources), the flat fill below a zoom-stepped extrusion, and attribute
+labels (de-duplicated labels read an aggregated companion source; the
+data-defined size, color, opacity, visibility and priority expressions apply). Layer blend modes are not
 reproduced, and the Style panel says so on a layer that sets one. Large
 GeoJSON (over 50,000 features) keeps mapbox-gl's own GeoJSON source: MapLibre
 serves such layers as vector tiles through a geojson-vt protocol, and mapbox-gl

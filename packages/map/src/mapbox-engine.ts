@@ -88,6 +88,7 @@ import {
   type CogDemSourceRegistration,
 } from "./cog-dem-source";
 import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
+import { removeUnusedValueArrowImages } from "./value-arrows";
 
 export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   styleSpec: true,
@@ -975,6 +976,7 @@ export class MapboxEngine implements MapEngine {
         }
       }
     }
+    removeUnusedValueArrowImages(map, layers);
     this.publishLayerDisplayNames(layers);
     this.layerControlHost.refresh();
     this.layerControlHost.syncState();

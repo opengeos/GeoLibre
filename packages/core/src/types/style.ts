@@ -128,10 +128,25 @@ export type LineDecoration = "none" | "arrow" | "triangle" | "circle" | "square"
  * The per-feature derived geometry rendered by the geometry generator, or
  * `"none"` when the generator is off. Mirrors QGIS geometry-generator symbol
  * layers: each feature's derived geometry (its centroid, bounding box, convex
- * hull, or a buffer) is drawn as an extra symbol over the layer's normal
- * symbology. `"centroid"` derives points; the rest derive polygons.
+ * hull, a buffer, or an arrow at its centroid) is drawn as an extra symbol over
+ * the layer's normal symbology. `"centroid"` and `"arrow"` derive points; the
+ * rest derive polygons.
  */
-export type GeometryGeneratorType = "none" | "centroid" | "bounding-box" | "convex-hull" | "buffer";
+export type GeometryGeneratorType =
+  | "none"
+  | "centroid"
+  | "bounding-box"
+  | "convex-hull"
+  | "buffer"
+  | "arrow";
+
+/**
+ * What the `"arrow"` generator's arrows point at. `"sides"` leans them to the
+ * right for a positive value and to the left for a negative one, `"vertical"`
+ * points them up or down, and `"bearing"` reads each feature's direction from
+ * {@link LayerStyle.geometryGeneratorArrowBearingProperty}.
+ */
+export type GeometryGeneratorArrowDirection = "sides" | "vertical" | "bearing";
 
 /**
  * Unit a stroke/line width is measured in. `"pixels"` is constant screen space;
@@ -618,6 +633,37 @@ export interface LayerStyle {
   geometryGeneratorSizeMaxValue: number;
   geometryGeneratorSizeMinRadius: number;
   geometryGeneratorSizeMaxRadius: number;
+  /**
+   * Attribute the `"arrow"` generator draws: its size sets each arrow's length,
+   * its sign the color. An empty string draws no arrows, and a feature whose
+   * value is missing, not a number, or too near zero for the scale gets none.
+   */
+  geometryGeneratorArrowProperty: string;
+  /**
+   * The value, ignoring its sign, that gets the longest arrow. Lengths grow in
+   * proportion from zero, and larger values stop at the longest arrow.
+   */
+  geometryGeneratorArrowMaxValue: number;
+  /** Length in pixels of the longest arrow. */
+  geometryGeneratorArrowMaxLength: number;
+  /** Width in pixels of the arrows' shafts. The heads grow with it. */
+  geometryGeneratorArrowWidth: number;
+  /** What the arrows point at. See {@link GeometryGeneratorArrowDirection}. */
+  geometryGeneratorArrowDirection: GeometryGeneratorArrowDirection;
+  /**
+   * Attribute with each arrow's direction in degrees clockwise from north, for
+   * the `"bearing"` direction. A feature without a number there gets no arrow.
+   */
+  geometryGeneratorArrowBearingProperty: string;
+  /**
+   * The bearing names where the flow comes from, as wind directions do, so the
+   * arrows point the opposite way.
+   */
+  geometryGeneratorArrowBearingFrom: boolean;
+  /** Color (6-digit hex) of the arrows for positive values. */
+  geometryGeneratorArrowPositiveColor: string;
+  /** Color (6-digit hex) of the arrows for negative values. */
+  geometryGeneratorArrowNegativeColor: string;
   rasterBrightnessMin: number;
   rasterBrightnessMax: number;
   rasterSaturation: number;

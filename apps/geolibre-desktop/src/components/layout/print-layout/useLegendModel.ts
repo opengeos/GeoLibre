@@ -35,6 +35,7 @@ export function useLegendModel(
           "bounding-box": t("style.generator.typeBoundingBox"),
           "convex-hull": t("style.generator.typeConvexHull"),
           buffer: t("style.generator.typeBuffer"),
+          arrow: t("style.generator.typeArrow"),
         },
       }),
     [layers, t],

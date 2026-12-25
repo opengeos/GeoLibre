@@ -115,6 +115,11 @@ export function generatorCircleLayerId(layerId: string): string {
   return `layer-${layerId}-generator-circle`;
 }
 
+/** Symbol layer that draws the `"arrow"` generator's arrows. */
+export function generatorArrowLayerId(layerId: string): string {
+  return `layer-${layerId}-generator-arrow`;
+}
+
 export function highlightSourceId(): string {
   return "geolibre-highlight-source";
 }

@@ -20,9 +20,16 @@ import {
   resolveLayerTileAddress,
   styleValue,
   transformGeojsonElevation,
+  VALUE_ARROW_EDGE,
+  VALUE_ARROW_STEPS,
+  valueArrowRotation,
+  valueArrowSettings,
+  valueArrowStep,
+  valueArrowSvg,
   type GeoLibreLayer,
   type LabelAnchor,
   type LayerStyle,
+  type ValueArrowSettings,
   type WmtsLayerConfig,
 } from "@geolibre/core";
 import { createExpression, featureFilter } from "@maplibre/maplibre-gl-style-spec";
@@ -51,8 +58,11 @@ import {
 import {
   buildGeneratedGeometry,
   buildInvertedMask,
+  buildValueArrowPoints,
   lineDecorationColorValue,
   mapboxRenderableMask,
+  VALUE_ARROW_BEARING_PROPERTY,
+  VALUE_ARROW_VALUE_PROPERTY,
 } from "./derived-geometry";
 import { arcgisLineDecorationSymbol, hasLineDecoration } from "./arcgis-line-decoration";
 import { classifyLayer, hasLayerKindSupport, type SupportedLayerKinds } from "./layer-kind";
@@ -96,6 +106,8 @@ export const ARCGIS_HEIGHT_FIELD = "gl__height";
  */
 export const ARCGIS_BASE_FIELD = "gl__base";
 export const ARCGIS_WEIGHT_FIELD = "gl__weight";
+/** Degrees clockwise from north a symbol points, read by its rotation visual variable. */
+export const ARCGIS_BEARING_FIELD = "gl__bearing";
 
 /** The SDK's geometry kinds a GeoJSONLayer can hold; one layer per kind. */
 export type ArcgisGeometryKind = "point" | "polyline" | "polygon";
@@ -143,12 +155,11 @@ export type ArcgisRendererJson =
       visualVariables?: ArcgisVisualVariableJson[];
     };
 
-/** A renderer visual variable; only the extrusion height's size variable occurs. */
-export interface ArcgisVisualVariableJson {
-  type: "size";
-  field: string;
-  valueUnit: "meters";
-}
+/** A renderer visual variable: the extrusion height's size, or an arrow's bearing. */
+export type ArcgisVisualVariableJson =
+  | { type: "size"; field: string; valueUnit: "meters" }
+  | { type: "rotation"; rotationType: "geographic"; field: string }
+  | { type: "rotation"; rotationType: "geographic"; valueExpression: string };
 
 export interface ArcgisLabelingJson {
   labelExpressionInfo: { expression: string };
@@ -1578,9 +1589,83 @@ function invertedMaskPart(
 }
 
 /**
+ * The geometry generator's arrows as a companion part: one picture per length
+ * and color, with the arrow's tail in the middle, since the SDK places and
+ * turns a picture by its middle. A bearing is read from its own field, which
+ * the SDK turns with a flat map (for a scene, see `partRenderer` in
+ * `arcgis-engine-layers.ts`); any other direction is drawn into the picture.
+ */
+function valueArrowParts(
+  source: FeatureCollection,
+  settings: ValueArrowSettings,
+): ArcgisGeoJsonPart[] {
+  const hasBearing = settings.direction === "bearing";
+  const symbols = new Map<string, ArcgisSymbolJson>();
+  const arrows: { step: number; feature: Feature }[] = [];
+  for (const point of buildValueArrowPoints(source, settings).features) {
+    const value = point.properties?.[VALUE_ARROW_VALUE_PROPERTY] as number;
+    const step = valueArrowStep(settings, value);
+    if (step === 0) continue;
+    const id = `${value < 0 ? "n" : "p"}${step}`;
+    const rotation = valueArrowRotation(settings, value);
+    if (!symbols.has(id)) {
+      const length = (settings.maxLength * step) / VALUE_ARROW_STEPS;
+      const svg = valueArrowSvg(
+        length,
+        settings.width,
+        value < 0 ? settings.negativeColor : settings.positiveColor,
+        hasBearing ? 0 : rotation,
+        true,
+      );
+      const size = `${2 * (length + VALUE_ARROW_EDGE)}px`;
+      symbols.set(id, {
+        type: "picture-marker",
+        url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+        width: size,
+        height: size,
+      });
+    }
+    const bearing = (point.properties?.[VALUE_ARROW_BEARING_PROPERTY] as number) + rotation;
+    arrows.push({
+      step,
+      feature: {
+        ...point,
+        properties: {
+          [ARCGIS_SYMBOL_FIELD]: id,
+          ...(hasBearing ? { [ARCGIS_BEARING_FIELD]: bearing } : {}),
+        },
+      },
+    });
+  }
+  if (arrows.length === 0) return [];
+  // Short arrows last, so on top, where a long one would hide them.
+  arrows.sort((a, b) => b.step - a.step);
+  return [
+    {
+      geometryType: "point",
+      features: { type: "FeatureCollection", features: arrows.map(({ feature }) => feature) },
+      renderer: {
+        type: "unique-value",
+        field: ARCGIS_SYMBOL_FIELD,
+        uniqueValueInfos: [...symbols].map(([value, symbol]) => ({ value, symbol })),
+        ...(hasBearing
+          ? {
+              visualVariables: [
+                { type: "rotation", rotationType: "geographic", field: ARCGIS_BEARING_FIELD },
+              ],
+            }
+          : {}),
+      },
+      interactive: false,
+    },
+  ];
+}
+
+/**
  * The geometry generator's output (centroids, bounding boxes, convex hulls or
  * buffers) as companion parts: polygons in the generator's fill and stroke,
- * centroids as circles sized by its radius (constant or proportional).
+ * centroids as circles sized by its radius (constant or proportional). Arrows
+ * are {@link valueArrowParts}.
  */
 function generatedGeometryParts(
   source: FeatureCollection,
@@ -1589,6 +1674,10 @@ function generatedGeometryParts(
 ): ArcgisGeoJsonPart[] {
   const type = styleValue(style, "geometryGenerator");
   if (type === "none") return [];
+  if (type === "arrow") {
+    const settings = valueArrowSettings(style);
+    return settings ? valueArrowParts(source, settings) : [];
+  }
   const generated = buildGeneratedGeometry(
     source,
     type,

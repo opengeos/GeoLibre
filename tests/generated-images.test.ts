@@ -3,6 +3,7 @@ import { it } from "node:test";
 import {
   ensureGeneratedImageHandler,
   registerGeneratedImage,
+  registerGeneratedImageFamily,
   type GeneratedImageResult,
 } from "../packages/map/src/generated-images";
 
@@ -122,4 +123,30 @@ it("hands non-generated ids to a resolver installed before GeoLibre's", async ()
   await resolveMissing("test-chained-pattern");
   assert.deepEqual(requested, ["app-custom-icon"]);
   assert.equal(images.get("test-chained-pattern"), image);
+});
+
+it("draws a family's images by id without pushing other images out of the registry", async () => {
+  let resolveMissing: ((id: string) => void | Promise<void>) | undefined;
+  const images = new Map<string, unknown>();
+  const map = {
+    on() {},
+    hasImage: (id: string) => images.has(id),
+    addImage: (id: string, image: unknown) => images.set(id, image),
+    setMissingStyleImageResolver: (resolver: typeof resolveMissing) => {
+      resolveMissing = resolver;
+    },
+  };
+  const single = { width: 1, height: 1, data: new Uint8Array([1, 2, 3, 255]) };
+  registerGeneratedImage("test-single", () => ({ image: single, pixelRatio: 1 }));
+  registerGeneratedImageFamily("test-family-", (id) => ({
+    image: { width: Number(id.slice("test-family-".length)), height: 1, data: new Uint8Array(4) },
+    pixelRatio: 1,
+  }));
+  ensureGeneratedImageHandler(map as never);
+  assert.ok(resolveMissing);
+  // More images than the registry of single images holds.
+  for (let index = 1; index <= 600; index += 1) await resolveMissing(`test-family-${index}`);
+  assert.equal((images.get("test-family-600") as { width: number }).width, 600);
+  await resolveMissing("test-single");
+  assert.equal(images.get("test-single"), single);
 });
