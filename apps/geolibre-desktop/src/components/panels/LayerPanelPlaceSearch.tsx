@@ -151,8 +151,14 @@ export function LayerPanelPlaceSearch({
   const [limitToMapArea, setLimitToMapArea] = useState(false);
   const [extentRefreshNonce, setExtentRefreshNonce] = useState(0);
   const [lastPlaceFilterApplied, setLastPlaceFilterApplied] = useState(false);
-  // What h3-js made of the last query with the shape of a cell index.
-  const [h3Lookup, setH3Lookup] = useState<{ text: string; cell: H3CellMatch | null } | null>(null);
+  // What h3-js made of the last query with the shape of a cell index. A failed
+  // load is tracked separately so the current query falls through once without
+  // retrying in a loop, while the next edit or clear can retry loading h3-js.
+  const [h3Lookup, setH3Lookup] = useState<{
+    text: string;
+    cell: H3CellMatch | null;
+    failed?: boolean;
+  } | null>(null);
   const [trackedMapBounds, setTrackedMapBounds] = useState<readonly number[] | undefined>(
     undefined,
   );
@@ -413,15 +419,23 @@ export function LayerPanelPlaceSearch({
       setPlaceRows([]);
       setStatus("loading");
       void parseH3Cell(trimmed)
-        .catch(() => null)
-        .then((cell) => {
-          if (!cancelled) setH3Lookup({ text: trimmed, cell });
+        .then(
+          (cell) => ({ cell, failed: false }),
+          (error: unknown) => {
+            console.warn("Failed to load h3-js for H3 cell search:", error);
+            return { cell: null, failed: true };
+          },
+        )
+        .then(({ cell, failed }) => {
+          if (!cancelled && settledQuery.current === null) {
+            setH3Lookup({ text: trimmed, cell, failed });
+          }
         });
       return () => {
         cancelled = true;
       };
     }
-    const cell = h3Lookup?.text === trimmed ? h3Lookup.cell : null;
+    const cell = h3Lookup?.text === trimmed && !h3Lookup.failed ? h3Lookup.cell : null;
     if (cell) {
       abortRef.current?.abort();
       setPlaceRows([
@@ -432,7 +446,7 @@ export function LayerPanelPlaceSearch({
         },
       ]);
       setStatus("idle");
-      setOpen(true);
+      if (containerRef.current?.contains(document.activeElement)) setOpen(true);
       return;
     }
     // Open Location Code (Plus Code) short-circuit: full codes resolve globally,
@@ -748,6 +762,7 @@ export function LayerPanelPlaceSearch({
     lastPlaceSearchKeyRef.current = "";
     lastFeatureSearchKeyRef.current = "";
     setLastPlaceFilterApplied(false);
+    setH3Lookup((prev) => (prev?.failed ? null : prev));
     setQuery("");
     setPlaceRows([]);
     setFeatureGroups([]);
@@ -952,6 +967,7 @@ export function LayerPanelPlaceSearch({
             // The user editing the text is what ends a selection's hold on the
             // input, wherever the effects happen to run in the commit.
             settledQuery.current = null;
+            setH3Lookup((prev) => (prev?.failed ? null : prev));
             setQuery(event.target.value);
           }}
           onFocus={() => {

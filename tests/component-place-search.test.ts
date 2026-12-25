@@ -8,6 +8,7 @@ import { geojsonLayer } from "./helpers/layer-fixtures";
 
 const { LayerPanelPlaceSearch } =
   await import("../apps/geolibre-desktop/src/components/panels/LayerPanelPlaceSearch");
+const { setH3ModuleLoader } = await import("../apps/geolibre-desktop/src/lib/h3-search");
 
 const KNOXVILLE_BBOX: [number, number, number, number] = [-84.5, 35.8, -83.5, 36.2];
 const SEATTLE_BBOX: [number, number, number, number] = [-122.5, 47.4, -122.1, 47.8];
@@ -652,6 +653,7 @@ describe("LayerPanelPlaceSearch map-area filter", () => {
 describe("LayerPanelPlaceSearch H3 cells", () => {
   afterEach(() => {
     setGeocodingFetch(null);
+    setH3ModuleLoader(null);
   });
 
   function searchFor(text: string): string[] {
@@ -693,5 +695,80 @@ describe("LayerPanelPlaceSearch H3 cells", () => {
     const requested = searchFor("115283473fffffff");
     await waitFor(() => assert.ok(screen.getByText("Geocoder answer")), { timeout: 3000 });
     assert.equal(requested.length, 1);
+  });
+
+  it("falls through on h3-js load failure and retries after clear or edit", async () => {
+    let attempts = 0;
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      setH3ModuleLoader(async () => {
+        attempts += 1;
+        if (attempts <= 2) throw new Error("chunk load failed");
+        return import("h3-js");
+      });
+
+      const requested = searchFor("617700169958293503");
+      await waitFor(() => assert.ok(screen.getByText("Geocoder answer")), { timeout: 3000 });
+      assert.equal(attempts, 1);
+      assert.equal(requested.length, 1);
+      assert.equal(warnings.length, 1);
+
+      // Editing resets the failed attempt so re-entering the cell retries h3-js.
+      const input = screen.getByRole("combobox", { name: "Search places" });
+      fireEvent.change(input, { target: { value: "61770016995829350" } });
+      fireEvent.change(input, { target: { value: "617700169958293503" } });
+      await waitFor(() => assert.equal(requested.length, 2), { timeout: 3000 });
+      assert.equal(attempts, 2);
+      assert.equal(warnings.length, 2);
+
+      // Clearing also resets the failed attempt so the next lookup resolves locally.
+      fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+      input.focus();
+      fireEvent.change(input, { target: { value: "617700169958293503" } });
+
+      await waitFor(() => assert.ok(screen.getByText(/8928308280fffff/)), { timeout: 3000 });
+      assert.equal(attempts, 3);
+      assert.equal(requested.length, 2);
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  it("keeps the dropdown closed when a slow h3-js load finishes after blur", async () => {
+    let resolveLoad!: (mod: typeof import("h3-js")) => void;
+    setH3ModuleLoader(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const requested = searchFor("617700169958293503");
+    const input = screen.getByRole("combobox", { name: "Search places" });
+
+    // Blur and wait for the 150ms blur close timer before h3-js resolves.
+    act(() => {
+      input.blur();
+    });
+    fireEvent.blur(input, { relatedTarget: document.body });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const realH3 = await import("h3-js");
+    await act(async () => {
+      resolveLoad(realH3);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    assert.equal(Boolean(screen.queryByRole("listbox")), false);
+    assert.deepEqual(requested, []);
+
+    // Refocusing shows the resolved cell row immediately.
+    input.focus();
+    fireEvent.focus(input);
+    await waitFor(() => assert.ok(screen.getByText(/8928308280fffff/)), { timeout: 3000 });
   });
 });

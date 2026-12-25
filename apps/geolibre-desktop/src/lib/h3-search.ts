@@ -107,6 +107,21 @@ export function looksLikeH3Cell(input: string): boolean {
   return h3CellCandidates(input).length > 0;
 }
 
+type H3Module = Pick<
+  typeof import("h3-js"),
+  "cellToBoundary" | "cellToLatLng" | "getResolution" | "isValidCell"
+>;
+
+let customH3ModuleLoader: (() => Promise<H3Module>) | null = null;
+
+/**
+ * Override the dynamic `h3-js` import in tests. Pass `null` to restore the
+ * default lazy import.
+ */
+export function setH3ModuleLoader(loader: (() => Promise<H3Module>) | null): void {
+  customH3ModuleLoader = loader;
+}
+
 /**
  * Parse free text as an H3 cell index in either the hexadecimal or the unsigned
  * 64-bit integer spelling, and resolve it to a center, resolution, and outline.
@@ -124,7 +139,9 @@ export function looksLikeH3Cell(input: string): boolean {
 export async function parseH3Cell(input: string): Promise<H3CellMatch | null> {
   const candidates = h3CellCandidates(input);
   if (candidates.length === 0) return null;
-  const { cellToBoundary, cellToLatLng, getResolution, isValidCell } = await import("h3-js");
+  const { cellToBoundary, cellToLatLng, getResolution, isValidCell } = customH3ModuleLoader
+    ? await customH3ModuleLoader()
+    : await import("h3-js");
 
   for (const cell of candidates) {
     if (!isValidCell(cell)) continue;
