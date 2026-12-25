@@ -133,6 +133,7 @@ export interface ArrowGrid {
 /** A map view that wants arrows. */
 export interface ArrowView {
   center: readonly [number, number];
+  /** The zoom of a MapLibre map with the same scale. */
   zoom: number;
   /** `[west, south, east, north]`; longitudes may run past 180 degrees either way. */
   bbox: readonly [number, number, number, number];
@@ -150,7 +151,7 @@ function mercatorY(lat: number): number {
 }
 
 /** How many times shorter a parallel is than the equator, in powers of two. */
-function shrinkLevels(lat: number): number {
+export function shrinkLevels(lat: number): number {
   return -Math.log2(Math.cos(radians(Math.max(-85.05, Math.min(85.05, lat)))));
 }
 

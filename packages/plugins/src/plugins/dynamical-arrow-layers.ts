@@ -14,6 +14,7 @@ import {
   withoutHistory,
 } from "@geolibre/core";
 import { LocalizedError, localizedMessage } from "../localized-error";
+import type { GeoLibreAppAPI } from "../types";
 import { bboxContains } from "./dynamical-api";
 import {
   type ArrowGrid,
@@ -23,6 +24,7 @@ import {
   arrowGrid,
   coversArrowGrid,
   readArrows,
+  shrinkLevels,
 } from "./dynamical-arrows";
 
 /** What a layer's `metadata.dynamicalArrows` holds. */
@@ -76,14 +78,32 @@ export function sameSlice(a: ArrowSlice, b: ArrowSlice): boolean {
   return names.length === Object.keys(b).length && names.every((name) => a[name] === b[name]);
 }
 
-/** The view to draw arrows for, or null when there is none. */
-export function currentArrowView(state: AppState): ArrowView | null {
+/** The scale of zoom 0 at the equator, as ArcGIS states one: on a screen of 96 dots per inch. */
+const SCALE_AT_ZOOM_0 = 295_828_764;
+
+/** What gives the ArcGIS map while that draws. */
+export type ArcgisViewSource = Pick<GeoLibreAppAPI, "getArcgisView">;
+
+/**
+ * The view to draw arrows for, or null when there is none.
+ *
+ * Args:
+ *   state: The app's state.
+ *   app: The host's API.
+ */
+export function currentArrowView(state: AppState, app: ArcgisViewSource): ArrowView | null {
   const { center, zoom, bbox } = state.mapView;
   // The box is missing until a map has measured it, and out of date between a jump that is asked
   // for in the store and the map's arrival there.
   if (!bbox || ![...center, zoom, ...bbox].every(Number.isFinite)) return null;
   if (!bboxContains(bbox, center[0], center[1])) return null;
-  return { center, zoom, bbox, globe: state.preferences.map.projection === "globe" };
+  const globe = state.preferences.map.projection === "globe";
+  const scale = app.getArcgisView?.()?.scale;
+  if (!scale) return { center, zoom, bbox, globe };
+  // ArcGIS counts zooms by the tiles of its basemap, which can have half the usual size, and its
+  // globe has the same size wherever the view is.
+  const levels = Math.log2(SCALE_AT_ZOOM_0 / scale) - (globe ? shrinkLevels(center[1]) : 0);
+  return { center, zoom: levels, bbox, globe };
 }
 
 /** Change a layer without an undo step, and without making a saved project count as changed. */
@@ -133,11 +153,12 @@ export type OpenArrowSource = (dataset: string, variable: string) => Promise<Arr
  *
  * Args:
  *   open: Opens a wind's archive.
+ *   app: The host's API.
  *
  * Returns:
  *   A function that stops it.
  */
-export function followArrowLayers(open: OpenArrowSource): () => void {
+export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource): () => void {
   /** What each layer's arrows are being read for, or could not be read for. */
   const jobs = new Map<string, { view: ArrowView; info: ArrowLayerInfo }>();
   let view: ArrowView | null = null;
@@ -169,11 +190,11 @@ export function followArrowLayers(open: OpenArrowSource): () => void {
 
   const follow = (): void => {
     const state = useAppStore.getState();
-    const { layers, layerGroups, collaboration } = state;
+    const { layers, layerGroups, collaboration, mapView } = state;
     const changed = (before: unknown[], now: unknown[]) =>
       now.length !== before.length || now.some((value, index) => value !== before[index]);
     const nowView = [
-      state.mapView,
+      mapView,
       state.preferences.map.projection,
       collaboration.isActive,
       collaboration.role,
@@ -186,14 +207,14 @@ export function followArrowLayers(open: OpenArrowSource): () => void {
     // The same object until something about the view changes, which tells whether a job is for it.
     if (moved) {
       const guest = collaboration.isActive && collaboration.role !== "host";
-      view = guest ? null : currentArrowView(state);
+      view = guest ? null : currentArrowView(state, app);
     }
 
     const shown = new Set<string>();
     for (const layer of layers) {
       const info = arrowLayerInfo(layer);
       if (!view || !info || !effectiveLayerRenderState(layer, layerGroups).visible) continue;
-      if (view.zoom < layer.style.minZoom || view.zoom > layer.style.maxZoom) continue;
+      if (mapView.zoom < layer.style.minZoom || mapView.zoom > layer.style.maxZoom) continue;
       shown.add(layer.id);
       if (
         info.drawn &&

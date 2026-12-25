@@ -32,6 +32,8 @@ describe("followArrowLayers", () => {
   /** Awaited by every read. */
   let gate: Promise<void>;
   let failure: Error | null;
+  /** The scale of the ArcGIS map while that draws. */
+  let arcgisScale: number | null;
   let stop: () => void;
 
   /** A grid of one degree in chunks of 30 by 60: winds from the west, faster at a later step. */
@@ -97,9 +99,12 @@ describe("followArrowLayers", () => {
     opened = [];
     gate = Promise.resolve();
     failure = null;
+    arcgisScale = null;
     mock.method(console, "error", () => {});
     moveTo(-30, 45);
-    stop = followArrowLayers(open);
+    stop = followArrowLayers(open, {
+      getArcgisView: () => (arcgisScale ? ({ scale: arcgisScale } as never) : null),
+    });
   });
 
   afterEach(() => {
@@ -246,6 +251,30 @@ describe("followArrowLayers", () => {
     moveTo(60, 45, { zoom: 6 });
     await settle();
     for (const shown of [id, grouped, far]) assert.ok(reaches(shown, 60, 45));
+  });
+
+  it("spaces the arrows on an ArcGIS map by its scale, not by the zoom it counts", async () => {
+    const gridAt = async (zoom: number, scale: number | null) => {
+      arcgisScale = scale;
+      moveTo(20, 60, { zoom });
+      const id = addArrows();
+      // The layer's own range goes by the zoom that the map counts.
+      store().setLayerStyle(id, { minZoom: zoom });
+      await settle();
+      return (layer(id).metadata.dynamicalArrows as { drawn: { grid: object } }).drawn.grid;
+    };
+    for (const [projection, sameZoom] of [
+      ["mercator", 4],
+      // MapLibre draws its globe twice as large in a view at 60 degrees as in one at the equator.
+      ["globe", 3],
+    ] as const) {
+      const { preferences } = store();
+      store().setPreferences({ ...preferences, map: { ...preferences.map, projection } });
+      const usual = await gridAt(sameZoom, null);
+      // The scale of zoom 4 where tiles have 512 pixels, and of zoom 5 where they have 256.
+      for (const zoom of [4, 5])
+        assert.deepEqual(await gridAt(zoom, 18_489_298), usual, projection);
+    }
   });
 
   it("follows only the host's map in a shared session", async () => {

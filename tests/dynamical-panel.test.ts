@@ -703,7 +703,7 @@ describe("Dynamical panel", () => {
     it("moves the arrows with the sliders, and keeps a name the user typed", async () => {
       const files = await openDataset("arrows:wind_u_10m");
       const id = await add();
-      const stop = followDynamicalArrows();
+      const stop = followDynamicalArrows({});
       try {
         await sliderText("Lead time", true);
         await until(() => speeds(id).join() === "10", "the arrows never got to the next step");
@@ -843,7 +843,7 @@ describe("Dynamical panel", () => {
           metadata: { dynamicalArrows },
         }),
       );
-      const stop = followDynamicalArrows();
+      const stop = followDynamicalArrows({});
       try {
         await until(() => speeds(ids[0]).join() === "5", "the saved layer got no arrows");
         const errors = () => ids.map((id) => layer(id).connection?.lastError ?? null);

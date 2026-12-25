@@ -265,7 +265,11 @@ describe("wind arrows", () => {
       await settled();
     };
     const store = useAppStore.getState();
-    const { unmount } = renderHook(() => useDynamicalArrows());
+    const controllerRef = { current: null };
+    const { rerender, unmount } = renderHook(
+      ({ generation }) => useDynamicalArrows(controllerRef, generation),
+      { initialProps: { generation: 1 } },
+    );
     await moveTo(0);
     assert.equal(reads, 0);
 
@@ -291,10 +295,13 @@ describe("wind arrows", () => {
     act(() => store.setPrimaryRenderer("mapbox"));
     await settled();
     assert.equal(reads, 3);
+    rerender({ generation: 2 });
+    await settled();
+    assert.equal(reads, 4, "a new map can have another scale");
 
     unmount();
     await moveTo(120);
-    assert.equal(reads, 3);
+    assert.equal(reads, 4);
     logged.mock.restore();
   });
 });

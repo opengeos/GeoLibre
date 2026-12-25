@@ -55,6 +55,7 @@ import {
   type SeriesStep,
 } from "./dynamical-api";
 import {
+  type ArcgisViewSource,
   arrowLayerInfo,
   currentArrowView,
   followArrowLayers,
@@ -746,11 +747,14 @@ function openArrowSource(datasetId: string, variable: string): Promise<ArrowSour
 /**
  * Keep every layer of wind arrows up to date with the map, whether the plugin is open or not.
  *
+ * Args:
+ *   app: The host's API.
+ *
  * Returns:
  *   A function that stops it.
  */
-export function followDynamicalArrows(): () => void {
-  return followArrowLayers(openArrowSource);
+export function followDynamicalArrows(app: ArcgisViewSource): () => void {
+  return followArrowLayers(openArrowSource, app);
 }
 
 /**
@@ -1715,7 +1719,7 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(tr("adding", "Adding {{name}}…", { name: wind.longName }));
       const slice = arrowSlice(sliceAxes, indices);
       // Where the jump went: the maps that draw arrows here report it before `jumpTo` returns.
-      const view = currentArrowView(useAppStore.getState());
+      const view = currentArrowView(useAppStore.getState(), app);
       const read = view && (await readArrows(source, slice, view, () => true));
       if (!read?.arrows.features.length) {
         throw new Error(
