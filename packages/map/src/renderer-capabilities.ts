@@ -1,7 +1,10 @@
 import type { MapProjection, MapRendererKind } from "@geolibre/core";
-import { ARCGIS_CAPABILITIES, ARCGIS_DECK_CAPABILITIES } from "./arcgis-engine";
-import { CESIUM_CAPABILITIES } from "./cesium-engine";
-import { MAPBOX_CAPABILITIES } from "./mapbox-engine";
+import {
+  ARCGIS_CAPABILITIES,
+  ARCGIS_DECK_CAPABILITIES,
+  CESIUM_CAPABILITIES,
+  MAPBOX_CAPABILITIES,
+} from "./engine-capabilities";
 import { MAPLIBRE_CAPABILITIES, type MapEngineCapabilities } from "./map-engine";
 
 /**

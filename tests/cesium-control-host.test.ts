@@ -4,11 +4,11 @@ import { parseHTML } from "linkedom";
 import { useAppStore } from "@geolibre/core";
 import type { IControl, Map as MapLibreMap } from "maplibre-gl";
 import { Event as CesiumEvent } from "@cesium/engine";
+import { CesiumControlHost } from "../packages/map/src/cesium-control-host";
 import {
-  CesiumControlHost,
   getPrimaryCesiumControlHost,
   setPrimaryCesiumControlHost,
-} from "../packages/map/src/cesium-control-host";
+} from "../packages/map/src/cesium-primary-state";
 
 const originalDocument = globalThis.document;
 const originalHTMLElement = globalThis.HTMLElement;

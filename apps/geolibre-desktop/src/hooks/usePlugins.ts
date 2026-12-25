@@ -110,7 +110,7 @@ import {
 } from "../lib/plugin-policy";
 import { fetchPluginRegistryShared } from "../lib/plugin-registry";
 import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
-import { CesiumEngine, getPrimaryCesiumControlHost, type MapEngine } from "@geolibre/map";
+import { getPrimaryCesiumControlHost, type CesiumEngine, type MapEngine } from "@geolibre/map";
 import type {
   GeoLibreAppAPI,
   GeoLibreExternalPluginManifest,
@@ -1416,7 +1416,9 @@ const appApiHost: AppApiHost = {
   buildProjectSnapshot: buildProjectEgressSnapshot,
   credentials: pluginCredentialHost,
   i18n,
-  getCesiumScene: (engine) => (engine instanceof CesiumEngine ? engine.getCesiumScene() : null),
+  // Only the Cesium engine has a scene, and its class must not be loaded here to check for it.
+  getCesiumScene: (engine) =>
+    engine && "getCesiumScene" in engine ? (engine as CesiumEngine).getCesiumScene() : null,
   getPrimaryCesiumControlHost,
   addRasterToMap,
   readRasterWindow,

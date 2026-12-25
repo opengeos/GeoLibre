@@ -1,11 +1,11 @@
-import {
-  MapboxCanvas,
-  type MapCanvasIdentifyAllLabels,
-  type MapCanvasIdentifyEditActions,
-  type MapCanvasRasterIdentify,
-  type MapDiagnosticEvent,
-  type MapEngine,
+import type {
+  MapCanvasIdentifyAllLabels,
+  MapCanvasIdentifyEditActions,
+  MapCanvasRasterIdentify,
+  MapDiagnosticEvent,
+  MapEngine,
 } from "@geolibre/map";
+import { MapboxCanvas } from "@geolibre/map/mapbox-canvas";
 import type { ComponentType, ReactElement, RefObject } from "react";
 import { Trans } from "react-i18next";
 import { useMapboxAccessToken } from "../../hooks/useMapboxAccessToken";

@@ -33,7 +33,13 @@ import {
   zoomToRange,
   zoomToSceneRange,
 } from "./cesium-camera";
-import { getPrimaryCesiumControlHost } from "./cesium-control-host";
+import {
+  getPrimaryCesiumControlHost,
+  primaryBuiltInControlState,
+  rememberPrimaryBuiltInControl,
+  resetPrimaryCesiumBuiltInControlState,
+} from "./cesium-primary-state";
+import { CESIUM_CAPABILITIES, CESIUM_PANE_CAPABILITIES } from "./engine-capabilities";
 import { pickDrawingLocation, placeCesiumPin, suspendCesiumNavigation } from "./cesium-drawing";
 import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import { captureEngineImage } from "./map-capture";
@@ -47,7 +53,6 @@ import {
 import type { MapRenderSurface } from "./map-engine";
 import type { ExtentDrawingOptions, MapExtent } from "./map-engine";
 import {
-  CESIUM_SUPPORTED_LAYER_KINDS,
   CesiumLayerSync,
   type CesiumPointCloudBridge,
   type MovingPointFeatureDescription,
@@ -65,66 +70,6 @@ import type {
 } from "./map-engine";
 
 type CesiumNs = typeof import("@cesium/engine");
-
-/**
- * What the globe can do (issue #2260).
- *
- * The `false` flags are not "not yet wired" — they are the operations
- * Cesium has no equivalent for, or that this engine deliberately does not claim:
- *
- * - `styleSpec` / `nativeMapInstance`: Cesium draws imagery layers and
- *   primitives, not a Mapbox Style document, and there is no `maplibregl.Map`
- *   behind it. Everything that edits paint properties or reads the MapLibre
- *   canvas stays 2D-only.
- * - `customLayers` / `deckOverlay`: a MapLibre `CustomLayerInterface` is a
- *   callback into MapLibre's own WebGL pass, and deck.gl's `MapboxOverlay` is
- *   the same shape; neither has a Cesium interop.
- *
- * `terrain: true` is the flag worth noting in the other direction — terrain is
- * native on the globe, and the old `primaryRenderer === "cesium"` gates disabled
- * it anyway.
- */
-export const CESIUM_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  styleSpec: false,
-  nativeMapInstance: false,
-  customLayers: false,
-  deckOverlay: false,
-  terrain: true,
-  picking: true,
-  onMapDrawing: true,
-  domControls: true,
-  // A globe: screen-space boxes break past the limb, and the 2D projection
-  // preference has no flat mode here to map onto.
-  screenOverlays: false,
-  flatProjection: false,
-  terrainSource: true,
-  ionTerrain: true,
-  // Zarr cubes, KML/KMZ, CZML and ion assets load through the globe's own
-  // imagery and data-source loaders.
-  nativeZarr: true,
-  nativeDataSources: true,
-  deferredEngineReady: false,
-  measureTool: true,
-  // Side labels are a MapLibre/Mapbox symbol layer; the globe has no analogue yet.
-  edgeLengthLabels: false,
-  // The globe's hover tip does not take part in pin and compare yet.
-  featureCompare: false,
-  controlLayerPanels: true,
-  supportedLayerKinds: CESIUM_SUPPORTED_LAYER_KINDS,
-});
-
-/**
- * Capabilities of a globe rendered as a **grid pane** rather than the primary
- * map area.
- *
- * Identical to {@link CESIUM_CAPABILITIES} except for `domControls`: the
- * control host is a singleton owned by the primary globe, so a pane has nowhere
- * to mount an `IControl`.
- */
-export const CESIUM_PANE_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  ...CESIUM_CAPABILITIES,
-  domControls: false,
-});
 
 /**
  * Coerce a preference zoom into MapLibre's [0, 24] range, falling back to
@@ -279,49 +224,7 @@ export interface CesiumEngineOptions {
  * engines legitimately do differently, which is why `MapEngine` does not declare
  * it.
  */
-/**
- * The visibility and corner each of the primary globe's built-in controls
- * was last given, kept outside the engine because the engine does not
- * outlive the globe: a renderer swap away from Cesium and back destroys the
- * viewer, the control host, and the engine with them, while the Controls menu
- * and any plugin that moved a control keep their state. The next mount reads
- * this in {@link CesiumEngine.registerBuiltInControl} so a hidden control is
- * never mounted and a moved one lands in its corner, without waiting for the
- * menu to replay its checkboxes.
- *
- * A best-effort seed, not the authority: the menu still replays visibility
- * once the engine is ready, so a state that went stale while MapLibre was the
- * primary renderer (a new project resets the menu's checkboxes through
- * whichever engine is live) is corrected on that replay.
- */
-const primaryBuiltInControlState = new Map<
-  BuiltInMapControl,
-  { visible?: boolean; position?: maplibregl.ControlPosition }
->();
-
-function rememberPrimaryBuiltInControl(
-  control: BuiltInMapControl,
-  state: { visible?: boolean; position?: maplibregl.ControlPosition },
-): void {
-  primaryBuiltInControlState.set(control, {
-    ...primaryBuiltInControlState.get(control),
-    ...state,
-  });
-}
-
-/**
- * Forget every remembered control state, so the next globe mounts its
- * controls visible at top-right.
- *
- * A new project resets the built-in controls through whichever engine is
- * live, which never reaches this record while MapLibre is the primary
- * renderer; the app calls this alongside that reset so a corner from the
- * previous project cannot follow the user into the new one. Tests, which
- * share the module, call it between cases.
- */
-export function resetPrimaryCesiumBuiltInControlState(): void {
-  primaryBuiltInControlState.clear();
-}
+export { CESIUM_CAPABILITIES, CESIUM_PANE_CAPABILITIES, resetPrimaryCesiumBuiltInControlState };
 
 export class CesiumEngine implements MapEngine {
   readonly kind = "cesium" as const;

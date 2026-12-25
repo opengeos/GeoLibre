@@ -1,9 +1,5 @@
-import {
-  CesiumCanvas,
-  type CesiumWidgetControlLabels,
-  type MapDiagnosticEvent,
-  type MapEngine,
-} from "@geolibre/map";
+import type { CesiumWidgetControlLabels, MapDiagnosticEvent, MapEngine } from "@geolibre/map";
+import { CesiumCanvas } from "@geolibre/map/cesium-canvas";
 import { useEffect, useMemo, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { popupRankLabels } from "../../hooks/desktop-shell/useIdentifyAllLabels";

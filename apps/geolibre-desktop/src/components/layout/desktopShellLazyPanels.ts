@@ -21,6 +21,11 @@ export const PrimaryCesiumCanvas = deferredComponent(() =>
   import("./PrimaryCesiumCanvas").then((module) => module.PrimaryCesiumCanvas),
 );
 
+/** The globe of a grid pane, which has none of the primary map's controls. */
+export const PaneCesiumCanvas = deferredComponent(() =>
+  import("@geolibre/map/cesium-canvas").then((module) => module.CesiumCanvas),
+);
+
 export const OgcProcessesDialog = lazy(() =>
   import("../processing/OgcProcessesDialog")
     .then((module) => ({ default: module.OgcProcessesDialog }))

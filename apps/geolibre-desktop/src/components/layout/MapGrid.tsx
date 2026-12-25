@@ -12,7 +12,6 @@ import {
 } from "@geolibre/core";
 import {
   arcgisSceneMode,
-  CesiumCanvas,
   isArcgisSupportedLayer,
   isCesiumSupportedLayerType,
   isMapboxSupportedLayer,
@@ -54,7 +53,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { SectionErrorBoundary } from "../common/error-boundaries";
 import { CesiumTokenHint } from "./CesiumTokenHint";
-import { PrimaryArcgisCanvas, PrimaryMapboxCanvas } from "./desktopShellLazyPanels";
+import {
+  PaneCesiumCanvas,
+  PrimaryArcgisCanvas,
+  PrimaryMapboxCanvas,
+} from "./desktopShellLazyPanels";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
 
@@ -214,7 +217,7 @@ function SecondaryMapPane({ viewId, index, cesiumToken }: SecondaryMapPaneProps)
           // the globe: `Cesium.Ion.defaultAccessToken` is applied once at viewer
           // creation, so without a remount a swapped (e.g. corrected) token would
           // never take effect on an already-mounted pane.
-          <CesiumCanvas key={cesiumToken} viewId={viewId} ionToken={cesiumToken} />
+          <PaneCesiumCanvas key={cesiumToken} viewId={viewId} ionToken={cesiumToken} />
         ) : (
           <SecondaryMapCanvas viewId={viewId} createLayerMirror={createPaneRasterMirror} />
         )}

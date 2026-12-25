@@ -43,11 +43,7 @@ import {
   DEFAULT_MAPBOX_TEXT_FONT,
   type MapboxLayerPlan,
 } from "./gl-style-compiler";
-import {
-  isInternalMapboxLayer,
-  isMapboxPluginLayer,
-  MAPBOX_SUPPORTED_LAYER_KINDS,
-} from "./mapbox-layers";
+import { isInternalMapboxLayer, isMapboxPluginLayer } from "./mapbox-layers";
 import {
   BASEMAP_LABEL_KEY,
   clearLayerLabels,
@@ -88,37 +84,11 @@ import {
   terrainSourceDisplayName,
   type CogDemSourceRegistration,
 } from "./cog-dem-source";
+import { MAPBOX_CAPABILITIES } from "./engine-capabilities";
 import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
 import { removeUnusedValueArrowImages } from "./value-arrows";
 
-export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  styleSpec: true,
-  nativeMapInstance: false,
-  customLayers: false,
-  // `@deck.gl/mapbox` targets mapbox-gl natively: the shared interleaved
-  // overlay binds to the Mapbox map through `getMapboxMap`, which is how 3D
-  // Tiles, LiDAR, Deck.gl Layers and DuckDB query results draw here.
-  deckOverlay: true,
-  terrain: true,
-  picking: true,
-  onMapDrawing: true,
-  domControls: true,
-  screenOverlays: true,
-  flatProjection: true,
-  // Custom COG DEMs are served to mapbox-gl's `raster-dem` source as Terrarium
-  // PNG tiles via the async `transformRequest` hook in `mapbox-cog-terrain.ts`.
-  terrainSource: true,
-  ionTerrain: false,
-  nativeZarr: false,
-  nativeDataSources: false,
-  // The engine is published after the initial style loads.
-  deferredEngineReady: true,
-  measureTool: true,
-  edgeLengthLabels: true,
-  featureCompare: true,
-  controlLayerPanels: true,
-  supportedLayerKinds: MAPBOX_SUPPORTED_LAYER_KINDS,
-});
+export { MAPBOX_CAPABILITIES };
 
 const BLANK_BACKGROUND_LAYER_ID = "geolibre-blank-background";
 

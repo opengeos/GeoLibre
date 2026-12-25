@@ -6,10 +6,8 @@ import {
   CesiumEngine,
   resetPrimaryCesiumBuiltInControlState,
 } from "../packages/map/src/cesium-engine";
-import {
-  CesiumControlHost,
-  setPrimaryCesiumControlHost,
-} from "../packages/map/src/cesium-control-host";
+import { CesiumControlHost } from "../packages/map/src/cesium-control-host";
+import { setPrimaryCesiumControlHost } from "../packages/map/src/cesium-primary-state";
 import { LAYER_CONTROL_SELECTOR } from "../packages/map/src/layer-control-host";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 

@@ -1,11 +1,11 @@
-import {
-  ArcgisCanvas,
-  type ArcgisEngineMessages,
-  type MapCanvasIdentifyAllLabels,
-  type MapCanvasRasterIdentify,
-  type MapDiagnosticEvent,
-  type MapEngine,
+import type {
+  ArcgisEngineMessages,
+  MapCanvasIdentifyAllLabels,
+  MapCanvasRasterIdentify,
+  MapDiagnosticEvent,
+  MapEngine,
 } from "@geolibre/map";
+import { ArcgisCanvas } from "@geolibre/map/arcgis-canvas";
 import { useMemo, type ComponentType, type ReactElement, type RefObject } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useArcgisApiKey } from "../../hooks/useArcgisApiKey";
