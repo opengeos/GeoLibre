@@ -202,8 +202,8 @@ describe("buildAutoLegend — vector layers", () => {
     assert.deepEqual(
       drawn.rows.map((row) => [row.label, row.size, row.caption, row.generated]),
       [
-        ["10", 24, "Arrows · count", true],
-        ["5", 12, undefined, true],
+        ["10", 25, "Arrows · count", true],
+        ["5", 13, undefined, true],
       ],
     );
     assert.ok(drawn.rows.every((row) => row.marker?.shape === "custom" && row.marker.svg));
@@ -225,9 +225,10 @@ describe("buildAutoLegend — vector layers", () => {
       config(),
       { ...EN, maxArrowLength: 99 },
     );
+    // Half of 99 and 49.5 pixels, and the light edge.
     assert.deepEqual(
       capped.rows.map((row) => row.size),
-      [49.5, 24.75],
+      [50.5, 25.75],
     );
   });
 

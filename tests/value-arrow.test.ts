@@ -147,14 +147,15 @@ describe("arrow shape", () => {
     }
   });
 
-  it("fills the image from edge to edge in a legend", () => {
+  it("fills the image in a legend, with room for its light edge", () => {
     const svg = valueArrowSvg(48, 3, "#2563eb", 60);
-    assert.match(svg, /width="48" height="48" viewBox="-24 -24 48 48"/);
+    assert.match(svg, /width="50" height="50" viewBox="-25 -25 50 50"/);
     assert.match(svg, /rotate\(60\)/);
     assert.match(svg, /fill="#2563eb"/);
     const ys = polygonPoints(svg).map(([, y]) => y);
     assert.deepEqual([Math.min(...ys), Math.max(...ys)], [-24, 24]);
-    assert.doesNotMatch(svg, /stroke/);
+    // A dark arrow would be lost on the legend of the dark theme.
+    assert.match(svg, /stroke="rgba\(255,255,255,0\.9\)" stroke-width="2"/);
   });
 
   it("keeps its tail in the middle of the image on a map", () => {

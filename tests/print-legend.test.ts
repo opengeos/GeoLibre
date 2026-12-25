@@ -150,12 +150,12 @@ describe("buildLegend geometry generators", () => {
       DEFAULT_LAYER_STYLE.geometryGeneratorArrowPositiveColor,
       DEFAULT_LAYER_STYLE.geometryGeneratorArrowNegativeColor,
     ];
-    // `size` is half the drawn length. -35 is past the scale, 20 is on it.
+    // `size` is half the drawn length and the light edge. -35 is past the scale, 20 is on it.
     assert.deepEqual(legendOf([20, 3, -35]), [
-      ["Frecce (change): 20", 20, up, 60],
-      ["Frecce (change): 10", 10, up, 60],
-      ["Frecce (change): -10", 10, down, -60],
-      ["Frecce (change): ≤ -20", 20, down, -60],
+      ["Frecce (change): 20", 21, up, 60],
+      ["Frecce (change): 10", 11, up, 60],
+      ["Frecce (change): -10", 11, down, -60],
+      ["Frecce (change): ≤ -20", 21, down, -60],
     ]);
     // Only the signs the map draws; 0.01 is too small for an arrow.
     assert.deepEqual(
@@ -1270,9 +1270,10 @@ describe("print legend follows the on-map Legend panel's class names (#3471)", (
       ],
       { maxArrowLength: 99 },
     );
+    // Half of 99 and 49.5 pixels, and the light edge.
     assert.deepEqual(
       capped[0].swatches.slice(1).map((swatch) => swatch.size),
-      [49.5, 24.75],
+      [50.5, 25.75],
     );
 
     const graduatedArrow = makeLayer({
