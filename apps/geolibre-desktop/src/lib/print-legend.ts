@@ -384,7 +384,9 @@ function valueArrowSwatches(
   maxArrowLength?: number,
 ): LegendSwatch[] {
   const maxLength =
-    maxArrowLength !== undefined ? Math.min(settings.maxLength, maxArrowLength) : settings.maxLength;
+    maxArrowLength !== undefined
+      ? Math.min(settings.maxLength, maxArrowLength)
+      : settings.maxLength;
   const values = points.features
     .map((point) => point.properties?.[VALUE_ARROW_VALUE_PROPERTY] as number)
     .filter((value) => valueArrowStep(settings, value) > 0);
