@@ -87,6 +87,7 @@ import {
   publicationIntent,
   publishedEntries,
   publishWarningId,
+  geoLensDatasetTitle,
   GeoLensPublishUnknownOutcomeError,
   runGeoLensPublish,
   type GeoLensPublishPlan,
@@ -267,6 +268,7 @@ export interface GeoLensLabels {
   ) => string;
   publishWarningsHeading: (count: number) => string;
   publishWarningTheMap: string;
+  publishWarningAlsoFor: (names: string) => string;
   publishWarningsStopped: string;
   publishWarningsBeforeMap: string;
   publishLateWarnings: (count: number) => string;
@@ -481,6 +483,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishMessage: (code, name, message, fix) =>
     `${code}: ${name ? `${name}: ` : ""}${message}${fix ? ` ${fix}` : ""}`,
   publishWarningTheMap: "the map",
+  publishWarningAlsoFor: (names) => `The same applies to: ${names}.`,
   publishWarningsHeading: (count) =>
     `${count} warning${count === 1 ? "" : "s"} from GeoLens to review`,
   publishWarningsStopped: "Nothing was published yet. Review the warnings below.",
@@ -2171,6 +2174,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let drawn = "";
   /** The list as it was for the run whose warnings are shown, or as the user changed it since. */
   let warnedList = "";
+  /** That run's map name, description and tags, or the ones the user was last asked to check. */
+  let warnedDetails = "";
 
   const renderPlan = (): void => {
     const plan = currentPlan();
@@ -2294,7 +2299,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   ): HTMLElement => {
     const alike = new Map<string, GeoLensPublishWarning[]>();
     for (const warning of warnings) {
-      const item = warning.name === null ? `The map '${mapName}'` : `'${warning.name}'`;
+      const item =
+        warning.name === null ? `The map '${mapName}'` : `'${geoLensDatasetTitle(warning.name)}'`;
       const id = JSON.stringify([warning.code, warning.message.replace(item, ""), warning.fix]);
       alike.set(id, [...(alike.get(id) ?? []), warning]);
     }
@@ -2305,12 +2311,13 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     box.tabIndex = -1;
     const list = el("ul", "margin:0;padding-inline-start:16px;");
     for (const same of alike.values()) {
-      const [{ code, name, message, fix }] = same;
-      const names =
-        same.length > 1
-          ? same.map((warning) => warning.name ?? labels.publishWarningTheMap).join(", ")
-          : name;
-      list.append(el("li", CSS.hint, labels.publishMessage(code, names, message, fix)));
+      // The message quotes the first item only, so the others are named after it.
+      const [{ code, name, message, fix }, ...others] = same;
+      const names = others.map((other) => other.name ?? labels.publishWarningTheMap).join(", ");
+      const text = labels.publishMessage(code, name, message, fix);
+      list.append(
+        el("li", CSS.hint, names ? `${text} ${labels.publishWarningAlsoFor(names)}` : text),
+      );
     }
     const accept = button(
       labels.publishAcceptWarnings,
@@ -2437,19 +2444,27 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const run = async (dryRun: boolean, acceptedWarnings?: ReadonlySet<string>): Promise<void> => {
     if (!client || busy || blockedReason()) return;
     const plan = currentPlan();
+    // A project renamed since the last redraw changes the name that is sent.
+    if (plan) syncName(plan);
+    const mapName = nameInput.value.trim();
+    const description = descriptionInput.value.trim();
+    const tags = chosenTags();
+    const details = JSON.stringify([mapName, description, tags]);
     // The list redraws a moment after a change, and later while changes keep
     // coming. A layer added, shown or renamed since must be seen before it is sent.
     // Warnings are accepted for the layers and settings they were given for.
-    if (listed(plan) !== drawn || (acceptedWarnings && drawn !== warnedList)) {
+    if (
+      listed(plan) !== drawn ||
+      (acceptedWarnings && (drawn !== warnedList || details !== warnedDetails))
+    ) {
       renderPlan();
       warnedList = drawn;
+      warnedDetails = details;
       errorLine.textContent = "";
       status.textContent = labels.publishListChanged;
       return;
     }
     if (!plan || publishedEntries(plan).length === 0) return;
-    syncName(plan);
-    const mapName = nameInput.value.trim();
     if (plan.previous?.mapKey && !mapName) {
       // The outcome of an earlier run would read as this one's.
       status.textContent = "";
@@ -2458,8 +2473,6 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       nameInput.reportValidity();
       return;
     }
-    const description = descriptionInput.value.trim();
-    const tags = chosenTags();
     const tagsProblem = tagsError();
     if (tagsProblem) {
       status.textContent = "";
@@ -2478,6 +2491,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       return;
     }
     warnedList = drawn;
+    warnedDetails = details;
     let review: HTMLElement | null = null;
     const controller = new AbortController();
     setBusy(controller);

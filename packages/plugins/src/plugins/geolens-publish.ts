@@ -1314,6 +1314,13 @@ export interface GeoLensManifestOptions {
   clientVersion: string;
 }
 
+const MAX_DATASET_TITLE = 500;
+
+/** The title a layer's dataset is sent with, which GeoLens quotes in its messages. */
+export function geoLensDatasetTitle(layerName: string): string {
+  return layerName.slice(0, MAX_DATASET_TITLE) || "Layer";
+}
+
 /** Assemble the manifest request for a plan. */
 export function buildGeoLensManifest(
   plan: GeoLensPublishPlan,
@@ -1336,7 +1343,7 @@ export function buildGeoLensManifest(
           ? [
               {
                 key: entry.datasetKey,
-                title: entry.name.slice(0, 500) || "Layer",
+                title: geoLensDatasetTitle(entry.name),
                 sources: [options.sources[entry.datasetKey]] as [GeoLensManifestSource],
                 publication: { intent: options.intent },
                 ...(options.visibility ? { visibility: options.visibility } : {}),

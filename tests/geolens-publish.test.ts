@@ -1332,8 +1332,9 @@ describe("warnings before a publish", () => {
     assert.equal(acceptButton(), undefined);
   });
 
-  for (const differs of ["item", "text", "fix"]) {
-    it(`lists a warning ${differs === "item" ? "once" : "for each item"} when the ${differs} differs`, async (t) => {
+  for (const differs of ["item", "long item", "text", "fix"]) {
+    const once = differs.endsWith("item");
+    it(`lists a warning ${once ? "once" : "for each item"} when the ${differs} differs`, async (t) => {
       const fix = "Continue, or keep the current level.";
       const mapAudience = differs === "text" ? "signed-in users" : "everyone";
       const mapFix = differs === "fix" ? "Continue, or ask an administrator." : fix;
@@ -1370,21 +1371,22 @@ describe("warnings before a publish", () => {
           };
         },
       );
-      useAppStore.setState({ layers: [layer()] });
-      const { name } = layer();
+      const name = differs === "long item" ? "x".repeat(501) : layer().name;
+      useAppStore.setState({ layers: [layer({ name })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes(name)));
       panel.type("Cities");
       panel.publish();
       await t.waitFor(() => assert.ok(acceptButton()));
-      const first = `'${name}' will be visible to everyone, more people than now.`;
-      const names = `${name}, ${labels.publishWarningTheMap}`;
+      const first = `'${name.slice(0, 500)}' will be visible to everyone, more people than now.`;
       const second = `The map 'Cities' will be visible to ${mapAudience}, more people than now.`;
-      const expected =
-        differs === "item"
-          ? [labels.publishMessage("A057", names, first, fix)]
-          : [
-              labels.publishMessage("A057", name, first, fix),
-              labels.publishMessage("A057", null, second, mapFix),
-            ];
+      const expected = once
+        ? [
+            `${labels.publishMessage("A057", name, first, fix)} ${labels.publishWarningAlsoFor(labels.publishWarningTheMap)}`,
+          ]
+        : [
+            labels.publishMessage("A057", name, first, fix),
+            labels.publishMessage("A057", null, second, mapFix),
+          ];
       assert.deepEqual(listedWarnings(), expected);
       const heading = labels.publishWarningsHeading(expected.length);
       assert.equal(acceptButton()!.closest('[role="group"]')!.getAttribute("aria-label"), heading);
@@ -1425,9 +1427,9 @@ describe("warnings before a publish", () => {
       const panel = await publishPanel(t, answer, undefined, answer);
       const scrolled: (string | null)[] = [];
       const { prototype } = (document.defaultView as unknown as typeof window).Element;
-      prototype.scrollIntoView = function (this: Element) {
+      t.mock.method(prototype, "scrollIntoView", function (this: Element) {
         scrolled.push(this.textContent);
-      };
+      });
       const elsewhere = document.createElement("input");
       document.body.append(elsewhere);
       panel.publish();
@@ -1452,7 +1454,7 @@ describe("warnings before a publish", () => {
     const panel = await publishPanel(t, refuse, undefined, refuse);
     let scrolled = 0;
     const { prototype } = (document.defaultView as unknown as typeof window).Element;
-    prototype.scrollIntoView = () => void scrolled++;
+    t.mock.method(prototype, "scrollIntoView", () => void scrolled++);
     for (const label of [labels.publishRun, labels.publishDryRun]) {
       panel.click(label);
       await t.waitFor(() => assert.equal(panel.name.disabled, false));
@@ -2684,6 +2686,51 @@ describe("the description and tags", () => {
     const renamed = await publish("", "Paths");
     assert.ok(renamed.includes("Paths: not published"));
     assert.ok(!renamed.includes(labels.publishLayerTagsNotAdded("Paths")), "no tags were sent");
+  });
+
+  it("asks to check the settings when the name, description or tags changed after the warnings", async (t) => {
+    const panel = await publishPanel(
+      t,
+      saved,
+      undefined,
+      mapAnswer(() => [wider]),
+    );
+    panel.publish();
+    await t.waitFor(() => assert.ok(acceptButton()));
+    for (const change of [
+      () => (field(labels.publishTags).value = "parks"),
+      () => (field(labels.publishDescription).value = "Parks by district"),
+      // The map name follows the project's name until someone edits it.
+      () => useAppStore.setState({ projectName: "Town parks" }),
+      () => panel.type("City parks"),
+    ]) {
+      change();
+      const sent = panel.calls.length;
+      acceptButton()!.click();
+      assert.equal(panel.name.disabled, false, "no run started");
+      assert.equal(panel.calls.length, sent);
+      assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    }
+    acceptButton()!.click();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+    assert.equal(panel.maps()[0].description, "Parks by district");
+    assert.equal(panel.maps()[0].name, "City parks");
+  });
+
+  it("publishes at once when none of them changed after the warnings", async (t) => {
+    const panel = await publishPanel(
+      t,
+      saved,
+      undefined,
+      mapAnswer(() => [wider]),
+    );
+    field(labels.publishTags).value = "parks";
+    field(labels.publishDescription).value = "Parks by district";
+    panel.type("City parks");
+    panel.publish();
+    await t.waitFor(() => assert.ok(acceptButton()));
+    acceptButton()!.click();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
   });
 
   it("forgets both when another project opens", async (t) => {
