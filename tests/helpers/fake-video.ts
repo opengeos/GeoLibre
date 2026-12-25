@@ -109,7 +109,7 @@ export function createFakeMediaRecorder(log: FakeRecorder[], failStart = () => f
 
 /**
  * WebCodecs globals whose encoder makes a tiny chunk of every frame, so the real
- * muxer writes a file with one packet per frame. While `stuck` it takes no more
+ * MP4 writer writes a file with one packet per frame. While `stuck` it takes no more
  * frames and never finishes. Assign them to `globalThis`.
  */
 export function createFakeWebCodecs(
@@ -117,25 +117,11 @@ export function createFakeWebCodecs(
   stuck = () => false,
 ) {
   class VideoFrame {
-    readonly codedWidth: number;
-    readonly codedHeight: number;
-    readonly displayWidth: number;
-    readonly displayHeight: number;
     readonly timestamp: number;
     readonly duration: number;
-    readonly format = "RGBA";
-    readonly colorSpace = { toJSON: () => ({}) };
-    constructor(
-      canvas: { width: number; height: number },
-      init: { timestamp: number; duration: number },
-    ) {
-      this.codedWidth = this.displayWidth = canvas.width;
-      this.codedHeight = this.displayHeight = canvas.height;
+    constructor(_canvas: unknown, init: { timestamp: number; duration: number }) {
       this.timestamp = init.timestamp;
       this.duration = init.duration;
-    }
-    clone() {
-      return this;
     }
     close() {}
   }
@@ -162,7 +148,6 @@ export function createFakeWebCodecs(
     private config: { codec: string; width: number; height: number } | null = null;
     constructor(private readonly init: { output: (chunk: unknown, meta: unknown) => void }) {}
     addEventListener() {}
-    removeEventListener() {}
     configure(config: { codec: string; width: number; height: number }) {
       this.config = config;
       this.state = "configured";

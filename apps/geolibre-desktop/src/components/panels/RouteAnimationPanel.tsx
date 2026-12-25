@@ -114,9 +114,11 @@ import { resolveLayerGeojson } from "../../lib/vector-export";
 // module load rather than re-running the MediaRecorder checks on every render.
 const VIDEO_SUPPORTED = isRouteVideoSupported();
 const VIDEO_MIME = pickRouteVideoMimeType();
-// Which container the browser will actually produce, so the button can honestly
-// say "MP4" or fall back to "WebM" (Firefox can't encode MP4 via MediaRecorder).
-const VIDEO_EXTENSION = VIDEO_MIME ? videoExtensionForMime(VIDEO_MIME) : "mp4";
+// Which container the browser will produce, so the button can honestly say "MP4" or
+// fall back to "WebM". With WebCodecs the export writes the MP4 file itself; without
+// it the browser does, and not every MediaRecorder can (Firefox).
+const VIDEO_EXTENSION =
+  VIDEO_MIME && typeof VideoEncoder === "undefined" ? videoExtensionForMime(VIDEO_MIME) : "mp4";
 
 /** The aircraft chips, in display order, with their icon and catalog label key. */
 const AIRCRAFT_OPTIONS = [

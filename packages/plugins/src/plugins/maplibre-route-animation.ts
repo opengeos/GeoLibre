@@ -44,7 +44,7 @@ import {
   captureRenderScale,
   coverCropRect,
 } from "./canvas-video";
-import type { RouteFrameEncoder } from "./route-video-encoder";
+import { type RouteFrameEncoder, createRouteFrameEncoder } from "./route-video-encoder";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer, type RouteModelDeckOptions } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
@@ -1965,20 +1965,18 @@ export interface RecordRouteAnimationOptions {
 
 /**
  * An encoder that takes the canvas frame by frame, or null where the browser has
- * none for its size. Its code is only loaded here, for the first export.
+ * none for its size.
  */
 async function loadFrameEncoder(
   canvas: HTMLCanvasElement,
-  extension: "mp4" | "webm",
   fps: number,
   bitsPerSecond: number,
 ): Promise<RouteFrameEncoder | null> {
   if (typeof VideoEncoder === "undefined") return null;
   try {
-    const { createRouteFrameEncoder } = await import("./route-video-encoder");
-    return await createRouteFrameEncoder(canvas, extension, fps, bitsPerSecond);
+    return await createRouteFrameEncoder(canvas, fps, bitsPerSecond);
   } catch (error) {
-    // The code could not be loaded, or the browser refused the format after all.
+    // The browser refused the format after all.
     console.warn("Recording the route live instead of frame by frame", error);
     return null;
   }
@@ -2241,7 +2239,7 @@ export async function recordRouteAnimation({
   try {
     // Loading the encoder leaves time to cancel. Stop does not wait for a slow
     // load: an encoder that still arrives after it is released.
-    const loading = loadFrameEncoder(canvas, extension, fps, bitsPerSecond);
+    const loading = loadFrameEncoder(canvas, fps, bitsPerSecond);
     encoder = await Promise.race([loading, interrupted.then(() => null)]);
     if (cancelledWhileWaiting()) {
       void loading.then((late) => late?.cancel());
@@ -2292,7 +2290,7 @@ export async function recordRouteAnimation({
     // listeners are still attached here: release them on every exit path.
     cleanUpPlayed();
     recorder?.stop();
-    if (!passed) void encoder?.cancel();
+    if (!passed) encoder?.cancel();
     activeEngine.setStepped(false);
     // Restore the user's original playback position and flags, but not into
     // another project opened meanwhile.
@@ -2301,11 +2299,12 @@ export async function recordRouteAnimation({
     }
   }
 
-  const file = await withStopTimeout(encoder ? encoder.finish() : recorder!.finished);
+  if (!encoder) return { blob: await withStopTimeout(recorder!.finished), mimeType, extension };
+  const file = await withStopTimeout(encoder.finish());
   // The encoder's file names its codec. Saving and sharing go by the plain
   // container type, as in a live recording, so the codec goes in `mimeType` only.
-  const blob = encoder ? file.slice(0, file.size, `video/${extension}`) : file;
-  return { blob, mimeType: encoder ? file.type : mimeType, extension };
+  const blob = file.slice(0, file.size, "video/mp4");
+  return { blob, mimeType: file.type, extension: "mp4" };
 }
 
 export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
