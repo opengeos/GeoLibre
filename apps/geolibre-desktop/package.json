@@ -87,7 +87,7 @@
     "maplibre-gl-duckdb": "^0.2.4",
     "maplibre-gl-earth-engine": "^0.4.2",
     "maplibre-gl-enviroatlas": "^0.1.1",
-    "maplibre-gl-esri-wayback": "^0.2.2",
+    "maplibre-gl-esri-wayback": "^0.3.0",
     "maplibre-gl-fema-wms": "^0.1.2",
     "maplibre-gl-geo-editor": "^0.13.0",
     "maplibre-gl-geoagent": "^0.6.1",

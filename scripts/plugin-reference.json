@@ -188,7 +188,7 @@
     "description": "A basemap gallery for switching the background map, from the same catalog as the Change background dialog."
   },
   "maplibre-gl-esri-wayback": {
-    "description": "Browse historical aerial and satellite imagery (Esri World Imagery Wayback) for a location."
+    "description": "Browse historical aerial and satellite imagery (Esri World Imagery Wayback) for a location. Turn on **Only versions with local changes** to label and sort the timeline by when the imagery at the map center was acquired."
   },
   "maplibre-gl-time-slider": {
     "description": "Filter a temporal layer by a date or number field, or step a time-enabled raster or Zarr cube through its time axis."

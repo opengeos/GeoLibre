@@ -161,7 +161,7 @@ under `packages/plugins/src/plugins/`.
 | Earthdata GIS | `gis.earthdata.nasa.gov` | Direct |
 | Earth Engine, GeoAgent | Google hosts listed under Earth Engine above; GeoAgent also calls the LLM provider the user configures | Direct |
 | EnviroAtlas | `enviroatlas.epa.gov` | Direct |
-| Historical Imagery (Esri Wayback) | `s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com`, `wayback.maptiles.arcgis.com` | Direct |
+| Historical Imagery (Esri Wayback) | `s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com`, `wayback.maptiles.arcgis.com`, `metadata.maptiles.arcgis.com` | Direct |
 | FEMA flood hazard | `hazards.fema.gov` | Direct |
 | DuckDB | `data.source.coop` (sample database), `extensions.duckdb.org`, `cdn.jsdelivr.net` (the plugin's own DuckDB engine) | Direct |
 | Fields of the World | `data.source.coop` | Direct |

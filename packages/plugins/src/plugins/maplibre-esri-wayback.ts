@@ -1,14 +1,21 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  useAppStore,
+  withoutHistory,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import {
   DEFAULT_LAYER_ID,
   DEFAULT_SOURCE_ID,
   EsriWaybackControl,
   PERSISTENT_LAYER_PREFIX,
+  formatAcquisitionDate,
   getPersistentWaybackLayerId,
   type EsriWaybackControlEventHandler,
   type EsriWaybackControlOptions,
   type EsriWaybackRelease,
+  type EsriWaybackState,
 } from "maplibre-gl-esri-wayback";
 import type { LayerSpecification } from "maplibre-gl";
 import { pluginDisplayTitle } from "../plugin-i18n";
@@ -96,9 +103,14 @@ function releaseControl(): void {
   esriWaybackControl = null;
 }
 
-function attachStoreSync(control: EsriWaybackControl): void {
+/** Mirror the control's Wayback layers into the store. Exported for tests. */
+export function attachStoreSync(control: EsriWaybackControl): void {
   releaseChangeHandler = () => syncCurrentWaybackLayer(control);
-  stateChangeHandler = () => syncPersistentWaybackLayers(control);
+  stateChangeHandler = () => {
+    // Acquisition dates arrive after the release was selected.
+    syncCurrentWaybackAcquisitionDate(control);
+    syncPersistentWaybackLayers(control);
+  };
   control.on("releasechange", releaseChangeHandler);
   control.on("statechange", stateChangeHandler);
 }
@@ -138,10 +150,54 @@ function applyWaybackAttribution(map: WaybackMap, sourceId: string): void {
 
 function syncCurrentWaybackLayer(control: EsriWaybackControl | null): void {
   const map = control?.getMap();
-  const release = control?.getState().selectedRelease;
-  if (!map?.getLayer(DEFAULT_LAYER_ID) || !release) return;
+  const state = control?.getState();
+  const release = state?.selectedRelease;
+  if (!map?.getLayer(DEFAULT_LAYER_ID) || !state || !release) return;
   applyWaybackAttribution(map, DEFAULT_SOURCE_ID);
-  addOrUpdateWaybackStoreLayer(createCurrentWaybackStoreLayer(release));
+  addOrUpdateWaybackStoreLayer(
+    createCurrentWaybackStoreLayer(release, acquisitionDateLabel(state, release)),
+  );
+}
+
+/**
+ * Bring the current layer's acquisition date up to date with the control. The
+ * date describes the map center, so it changes as the map moves; these
+ * background updates stay out of the undo history.
+ */
+function syncCurrentWaybackAcquisitionDate(control: EsriWaybackControl): void {
+  const state = control.getState();
+  const release = state.selectedRelease;
+  const layer = useAppStore.getState().layers.find((item) => item.id === DEFAULT_LAYER_ID);
+  if (!release || layer?.metadata.waybackReleaseNumber !== release.releaseNum) return;
+
+  const acquisitionDate = acquisitionDateLabel(state, release);
+  // Keep the last known date until the new lookup settles, so the name does not flicker.
+  if (!acquisitionDate && (state.localChangesLoading || state.acquisitionDatesLoading)) return;
+  if (layer.metadata.waybackAcquisitionDate === acquisitionDate) return;
+  withoutHistory(() =>
+    addOrUpdateWaybackStoreLayer(createCurrentWaybackStoreLayer(release, acquisitionDate)),
+  );
+}
+
+/** The `YYYY-MM-DD` acquisition date of a release at the map center, if known. */
+function acquisitionDateLabel(
+  state: EsriWaybackState,
+  release: EsriWaybackRelease,
+): string | undefined {
+  const date = state.acquisitionDates[release.releaseNum];
+  return date ? formatAcquisitionDate(date) : undefined;
+}
+
+/**
+ * Name a Wayback layer after its release, plus when its imagery was acquired.
+ *
+ * @param releaseDate - Release date label.
+ * @param acquisitionDate - Acquisition date label, when known.
+ * @returns The layer name.
+ */
+function waybackLayerName(releaseDate: unknown, acquisitionDate?: unknown): string {
+  const name = `Esri Wayback ${releaseDate}`;
+  return acquisitionDate ? `${name} (acquired ${acquisitionDate})` : name;
 }
 
 function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
@@ -158,7 +214,15 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
     const release = state.releases.find(
       (item) => getPersistentWaybackLayerId(item) === styleLayer.id,
     );
-    addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release));
+    // Record the date the layer was added with: later ones describe wherever the
+    // map has moved to since.
+    const existing = useAppStore.getState().layers.find((item) => item.id === styleLayer.id);
+    const acquisitionDate = existing
+      ? (existing.metadata.waybackAcquisitionDate as string | undefined)
+      : release && acquisitionDateLabel(state, release);
+    addOrUpdateWaybackStoreLayer(
+      createPersistentWaybackStoreLayer(styleLayer, release, acquisitionDate),
+    );
   }
 
   const store = useAppStore.getState();
@@ -182,11 +246,19 @@ function addOrUpdateWaybackStoreLayer(layer: GeoLibreLayer): void {
     return;
   }
 
-  if (!shouldUpdateWaybackStoreLayer(existingLayer, layer)) return;
+  // Within one release, a name the user typed is theirs to keep.
+  const { waybackReleaseNumber, waybackReleaseDate, waybackAcquisitionDate } =
+    existingLayer.metadata;
+  const renamed =
+    waybackReleaseNumber !== undefined &&
+    waybackReleaseNumber === layer.metadata.waybackReleaseNumber &&
+    existingLayer.name !== waybackLayerName(waybackReleaseDate, waybackAcquisitionDate);
+  const nextLayer = renamed ? { ...layer, name: existingLayer.name } : layer;
+  if (!shouldUpdateWaybackStoreLayer(existingLayer, nextLayer)) return;
 
   store.updateLayer(layer.id, {
-    metadata: layer.metadata,
-    name: layer.name,
+    metadata: nextLayer.metadata,
+    name: nextLayer.name,
     source: layer.source,
     sourcePath: layer.sourcePath,
   });
@@ -211,10 +283,14 @@ function removeCurrentWaybackStoreLayer(): void {
   }
 }
 
-function createCurrentWaybackStoreLayer(release: EsriWaybackRelease): GeoLibreLayer {
+function createCurrentWaybackStoreLayer(
+  release: EsriWaybackRelease,
+  acquisitionDate?: string,
+): GeoLibreLayer {
   return createWaybackStoreLayer({
+    acquisitionDate,
     id: DEFAULT_LAYER_ID,
-    name: `Esri Wayback ${release.releaseDateLabel}`,
+    name: waybackLayerName(release.releaseDateLabel, acquisitionDate),
     nativeLayerId: DEFAULT_LAYER_ID,
     release,
     sourceId: DEFAULT_SOURCE_ID,
@@ -225,11 +301,13 @@ function createCurrentWaybackStoreLayer(release: EsriWaybackRelease): GeoLibreLa
 function createPersistentWaybackStoreLayer(
   styleLayer: LayerSpecification,
   release: EsriWaybackRelease | undefined,
+  acquisitionDate?: string,
 ): GeoLibreLayer {
   return createWaybackStoreLayer({
+    acquisitionDate,
     id: styleLayer.id,
     name: release
-      ? `Esri Wayback ${release.releaseDateLabel}`
+      ? waybackLayerName(release.releaseDateLabel, acquisitionDate)
       : layerNameFromPersistentWaybackId(styleLayer.id),
     nativeLayerId: styleLayer.id,
     release,
@@ -239,6 +317,7 @@ function createPersistentWaybackStoreLayer(
 }
 
 function createWaybackStoreLayer(options: {
+  acquisitionDate?: string;
   id: string;
   name: string;
   nativeLayerId: string;
@@ -265,6 +344,7 @@ function createWaybackStoreLayer(options: {
       sourceId: options.sourceId,
       sourceIds: [options.sourceId],
       sourceKind: options.sourceKind,
+      ...(options.acquisitionDate ? { waybackAcquisitionDate: options.acquisitionDate } : {}),
       waybackItemId: options.release?.itemID,
       waybackItemUrl: options.release?.itemURL,
       waybackMetadataLayerUrl: options.release?.metadataLayerUrl,
