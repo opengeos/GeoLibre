@@ -100,7 +100,7 @@ describe("loadGeometryBuffer", () => {
 });
 
 describe("BufferResync", () => {
-  it("syncs once after the load, and is not left pending when that fails", async () => {
+  it("syncs once after the load, and is not left pending when that sync fails", async () => {
     assert.equal(pendingWithoutFeatures, false, "nothing to buffer");
     assert.equal(pendingBefore, true);
     await Promise.all(resynced);
