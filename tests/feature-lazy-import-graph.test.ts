@@ -328,6 +328,8 @@ describe("first-view feature import graph", () => {
     ]) {
       assert.equal(holdsEarthEngineSdk([panel, modules + id], ""), true, id);
     }
+    const winId = "C:\\repo\\node_modules\\@google\\earthengine\\build\\browser.js";
+    assert.equal(holdsEarthEngineSdk([panel, winId], ""), true);
     assert.equal(holdsEarthEngineSdk([panel], "Failed to locate function parameters"), true);
   });
 });

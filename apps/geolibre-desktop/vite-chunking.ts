@@ -14,7 +14,7 @@ const EARTH_ENGINE_CONTROL_BUNDLE = "maplibre-gl-earth-engine/dist/";
 const EARTH_ENGINE_BROWSER_BUNDLE = "@google/earthengine/build/browser.js";
 
 const EARTH_ENGINE_SDK_MODULE =
-  /node_modules\/(?:@google\/earthengine|maplibre-gl-earth-engine|maplibre-gl-geoagent)\/.*\.[mc]?js(?:\?|$)/;
+  /(?:^|[\\/])node_modules[\\/](?:@google[\\/]earthengine|maplibre-gl-earth-engine|maplibre-gl-geoagent)[\\/].*\.[mc]?js(?:\?|$)/;
 
 const EARTH_ENGINE_PARAMETER_ERROR = "Failed to locate function parameters";
 
