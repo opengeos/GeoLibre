@@ -261,14 +261,29 @@ async function zarrRoot(store: ZarrKeyReader) {
   return { zarr, root: zarr.root(store) };
 }
 
-function toNumbers(data: ArrayLike<unknown>): number[] {
-  return Array.from(data, (value) => Number(value));
-}
-
 /** Milliseconds per unit of a CF duration unit (`seconds`, `hours`), or null. */
 function durationUnitMs(units: unknown): number | null {
   if (typeof units !== "string") return null;
   return parseCfTimeUnits(`${units} since 1970-01-01`)?.unitMs ?? null;
+}
+
+/**
+ * The array that holds a dimension's coordinates. A variable in a group, such as
+ * `pressure_level/wind_u`, has them beside it. For a level that is the only place: at the root,
+ * its name is the group's.
+ *
+ * Returns:
+ *   The array, or null when the repository has none.
+ */
+async function openCoordinate(store: ZarrKeyReader, variable: DynamicalVariable, name: string) {
+  const { zarr, root } = await zarrRoot(store);
+  const group = variable.name.slice(0, variable.name.lastIndexOf("/") + 1);
+  for (const path of new Set([group + name, name])) {
+    if (!(await store.get(`/${path}/zarr.json`))) continue;
+    const node = await zarr.open.v3(root.resolve(path));
+    if (node.kind === "array") return node;
+  }
+  return null;
 }
 
 /**
@@ -284,17 +299,28 @@ function readSliceAxes(
   let pending = axesCache.get(key);
   if (!pending) {
     pending = (async () => {
-      const { zarr, root } = await zarrRoot(store);
+      const { zarr } = await zarrRoot(store);
       const axes: SliceAxis[] = [];
       for (const name of sliceDimensions(dataset, variable)) {
         let coordinates: number[] = [];
         let attributes: Record<string, unknown> = {};
         // Only a coordinate the repository lacks falls back to indices. A failed read rejects,
         // which drops the cached promise, rather than labelling the sliders with indices all session.
-        if (await store.get(`/${name}/zarr.json`)) {
-          const array = await zarr.open.v3(root.resolve(name), { kind: "array" });
+        const array = await openCoordinate(store, variable, name);
+        if (array) {
           attributes = array.attrs as Record<string, unknown>;
-          coordinates = toNumbers((await zarr.get(array)).data as ArrayLike<unknown>);
+          const steps = Array.from((await zarr.get(array)).data as ArrayLike<unknown>);
+          // Words, as in `mean` and `standard_deviation`: the slider moves over their indices.
+          if (steps.some((step) => typeof step === "string")) {
+            axes.push({
+              name,
+              values: steps.map((_, index) => index),
+              labels: steps.map(String),
+              temporal: false,
+            });
+            continue;
+          }
+          coordinates = steps.map(Number);
         } else {
           const size = dataset.dimensions[name]?.size ?? 1;
           coordinates = Array.from({ length: size }, (_, index) => index);
@@ -320,10 +346,14 @@ function readSliceAxes(
             temporal: false,
           });
         } else {
+          // `500 hPa`; a unit of 1 marks a plain number, such as an ensemble member.
+          const unit = String(attributes.units ?? dataset.dimensions[name]?.unit ?? "");
           axes.push({
             name,
             values: coordinates,
-            labels: coordinates.map(String),
+            labels: coordinates.map((value) =>
+              unit && unit !== "1" ? `${value} ${unit}` : `${value}`,
+            ),
             temporal: false,
           });
         }

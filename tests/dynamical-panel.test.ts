@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { useAppStore } from "../packages/core/src/index";
 import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
+import {
+  __resetIcechunkRepositoriesForTests,
+  repositoryKey,
+  shareRepositoryOpen,
+} from "../packages/plugins/src/plugins/stac-icechunk";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
 type ClickListener = (event: { lngLat: { lng: number; lat: number } }) => void;
@@ -41,6 +46,85 @@ function fakeMap() {
     getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
     addLayer: (layer: { id: string }) => void layers.add(layer.id),
     removeLayer: (id: string) => void layers.delete(id),
+  };
+}
+
+const REPOSITORY = "https://example.org/weather.icechunk";
+
+/** A small dataset whose winds sit in a group with their pressure levels, as the GFS ones do. */
+const collection = {
+  type: "Collection",
+  id: "weather",
+  title: "Weather",
+  "cube:dimensions": {
+    init_time: { type: "temporal", unit: "seconds since 1970-01-01" },
+    lead_time: { type: "other", unit: "seconds", size: 2 },
+    pressure_level: { type: "other", unit: "hPa", size: 2 },
+    statistic: { type: "other", unit: "1", size: 2 },
+    ensemble_member: { type: "other", unit: "1", size: 2 },
+    latitude: { type: "spatial", axis: "y", unit: "degree_north", size: 2, extent: [0, 1] },
+    longitude: { type: "spatial", axis: "x", unit: "degree_east", size: 2, extent: [0, 1] },
+  },
+  "cube:variables": {
+    temperature_2m: {
+      type: "data",
+      dimensions: ["init_time", "statistic", "ensemble_member", "latitude", "longitude"],
+      chunks: [1, 1, 1, 2, 2],
+      unit: "degree_Celsius",
+      long_name: "2 metre temperature",
+    },
+    "pressure_level/wind_u": {
+      type: "data",
+      dimensions: ["init_time", "lead_time", "latitude", "longitude", "pressure_level"],
+      chunks: [1, 1, 2, 2, 1],
+      unit: "m s-1",
+      long_name: "U component of wind",
+    },
+  },
+  assets: { "icechunk-https": { href: REPOSITORY, type: "application/x-icechunk" } },
+};
+
+/** An archive in memory, each array uncompressed in one chunk. */
+function archive() {
+  const files = new Map<string, Uint8Array>();
+  const document = (path: string, body: object) =>
+    files.set(
+      `/${path}/zarr.json`,
+      new TextEncoder().encode(JSON.stringify({ zarr_format: 3, attributes: {}, ...body })),
+    );
+  return {
+    get: async (key: string) => files.get(key),
+    group: (path: string) => document(path, { node_type: "group" }),
+    coordinate(path: string, steps: number[] | string[], units: string) {
+      const words = typeof steps[0] === "string";
+      document(path, {
+        node_type: "array",
+        shape: [steps.length],
+        data_type: words ? "string" : "float64",
+        chunk_grid: { name: "regular", configuration: { chunk_shape: [steps.length] } },
+        chunk_key_encoding: { name: "default", configuration: { separator: "/" } },
+        fill_value: words ? "" : 0,
+        codecs: [
+          words ? { name: "vlen-utf8" } : { name: "bytes", configuration: { endian: "little" } },
+        ],
+        attributes: { units },
+      });
+      // A count, then every word after its own length.
+      const texts = words ? steps.map((step) => new TextEncoder().encode(String(step))) : [];
+      const packed = [
+        ...new Uint8Array(Uint32Array.of(texts.length).buffer),
+        ...texts.flatMap((text) => [
+          ...new Uint8Array(Uint32Array.of(text.length).buffer),
+          ...text,
+        ]),
+      ];
+      files.set(
+        `/${path}/c/0`,
+        words
+          ? Uint8Array.from(packed)
+          : new Uint8Array(Float64Array.from(steps as number[]).buffer),
+      );
+    },
   };
 }
 
@@ -90,6 +174,7 @@ describe("Dynamical panel", () => {
       maplibreDynamicalPlugin.deactivate?.(app);
       useAppStore.getState().setPrimaryRenderer(originalRenderer);
       globalThis.fetch = originalFetch;
+      __resetIcechunkRepositoriesForTests();
       if (selectValue) Object.defineProperty(selectProto, "value", selectValue);
       else delete (selectProto as { value?: unknown }).value;
       Object.assign(globalThis, { document: originalDocument, window: originalWindow });
@@ -141,5 +226,68 @@ describe("Dynamical panel", () => {
     maplibreDynamicalPlugin.activate(app);
     assert.equal(maps.current.sources.size, 0, "the restarted panel has no picked point");
     assert.equal(pickButton().textContent, "Pick a point on the map");
+  });
+
+  /** Open the panel on the small dataset, with a variable chosen. */
+  const openDataset = async (variable: string) => {
+    const files = archive();
+    files.coordinate("init_time", [0, 21600], "seconds since 1970-01-01");
+    files.coordinate("lead_time", [0, 21600], "seconds");
+    files.coordinate("statistic", ["mean", "standard_deviation"], "1");
+    files.coordinate("ensemble_member", [0, 1], "1");
+    files.group("pressure_level");
+    files.coordinate("pressure_level/lead_time", [0, 10800], "seconds");
+    files.coordinate("pressure_level/pressure_level", [1000, 500], "hPa");
+    __resetIcechunkRepositoriesForTests();
+    await shareRepositoryOpen(repositoryKey(REPOSITORY, "main"), async () => files);
+    globalThis.fetch = (async (url: string) =>
+      Response.json(
+        url.endsWith("collection.json")
+          ? collection
+          : { links: [{ rel: "child", href: "./weather/collection.json" }] },
+      )) as typeof fetch;
+    maplibreDynamicalPlugin.deactivate?.(app);
+    maplibreDynamicalPlugin.activate(app);
+    for (const value of ["weather", variable]) {
+      const option = await found(() => container.querySelector(`option[value="${value}"]`));
+      option.setAttribute("selected", "");
+      const select = option.closest("select");
+      assert.ok(select);
+      select.dispatchEvent(new window.Event("change"));
+    }
+  };
+
+  /** Wait for something the panel shows once its reads are done. */
+  const found = async (find: () => Element | null | undefined): Promise<Element> => {
+    for (let tries = 0; tries < 200; tries += 1) {
+      const element = find();
+      if (element) return element;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail(`the panel never got there: ${container.textContent?.slice(-200)}`);
+  };
+
+  /** What a slider says, after a step to the right when asked for. */
+  const sliderText = async (axis: string, next = false): Promise<string | null | undefined> => {
+    const slider = await found(() => container.querySelector(`input[aria-label="${axis}"]`));
+    const buttons = slider.parentElement?.querySelectorAll("button");
+    if (next) buttons?.[1].click();
+    return slider.parentElement?.previousElementSibling?.lastElementChild?.textContent;
+  };
+
+  it("reads the levels of a variable from its own group, with their unit", async () => {
+    await openDataset("pressure_level/wind_u");
+    assert.equal(await sliderText("pressure_level"), "1000 hPa");
+    assert.equal(await sliderText("pressure_level", true), "500 hPa");
+    // A dimension the group repeats is read there too, and one it lacks from the root.
+    assert.equal(await sliderText("Lead time", true), "+3 h");
+    assert.equal(await sliderText("Forecast run"), "1970-01-01 06:00 UTC");
+  });
+
+  it("names the steps of an axis of words, and leaves plain numbers without a unit", async () => {
+    await openDataset("temperature_2m");
+    assert.equal(await sliderText("statistic"), "mean");
+    assert.equal(await sliderText("statistic", true), "standard_deviation");
+    assert.equal(await sliderText("Ensemble member"), "0");
   });
 });
