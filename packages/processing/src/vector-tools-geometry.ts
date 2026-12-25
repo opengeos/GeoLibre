@@ -701,6 +701,17 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
 /** Hard ceiling on grid cells so a tiny cell size cannot freeze the tab. */
 const GRID_HARD_CAP = 1_000_000;
 
+/**
+ * Number of cells of `size` that cover `span`. A span that is a whole number of
+ * cells often divides to a hair above it in floating point ((10.3 - 10) / 0.1 is
+ * 3.000000000000007), which must not add a cell without any width.
+ */
+function gridCellCount(span: number, size: number): number {
+  const count = span / size;
+  const whole = Math.round(count);
+  return whole > 0 && Math.abs(count - whole) < 1e-6 ? whole : Math.ceil(count);
+}
+
 export const gridTool: ProcessingAlgorithm = {
   id: "grid",
   name: "Regular grid",
@@ -863,8 +874,8 @@ export const gridTool: ProcessingAlgorithm = {
     }
 
     const [w, s, e, n] = bounds;
-    const cols = Math.ceil((e - w) / cellWidth);
-    const rows = Math.ceil((n - s) / cellHeight);
+    const cols = gridCellCount(e - w, cellWidth);
+    const rows = gridCellCount(n - s, cellHeight);
     const total = cols * rows;
     if (total > GRID_HARD_CAP) {
       ctx.log(
@@ -873,13 +884,17 @@ export const gridTool: ProcessingAlgorithm = {
       return;
     }
     const asPoints = (ctx.parameters.cell_type as string) === "point";
+    // Neighbouring cells take their common edge from the same expression, so
+    // they share it exactly. The last edge is the extent's own.
+    const edgeX = (col: number) => (col === cols ? e : w + col * cellWidth);
+    const edgeY = (row: number) => (row === rows ? n : s + row * cellHeight);
     const features: Feature[] = [];
     for (let col = 0; col < cols; col += 1) {
-      const x0 = w + col * cellWidth;
-      const x1 = Math.min(x0 + cellWidth, e);
+      const x0 = edgeX(col);
+      const x1 = edgeX(col + 1);
       for (let row = 0; row < rows; row += 1) {
-        const y0 = s + row * cellHeight;
-        const y1 = Math.min(y0 + cellHeight, n);
+        const y0 = edgeY(row);
+        const y1 = edgeY(row + 1);
         const properties = { col, row };
         if (asPoints) {
           features.push({
