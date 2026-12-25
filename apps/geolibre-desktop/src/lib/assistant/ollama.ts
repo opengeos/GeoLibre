@@ -4,6 +4,10 @@ interface OllamaTagsResponse {
   models?: unknown;
 }
 
+interface OllamaPsResponse {
+  models?: unknown;
+}
+
 /**
  * The discovery budget. Uses `AbortSignal.timeout` rather than a manual
  * `AbortController` + `setTimeout` so the rejection is a `TimeoutError` that
@@ -12,12 +16,28 @@ interface OllamaTagsResponse {
  */
 const DISCOVERY_TIMEOUT_MS = 10_000;
 
+/** Short budget for the diagnostic `/api/ps` lookup so it never stalls chat. */
+const PS_TIMEOUT_MS = 3_000;
+
+/** Minimum `OLLAMA_CONTEXT_LENGTH` suggested when GeoLibre's prompt overflows. */
+const MIN_RECOMMENDED_CONTEXT_LENGTH = 16_384;
+
 /**
  * Where Ollama listens out of the box. Prefilled into a new profile's base-URL
  * field — the field is required, so leaving it blank reads as "incomplete" even
  * on the default install where discovery would have worked untouched.
  */
 export const DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434";
+
+/**
+ * Normalize an Ollama host or `/v1` base URL to the server root URL used by
+ * native endpoints (`/api/tags`, `/api/ps`).
+ */
+export function normalizeOllamaRootUrl(baseUrl: string): string {
+  let normalized = baseUrl.trim() || DEFAULT_OLLAMA_BASE_URL;
+  if (!/^https?:\/\//i.test(normalized)) normalized = `http://${normalized}`;
+  return normalized.replace(/\/+$/, "").replace(/\/v1$/i, "");
+}
 
 /**
  * Whether an Ollama/OpenAI client error ultimately came from the browser's
@@ -54,9 +74,7 @@ export async function discoverOllamaModels(
   baseUrl: string,
   signal?: AbortSignal,
 ): Promise<string[]> {
-  let normalized = baseUrl.trim() || DEFAULT_OLLAMA_BASE_URL;
-  if (!/^https?:\/\//i.test(normalized)) normalized = `http://${normalized}`;
-  normalized = normalized.replace(/\/+$/, "").replace(/\/v1$/i, "");
+  const normalized = normalizeOllamaRootUrl(baseUrl);
   const budget = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
   // AbortSignal.any shipped in Chrome 116 / Firefox 124 / Safari 17.4 — later
   // than the WebViews `crypto-random-uuid-polyfill` exists for. On an older
@@ -87,18 +105,172 @@ export async function discoverOllamaModels(
 }
 
 /**
+ * Whether two Ollama model ids name the same model. Ollama treats an untagged
+ * name as its `:latest` tag, so `llama3.2` matches `llama3.2:latest`. A colon
+ * before a `/` (such as a registry port) is kept out of tag detection.
+ */
+export function sameOllamaModelId(a: string, b: string): boolean {
+  const left = a.trim();
+  const right = b.trim();
+  if (!left || !right) return false;
+  const withTag = (name: string) => (/:[^/]*$/.test(name) ? name : `${name}:latest`);
+  return withTag(left) === withTag(right);
+}
+
+/**
  * Whether Ollama would serve `modelId` from the `installed` list. Ollama reads
  * an untagged name as its `:latest` tag, so `llama3.2` matches an installed
  * `llama3.2:latest` (and the reverse).
  */
 export function isInstalledOllamaModel(modelId: string, installed: readonly string[]): boolean {
-  const id = modelId.trim();
-  if (!id) return false;
-  // The tag is the text after the last colon with no `/` following it, so a
-  // registry port (`registry.local:5000/team/model`) is not mistaken for one.
-  const withTag = (name: string) => (/:[^/]*$/.test(name) ? name : `${name}:latest`);
-  const wanted = withTag(id);
-  return installed.some((name) => withTag(name) === wanted);
+  return installed.some((name) => sameOllamaModelId(name, modelId));
+}
+
+/**
+ * Read the running context length (in tokens) for `modelId` from Ollama's
+ * `/api/ps` endpoint. Returns `null` when the model is not currently loaded,
+ * the server omits `context_length`, or the diagnostic request fails.
+ */
+export async function fetchOllamaRunningContextLength(
+  baseUrl: string,
+  modelId: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (!modelId.trim() || signal?.aborted) return null;
+  const normalized = normalizeOllamaRootUrl(baseUrl);
+  const budget =
+    typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(PS_TIMEOUT_MS) : undefined;
+  const effectiveSignal =
+    signal && budget && typeof AbortSignal.any === "function"
+      ? AbortSignal.any([signal, budget])
+      : (budget ?? signal);
+
+  try {
+    const response = await fetch(`${normalized}/api/ps`, { signal: effectiveSignal });
+    if (!response.ok) return null;
+    const payload = ((await response.json()) ?? {}) as OllamaPsResponse;
+    const entries = Array.isArray(payload.models) ? payload.models : [];
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const record = entry as { name?: unknown; model?: unknown; context_length?: unknown };
+      const candidates = [record.name, record.model].filter(
+        (value): value is string => typeof value === "string" && value.trim().length > 0,
+      );
+      if (!candidates.some((candidate) => sameOllamaModelId(candidate, modelId))) continue;
+      if (
+        typeof record.context_length === "number" &&
+        Number.isFinite(record.context_length) &&
+        record.context_length > 0
+      ) {
+        return Math.floor(record.context_length);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Tool spec fields serialized into the OpenAI Chat Completions request. */
+export interface OllamaToolSpecLike {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
+/** Inputs used to approximate how many prompt tokens a chat request will take. */
+export interface OllamaPromptEstimateInput {
+  systemPrompt: string;
+  toolSpecs: readonly OllamaToolSpecLike[];
+  messages: readonly unknown[];
+  nextUserMessage: string;
+}
+
+function safeJsonLength(value: unknown): number {
+  if (value === undefined || value === null) return 0;
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return 0;
+  }
+}
+
+function messageTextChars(message: unknown): number {
+  if (!message || typeof message !== "object") return 0;
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const record = block as {
+      type?: unknown;
+      text?: unknown;
+      name?: unknown;
+      input?: unknown;
+      json?: unknown;
+      content?: unknown;
+    };
+    if (typeof record.text === "string") {
+      chars += record.text.length;
+    } else if (record.type === "toolUseBlock") {
+      if (typeof record.name === "string") chars += record.name.length;
+      chars += safeJsonLength(record.input);
+    } else if (record.type === "toolResultBlock" && Array.isArray(record.content)) {
+      for (const item of record.content) {
+        if (!item || typeof item !== "object") continue;
+        const inner = item as { text?: unknown; json?: unknown };
+        if (typeof inner.text === "string") chars += inner.text.length;
+        else if (inner.json !== undefined) chars += safeJsonLength(inner.json);
+      }
+    } else if (record.json !== undefined) {
+      chars += safeJsonLength(record.json);
+    }
+  }
+  return chars;
+}
+
+/**
+ * Estimate the token count of an assistant prompt sent to Ollama's `/v1`
+ * Chat Completions endpoint. Prose averages ~4 characters per token while
+ * punctuation-dense JSON tool schemas tokenize closer to ~3 characters per
+ * token, matching real measurements against GeoLibre's system prompt and tools.
+ */
+export function estimateOllamaPromptTokens({
+  systemPrompt,
+  toolSpecs,
+  messages,
+  nextUserMessage,
+}: OllamaPromptEstimateInput): number {
+  let textChars = systemPrompt.length + nextUserMessage.length;
+  for (const message of messages) {
+    textChars += messageTextChars(message);
+  }
+  let toolChars = 0;
+  for (const spec of toolSpecs) {
+    toolChars += safeJsonLength({
+      type: "function",
+      function: {
+        name: spec.name,
+        description: spec.description,
+        parameters: spec.inputSchema,
+      },
+    });
+  }
+  return Math.ceil(textChars / 4 + toolChars / 3);
+}
+
+/**
+ * Suggest a power-of-two `OLLAMA_CONTEXT_LENGTH` value (at least 16384) that
+ * fits `estimatedTokens` with headroom for the reply and follow-up turns.
+ */
+export function recommendedOllamaContextLength(estimatedTokens: number): number {
+  const target = Math.max(MIN_RECOMMENDED_CONTEXT_LENGTH, Math.ceil(estimatedTokens * 1.25));
+  let size = MIN_RECOMMENDED_CONTEXT_LENGTH;
+  while (size < target) {
+    size *= 2;
+  }
+  return size;
 }
 
 /**

@@ -7664,6 +7664,7 @@
     "setupOpenSettings": "Open Settings → AI providers",
     "thinking": "Working…",
     "toolError": "failed",
+    "ollamaContextWarning": "This request (~{{estimated, number}} tokens including the system prompt and tool definitions) exceeds the {{contextLength, number}}-token context window that Ollama has loaded for {{model}}. Ollama truncates long prompts silently, which drops the system prompt and tools. Set OLLAMA_CONTEXT_LENGTH={{recommended}} on your Ollama server and restart Ollama.",
     "provider": "LLM provider",
     "profile": "AI profile",
     "deploymentProxy": "Deployment proxy",

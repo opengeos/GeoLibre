@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   discoverOllamaModels,
+  estimateOllamaPromptTokens,
+  fetchOllamaRunningContextLength,
   isOllamaNetworkFailure,
+  normalizeOllamaRootUrl,
+  recommendedOllamaContextLength,
+  sameOllamaModelId,
   withOllamaOriginHint,
 } from "../apps/geolibre-desktop/src/lib/assistant/ollama";
 
@@ -105,5 +110,152 @@ describe("discoverOllamaModels", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("normalizeOllamaRootUrl and sameOllamaModelId", () => {
+  it("normalizes bare hosts, /v1 suffixes, and blank inputs", () => {
+    assert.equal(normalizeOllamaRootUrl(""), "http://localhost:11434");
+    assert.equal(normalizeOllamaRootUrl("localhost:11434/v1/"), "http://localhost:11434");
+    assert.equal(normalizeOllamaRootUrl("https://ollama.example/v1"), "https://ollama.example");
+  });
+
+  it("matches Ollama model ids with implicit :latest tags", () => {
+    assert.equal(sameOllamaModelId("gemma4", "gemma4:latest"), true);
+    assert.equal(sameOllamaModelId("qwen2.5:7b-instruct", "qwen2.5:7b-instruct"), true);
+    assert.equal(sameOllamaModelId("qwen2.5:7b-instruct", "qwen2.5:14b-instruct"), false);
+    assert.equal(
+      sameOllamaModelId("registry.local:5000/team/model", "registry.local:5000/team/model:latest"),
+      true,
+    );
+    assert.equal(sameOllamaModelId("", "gemma4"), false);
+  });
+});
+
+describe("fetchOllamaRunningContextLength", () => {
+  it("reads context_length for the matching loaded model from /api/ps", async () => {
+    const originalFetch = globalThis.fetch;
+    const requested: string[] = [];
+    globalThis.fetch = async (input) => {
+      requested.push(String(input));
+      return Response.json({
+        models: [
+          { name: "other:latest", context_length: 8192 },
+          { name: "gemma4:latest", model: "gemma4:latest", context_length: 4096 },
+        ],
+      });
+    };
+
+    try {
+      assert.equal(
+        await fetchOllamaRunningContextLength("http://localhost:11434/v1", "gemma4"),
+        4096,
+      );
+      assert.deepEqual(requested, ["http://localhost:11434/api/ps"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("matches by the model field when name is omitted and ignores invalid entries", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      Response.json({
+        models: [
+          null,
+          { model: "qwen2.5:7b-instruct", context_length: 16384.9 },
+          { name: "broken", context_length: -1 },
+        ],
+      });
+
+    try {
+      assert.equal(
+        await fetchOllamaRunningContextLength("localhost:11434", "qwen2.5:7b-instruct"),
+        16384,
+      );
+      assert.equal(await fetchOllamaRunningContextLength("localhost:11434", "broken"), null);
+      assert.equal(await fetchOllamaRunningContextLength("localhost:11434", "unloaded"), null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("returns null quietly on HTTP errors, network errors, null payloads, or abort", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => new Response(null, { status: 404 });
+      assert.equal(await fetchOllamaRunningContextLength("localhost:11434", "gemma4"), null);
+
+      globalThis.fetch = async () => Response.json(null);
+      assert.equal(await fetchOllamaRunningContextLength("localhost:11434", "gemma4"), null);
+
+      globalThis.fetch = async () => {
+        throw new TypeError("Failed to fetch");
+      };
+      assert.equal(await fetchOllamaRunningContextLength("localhost:11434", "gemma4"), null);
+
+      const aborted = new AbortController();
+      aborted.abort();
+      let fetched = false;
+      globalThis.fetch = async () => {
+        fetched = true;
+        return Response.json({ models: [{ name: "gemma4:latest", context_length: 4096 }] });
+      };
+      assert.equal(
+        await fetchOllamaRunningContextLength("localhost:11434", "gemma4", aborted.signal),
+        null,
+      );
+      assert.equal(fetched, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("estimateOllamaPromptTokens and recommendedOllamaContextLength", () => {
+  it("estimates tokens across system prompt, tool schemas, history, and next message", () => {
+    const base = estimateOllamaPromptTokens({
+      systemPrompt: "a".repeat(400),
+      toolSpecs: [],
+      messages: [],
+      nextUserMessage: "b".repeat(200),
+    });
+    assert.equal(base, 150);
+
+    const withToolsAndHistory = estimateOllamaPromptTokens({
+      systemPrompt: "a".repeat(400),
+      toolSpecs: [
+        {
+          name: "run_sql",
+          description: "Run a read-only spatial SQL query",
+          inputSchema: { type: "object", properties: { sql: { type: "string" } } },
+        },
+      ],
+      messages: [
+        { role: "user", content: [{ type: "textBlock", text: "c".repeat(400) }] },
+        {
+          role: "assistant",
+          content: [{ type: "toolUseBlock", name: "run_sql", input: { sql: "SELECT 1" } }],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "toolResultBlock",
+              content: [{ text: "d".repeat(200) }, { json: { rows: [1, 2, 3] } }],
+            },
+          ],
+        },
+      ],
+      nextUserMessage: "b".repeat(200),
+    });
+    assert.ok(withToolsAndHistory > base + 150);
+  });
+
+  it("recommends power-of-two OLLAMA_CONTEXT_LENGTH values of at least 16384", () => {
+    assert.equal(recommendedOllamaContextLength(4000), 16384);
+    assert.equal(recommendedOllamaContextLength(9453), 16384);
+    assert.equal(recommendedOllamaContextLength(14000), 32768);
+    assert.equal(recommendedOllamaContextLength(28000), 65536);
   });
 });

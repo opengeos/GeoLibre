@@ -6,6 +6,11 @@ import { OPENFREEMAP_BASEMAPS, useAppStore } from "@geolibre/core";
 import { Agent, type MessageData, type Tool } from "@strands-agents/sdk";
 import i18next from "i18next";
 import { configForProvider, createModel, readRuntimeEnv, resolveProviderConfig } from "./provider";
+import {
+  estimateOllamaPromptTokens,
+  fetchOllamaRunningContextLength,
+  recommendedOllamaContextLength,
+} from "./ollama";
 import { NAMED_TILE_BASEMAPS } from "./basemaps";
 import { isChatGptReady } from "./chatgpt";
 import {
@@ -21,7 +26,7 @@ import {
   configForProfile,
   type AssistantProviderSelection,
 } from "./profiles";
-import type { AssistantProfile } from "./provider";
+import type { AssistantProfile, AssistantProviderConfig } from "./provider";
 import { portableHistory } from "./conversation-history";
 import { describeLayers } from "./layer-summary";
 import {
@@ -55,6 +60,14 @@ export type AssistantStreamEvent =
        * benchmarking round.
        */
       routed?: boolean;
+    }
+  | {
+      type: "warning";
+      code: "ollama_context_too_small";
+      modelId: string;
+      estimatedTokens: number;
+      contextLength: number;
+      recommendedContextLength: number;
     };
 
 /**
@@ -90,6 +103,8 @@ function fastPathState(): FastPathState {
  */
 export class AssistantSession {
   private agent: Agent | null = null;
+  /** Resolved provider configuration that built {@link agent}. */
+  private activeConfig: AssistantProviderConfig | null = null;
   /**
    * The tool registry version and activatable-plugin list the agent's tools
    * were composed from; a change to either refreshes them before the next prompt.
@@ -115,6 +130,8 @@ export class AssistantSession {
   private selectionKey: string = assistantSelectionKey(null);
   /** Aborts an in-flight fast-path request when the user stops the run. */
   private fastPathAbort: AbortController | null = null;
+  /** Aborts an in-flight Ollama `/api/ps` context-length check on stop. */
+  private contextCheckAbort: AbortController | null = null;
   /**
    * Plugin tools this conversation can call, including those the model loaded
    * with `load_plugin_tools`; cleared with the conversation in {@link reset}.
@@ -186,6 +203,7 @@ export class AssistantSession {
   private dropAgent(): void {
     this.agent?.cancel();
     this.agent = null;
+    this.activeConfig = null;
     // The layer context is re-sent to the next agent, which may be a different
     // model; the carried history holds it, but restating it costs one message.
     this.lastContext = null;
@@ -194,6 +212,7 @@ export class AssistantSession {
   /** Cancel the in-flight model/tool run, if any. */
   cancel(): void {
     this.fastPathAbort?.abort();
+    this.contextCheckAbort?.abort();
     this.agent?.cancel();
   }
 
@@ -354,9 +373,25 @@ export class AssistantSession {
     const inputsKey = this.currentInputsKey();
     const { tools, systemPrompt } = this.composeAgentInputs();
     this.agent = new Agent({ model, tools, systemPrompt, messages: this.carriedHistory });
+    this.activeConfig = config;
     this.carriedHistory = [];
     this.inputsKey = inputsKey;
     return this.agent;
+  }
+
+  /** Query Ollama's `/api/ps` for the running context length, respecting {@link cancel}. */
+  private async readOllamaContextLength(
+    baseUrl: string,
+    modelId: string,
+  ): Promise<{ contextLength: number | null; aborted: boolean }> {
+    const abort = new AbortController();
+    this.contextCheckAbort = abort;
+    try {
+      const contextLength = await fetchOllamaRunningContextLength(baseUrl, modelId, abort.signal);
+      return { contextLength, aborted: abort.signal.aborted };
+    } finally {
+      if (this.contextCheckAbort === abort) this.contextCheckAbort = null;
+    }
   }
 
   /**
@@ -388,6 +423,40 @@ export class AssistantSession {
           : `Current layers:\n${context}\n\nUser request: ${prompt}`;
       this.lastContext = context;
 
+      const ollamaConfig =
+        this.activeConfig?.provider === "ollama" && this.activeConfig.baseURL
+          ? { baseURL: this.activeConfig.baseURL, modelId: this.activeConfig.modelId }
+          : null;
+      let estimatedTokens = 0;
+      let warnedContext = false;
+      let runningContextLength: number | null = null;
+
+      if (ollamaConfig) {
+        estimatedTokens = estimateOllamaPromptTokens({
+          systemPrompt: typeof agent.systemPrompt === "string" ? agent.systemPrompt : "",
+          toolSpecs: agent.toolRegistry.toolSpecs(),
+          messages: agent.messages,
+          nextUserMessage: message,
+        });
+        const check = await this.readOllamaContextLength(
+          ollamaConfig.baseURL,
+          ollamaConfig.modelId,
+        );
+        if (check.aborted) return;
+        runningContextLength = check.contextLength;
+        if (runningContextLength !== null && estimatedTokens > runningContextLength) {
+          warnedContext = true;
+          yield {
+            type: "warning",
+            code: "ollama_context_too_small",
+            modelId: ollamaConfig.modelId,
+            estimatedTokens,
+            contextLength: runningContextLength,
+            recommendedContextLength: recommendedOllamaContextLength(estimatedTokens),
+          };
+        }
+      }
+
       for await (const event of agent.stream(message)) {
         // Text deltas as the model writes its reply. `event.event` is the SDK's
         // normalized ModelStreamEvent (provider-agnostic), so we narrow on its
@@ -410,6 +479,45 @@ export class AssistantSession {
             name: event.toolUse.name,
             input: event.toolUse.input,
             error: event.error?.message,
+          };
+        }
+      }
+
+      if (ollamaConfig && !warnedContext) {
+        // Measure the input sent to the last model step (every message before a
+        // trailing assistant reply) so large mid-turn tool results are caught too.
+        const lastStepMessages =
+          agent.messages.length > 0 && agent.messages.at(-1)?.role === "assistant"
+            ? agent.messages.slice(0, -1)
+            : agent.messages;
+        const peakEstimatedTokens = Math.max(
+          estimatedTokens,
+          estimateOllamaPromptTokens({
+            systemPrompt: typeof agent.systemPrompt === "string" ? agent.systemPrompt : "",
+            toolSpecs: agent.toolRegistry.toolSpecs(),
+            messages: lastStepMessages,
+            nextUserMessage: "",
+          }),
+        );
+        // On a cold start the model was not loaded before the turn, so /api/ps
+        // returned null; now that the turn ran, Ollama has loaded it and reports
+        // the active context_length.
+        if (runningContextLength === null) {
+          const postCheck = await this.readOllamaContextLength(
+            ollamaConfig.baseURL,
+            ollamaConfig.modelId,
+          );
+          if (postCheck.aborted) return;
+          runningContextLength = postCheck.contextLength;
+        }
+        if (runningContextLength !== null && peakEstimatedTokens > runningContextLength) {
+          yield {
+            type: "warning",
+            code: "ollama_context_too_small",
+            modelId: ollamaConfig.modelId,
+            estimatedTokens: peakEstimatedTokens,
+            contextLength: runningContextLength,
+            recommendedContextLength: recommendedOllamaContextLength(peakEstimatedTokens),
           };
         }
       }
