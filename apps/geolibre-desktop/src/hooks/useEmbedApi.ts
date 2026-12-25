@@ -218,7 +218,11 @@ export function useEmbedApi(
     const applyOpenTool = async (command: Extract<EmbedCommand, { type: "openTool" }>) => {
       // The tool catalog behind the check is too large for the first view.
       const { isKnownWhiteboxToolId } = await import("../lib/whitebox-tool-url");
+      if (disposed) return;
       const state = useAppStore.getState();
+      if (!state.deploymentCapabilities.has("processing:run")) {
+        throw new Error("Missing processing:run capability");
+      }
       if (!isKnownWhiteboxToolId(command.id)) {
         // Mirror `?tool=<unknown>`: open Processing without a preselection
         // rather than silently doing nothing.

@@ -62,7 +62,10 @@ export function useWhiteboxToolUrl(): void {
         setProcessingOpen(true);
       })
       .catch((error: unknown) => {
+        if (cancelled) return;
         console.warn("[tool link] failed to load the tool catalog", error);
+        setProcessingInitialTool(null);
+        setProcessingOpen(true);
       });
 
     return () => {
