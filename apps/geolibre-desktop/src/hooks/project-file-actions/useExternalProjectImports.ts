@@ -14,7 +14,12 @@ import { fileBaseName } from "../../lib/file-io/paths";
 import { dismissNotification, notify } from "../../lib/notify";
 import { startProjectImportSession } from "../../lib/project-import-session";
 import { readQgisSnapshotTable } from "../../lib/qgis-form-tables";
-import { loadArcgisImporter, loadOrNotify, loadQgisImporter } from "../../lib/project-importers";
+import {
+  loadArcgisGeodatabaseImporter,
+  loadArcgisImporter,
+  loadOrNotify,
+  loadQgisImporter,
+} from "../../lib/project-importers";
 import type {
   QgisFormImportNote,
   QgisProjectImportWarning,
@@ -239,7 +244,6 @@ export function useExternalProjectImports({
       const {
         arcgisRepairGroups,
         dropArcgisImportLayers,
-        loadArcgisFileGeodatabaseLayers,
         loadArcgisFolderLayers,
         pruneArcgisImportGroups,
         readArcgisProject,
@@ -317,6 +321,8 @@ export function useExternalProjectImports({
         approvedDrafts = useAppStore.getState().ui.attributeTableDrafts;
       }
       if (imported.fileGeodatabaseLayers.length > 0 && !session.superseded()) {
+        const geodatabases = await loadOrNotify(loadArcgisGeodatabaseImporter);
+        if (!geodatabases || session.superseded()) return;
         // One sidecar job per layer, each a second or more, so say what the
         // wait is for rather than leaving the menu apparently idle.
         const progressId = notify.info(
@@ -328,7 +334,7 @@ export function useExternalProjectImports({
           { durationMs: null, dedupeKey: `arcgis-gdb-read:${crypto.randomUUID()}` },
         );
         try {
-          await loadArcgisFileGeodatabaseLayers(
+          await geodatabases.loadArcgisFileGeodatabaseLayers(
             imported,
             {
               start: startGeoLibreSidecar,

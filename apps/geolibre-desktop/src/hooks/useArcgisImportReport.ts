@@ -36,7 +36,7 @@ export interface ArcgisImportReport {
    *
    * @param warnings - The import's warnings.
    * @param repair - Layers a Locate folder can still add, if any.
-   * @param groups - The saved folders of those layers.
+   * @param groups - The saved folders of those layers: `arcgisRepairGroups(repair)`.
    */
   show: (
     warnings: ArcgisProjectImportWarning[],
