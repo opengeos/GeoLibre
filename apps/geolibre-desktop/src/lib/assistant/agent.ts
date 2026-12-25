@@ -132,6 +132,8 @@ export class AssistantSession {
   private fastPathAbort: AbortController | null = null;
   /** Aborts an in-flight Ollama `/api/ps` context-length check on stop. */
   private contextCheckAbort: AbortController | null = null;
+  /** Set when {@link cancel} or {@link dropAgent} stops the active turn. */
+  private turnCancelled = false;
   /**
    * Plugin tools this conversation can call, including those the model loaded
    * with `load_plugin_tools`; cleared with the conversation in {@link reset}.
@@ -201,6 +203,8 @@ export class AssistantSession {
   }
 
   private dropAgent(): void {
+    this.turnCancelled = true;
+    this.contextCheckAbort?.abort();
     this.agent?.cancel();
     this.agent = null;
     this.activeConfig = null;
@@ -211,6 +215,7 @@ export class AssistantSession {
 
   /** Cancel the in-flight model/tool run, if any. */
   cancel(): void {
+    this.turnCancelled = true;
     this.fastPathAbort?.abort();
     this.contextCheckAbort?.abort();
     this.agent?.cancel();
@@ -406,6 +411,7 @@ export class AssistantSession {
     // Guard before ensureAgent can refresh tools, including callers outside the UI.
     if (this.streaming) throw new Error("An assistant response is already in progress.");
     this.streaming = true;
+    this.turnCancelled = false;
     try {
       // Simple map commands are routed and executed without the model at all.
       // This runs before ensureAgent so it also works while no LLM provider is
@@ -414,6 +420,7 @@ export class AssistantSession {
       if (yield* this.streamFastPath(prompt)) return;
 
       const agent = await this.ensureAgent();
+      if (this.turnCancelled) return;
       // Only prepend the layer context when it changed since the last message, so
       // long conversations don't re-send the full layer list on every turn.
       const context = describeLayers(useAppStore.getState().layers);
@@ -421,7 +428,6 @@ export class AssistantSession {
         context === this.lastContext
           ? prompt
           : `Current layers:\n${context}\n\nUser request: ${prompt}`;
-      this.lastContext = context;
 
       const ollamaConfig =
         this.activeConfig?.provider === "ollama" && this.activeConfig.baseURL
@@ -430,6 +436,8 @@ export class AssistantSession {
       let estimatedTokens = 0;
       let warnedContext = false;
       let runningContextLength: number | null = null;
+      let pendingPreflight: Promise<{ contextLength: number | null; aborted: boolean }> | null =
+        null;
 
       if (ollamaConfig) {
         estimatedTokens = estimateOllamaPromptTokens({
@@ -438,52 +446,102 @@ export class AssistantSession {
           messages: agent.messages,
           nextUserMessage: message,
         });
-        const check = await this.readOllamaContextLength(
+        // Start /api/ps concurrently with the chat request so a slow or remote
+        // Ollama server never adds diagnostic latency before the prompt is sent,
+        // while a fast local response still surfaces the warning immediately.
+        pendingPreflight = this.readOllamaContextLength(
           ollamaConfig.baseURL,
           ollamaConfig.modelId,
         );
-        if (check.aborted) return;
-        runningContextLength = check.contextLength;
-        if (runningContextLength !== null && estimatedTokens > runningContextLength) {
-          warnedContext = true;
-          yield {
-            type: "warning",
-            code: "ollama_context_too_small",
-            modelId: ollamaConfig.modelId,
-            estimatedTokens,
-            contextLength: runningContextLength,
-            recommendedContextLength: recommendedOllamaContextLength(estimatedTokens),
-          };
-        }
       }
 
-      for await (const event of agent.stream(message)) {
-        // Text deltas as the model writes its reply. `event.event` is the SDK's
-        // normalized ModelStreamEvent (provider-agnostic), so we narrow on its
-        // public discriminants rather than casting to an ad-hoc shape.
-        if (event.type === "modelStreamUpdateEvent") {
-          const inner = event.event;
-          if (
-            inner.type === "modelContentBlockDeltaEvent" &&
-            inner.delta.type === "textDelta" &&
-            inner.delta.text
-          ) {
-            yield { type: "text", text: inner.delta.text };
+      this.lastContext = context;
+      const iterator = agent.stream(message)[Symbol.asyncIterator]();
+      let streamDone = false;
+      let streamStopReason: string | undefined;
+      let nextEvent: ReturnType<typeof iterator.next> | null = null;
+
+      try {
+        while (true) {
+          if (!nextEvent) nextEvent = iterator.next();
+          let result: Awaited<ReturnType<typeof iterator.next>>;
+          if (pendingPreflight) {
+            const winner = await Promise.race([
+              pendingPreflight.then((check) => ({ kind: "preflight" as const, check })),
+              nextEvent.then((step) => ({ kind: "stream" as const, step })),
+            ]);
+            if (winner.kind === "preflight") {
+              pendingPreflight = null;
+              runningContextLength = winner.check.contextLength;
+              if (
+                !winner.check.aborted &&
+                !this.turnCancelled &&
+                runningContextLength !== null &&
+                estimatedTokens > runningContextLength
+              ) {
+                warnedContext = true;
+                yield {
+                  type: "warning",
+                  code: "ollama_context_too_small",
+                  modelId: ollamaConfig!.modelId,
+                  estimatedTokens,
+                  contextLength: runningContextLength,
+                  recommendedContextLength: recommendedOllamaContextLength(estimatedTokens),
+                };
+              }
+              continue;
+            }
+            nextEvent = null;
+            result = winner.step;
+          } else {
+            result = await nextEvent;
+            nextEvent = null;
           }
-          continue;
+
+          if (result.done) {
+            streamDone = true;
+            streamStopReason = result.value?.stopReason;
+            break;
+          }
+
+          const event = result.value;
+          // Text deltas as the model writes its reply. `event.event` is the SDK's
+          // normalized ModelStreamEvent (provider-agnostic), so we narrow on its
+          // public discriminants rather than casting to an ad-hoc shape.
+          if (event.type === "modelStreamUpdateEvent") {
+            const inner = event.event;
+            if (
+              inner.type === "modelContentBlockDeltaEvent" &&
+              inner.delta.type === "textDelta" &&
+              inner.delta.text
+            ) {
+              yield { type: "text", text: inner.delta.text };
+            }
+            continue;
+          }
+          // A tool finished — surface it (with any error) in the transcript.
+          if (event.type === "afterToolCallEvent") {
+            yield {
+              type: "tool",
+              name: event.toolUse.name,
+              input: event.toolUse.input,
+              error: event.error?.message,
+            };
+          }
         }
-        // A tool finished — surface it (with any error) in the transcript.
-        if (event.type === "afterToolCallEvent") {
-          yield {
-            type: "tool",
-            name: event.toolUse.name,
-            input: event.toolUse.input,
-            error: event.error?.message,
-          };
-        }
+      } finally {
+        if (nextEvent) void nextEvent.catch(() => {});
+        if (!streamDone) void (iterator as AsyncIterator<unknown>).return?.().catch(() => {});
       }
 
-      if (ollamaConfig && !warnedContext) {
+      const wasCancelled = this.turnCancelled || streamStopReason === "cancelled";
+      if (ollamaConfig && !warnedContext && !wasCancelled) {
+        if (pendingPreflight) {
+          const check = await pendingPreflight;
+          pendingPreflight = null;
+          if (check.aborted || this.turnCancelled) return;
+          runningContextLength = check.contextLength;
+        }
         // Measure the input sent to the last model step (every message before a
         // trailing assistant reply) so large mid-turn tool results are caught too.
         const lastStepMessages =
@@ -507,7 +565,7 @@ export class AssistantSession {
             ollamaConfig.baseURL,
             ollamaConfig.modelId,
           );
-          if (postCheck.aborted) return;
+          if (postCheck.aborted || this.turnCancelled) return;
           runningContextLength = postCheck.contextLength;
         }
         if (runningContextLength !== null && peakEstimatedTokens > runningContextLength) {
@@ -522,6 +580,7 @@ export class AssistantSession {
         }
       }
     } finally {
+      this.contextCheckAbort?.abort();
       this.streaming = false;
     }
   }

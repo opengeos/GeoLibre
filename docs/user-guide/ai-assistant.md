@@ -198,9 +198,10 @@ less than 24 GB of VRAM).
 
 Because the assistant sends its system prompt and tool schemas with every turn
 (roughly 8,000 to 10,000 tokens before conversation history), a 4,096-token
-context window causes Ollama to silently truncate the beginning of the prompt.
-When that happens, the system prompt and tool definitions are dropped and the
-model answers as a plain chat model without calling any tools.
+context window causes Ollama to silently truncate the prompt. Ollama trims older
+conversation history first, and when the system prompt and tool definitions
+still do not fit, they are truncated too and the model answers as a plain chat
+model without calling any tools.
 
 Set `OLLAMA_CONTEXT_LENGTH=16384` (or higher for longer multi-turn sessions) on
 your Ollama server and restart Ollama (this applies to both the desktop app and

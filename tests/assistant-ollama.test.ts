@@ -210,6 +210,33 @@ describe("fetchOllamaRunningContextLength", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("aborts promptly on caller cancellation even without AbortSignal.any", async () => {
+    const originalFetch = globalThis.fetch;
+    const controller = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    globalThis.fetch = async (_input, init) => {
+      observedSignal = init?.signal ?? undefined;
+      return await new Promise<Response>((_resolve, reject) => {
+        observedSignal?.addEventListener("abort", () => reject(observedSignal?.reason), {
+          once: true,
+        });
+      });
+    };
+
+    try {
+      const pending = fetchOllamaRunningContextLength(
+        "localhost:11434",
+        "gemma4",
+        controller.signal,
+      );
+      controller.abort(new DOMException("Stopped", "AbortError"));
+      assert.equal(await pending, null);
+      assert.equal(observedSignal?.aborted, true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("estimateOllamaPromptTokens and recommendedOllamaContextLength", () => {
@@ -250,6 +277,18 @@ describe("estimateOllamaPromptTokens and recommendedOllamaContextLength", () => 
       nextUserMessage: "b".repeat(200),
     });
     assert.ok(withToolsAndHistory > base + 150);
+  });
+
+  it("weights CJK, kana, and Hangul characters near one token each", () => {
+    const cjkPrompt = "地图图层缓冲分析".repeat(100); // 800 Han characters
+    const kanaAndHangul = "レイヤー地図".repeat(20) + "지도레이어".repeat(20); // 120 + 100 = 220 chars
+    const estimated = estimateOllamaPromptTokens({
+      systemPrompt: "",
+      toolSpecs: [],
+      messages: [{ role: "user", content: [{ type: "textBlock", text: kanaAndHangul }] }],
+      nextUserMessage: cjkPrompt,
+    });
+    assert.equal(estimated, 1020);
   });
 
   it("recommends power-of-two OLLAMA_CONTEXT_LENGTH values of at least 16384", () => {

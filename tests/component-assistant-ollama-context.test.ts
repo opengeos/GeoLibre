@@ -137,4 +137,71 @@ describe("AssistantPanel Ollama context-length warning", () => {
     assert.equal(screen.queryByRole("status"), null);
     assert.equal(psCalls, 1);
   });
+
+  it("does not block chat streaming on a slow /api/ps lookup", async () => {
+    (window as unknown as RuntimeEnvWindow).__GEOLIBRE_RUNTIME_ENV__ = {
+      OLLAMA_BASE_URL: "http://127.0.0.1:11434",
+      OLLAMA_MODEL: "qwen2.5:7b-instruct",
+    };
+
+    const psGate = Promise.withResolvers<Response>();
+    mockFetch(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/api/ps")) {
+        return psGate.promise;
+      }
+      if (url.endsWith("/chat/completions")) {
+        return sseReply("Fast streamed reply.");
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(createElement(AssistantPanel, { mapControllerRef: { current: null } }));
+    send("Quick check.");
+
+    // Reply arrives while /api/ps is still pending.
+    await waitFor(() => assert.ok(screen.getByText(/Fast streamed reply\./)));
+    psGate.resolve(
+      Response.json({ models: [{ name: "qwen2.5:7b-instruct", context_length: 16384 }] }),
+    );
+    await waitFor(() => assert.equal(screen.queryByRole("status"), null));
+  });
+
+  it("skips the post-flight /api/ps lookup when the user stops the turn", async () => {
+    (window as unknown as RuntimeEnvWindow).__GEOLIBRE_RUNTIME_ENV__ = {
+      OLLAMA_BASE_URL: "http://127.0.0.1:11434",
+      OLLAMA_MODEL: "qwen2.5:7b-instruct",
+    };
+
+    let psCalls = 0;
+    const chatStarted = Promise.withResolvers<void>();
+    mockFetch(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/api/ps")) {
+        psCalls += 1;
+        return Response.json({ models: [] });
+      }
+      if (url.endsWith("/chat/completions")) {
+        chatStarted.resolve();
+        const signal = input instanceof Request ? input.signal : init?.signal;
+        return await new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+            once: true,
+          });
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    render(createElement(AssistantPanel, { mapControllerRef: { current: null } }));
+    send("Run a slow query.");
+
+    await chatStarted.promise;
+    await waitFor(() => screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    await waitFor(() => screen.getByRole("button", { name: "Send" }));
+    assert.equal(psCalls, 1);
+    assert.equal(screen.queryByRole("status"), null);
+  });
 });

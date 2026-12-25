@@ -138,15 +138,18 @@ export async function fetchOllamaRunningContextLength(
 ): Promise<number | null> {
   if (!modelId.trim() || signal?.aborted) return null;
   const normalized = normalizeOllamaRootUrl(baseUrl);
-  const budget =
-    typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(PS_TIMEOUT_MS) : undefined;
-  const effectiveSignal =
-    signal && budget && typeof AbortSignal.any === "function"
-      ? AbortSignal.any([signal, budget])
-      : (budget ?? signal);
+  // Combine the caller's signal and the diagnostic deadline via a dedicated
+  // controller so both work even on older WebViews without AbortSignal.timeout
+  // or AbortSignal.any.
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, PS_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${normalized}/api/ps`, { signal: effectiveSignal });
+    const response = await fetch(`${normalized}/api/ps`, { signal: controller.signal });
     if (!response.ok) return null;
     const payload = ((await response.json()) ?? {}) as OllamaPsResponse;
     const entries = Array.isArray(payload.models) ? payload.models : [];
@@ -168,6 +171,9 @@ export async function fetchOllamaRunningContextLength(
     return null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 }
 
@@ -186,21 +192,35 @@ export interface OllamaPromptEstimateInput {
   nextUserMessage: string;
 }
 
-function safeJsonLength(value: unknown): number {
-  if (value === undefined || value === null) return 0;
+const CJK_SCRIPT_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/gu;
+
+function estimateStringTokens(text: string, charsPerToken: number): number {
+  if (!text) return 0;
+  let cjkTokens = 0;
+  let cjkCodeUnits = 0;
+  for (const match of text.matchAll(CJK_SCRIPT_RE)) {
+    cjkTokens += 1;
+    cjkCodeUnits += match[0].length;
+  }
+  return cjkTokens + (text.length - cjkCodeUnits) / charsPerToken;
+}
+
+function safeJsonString(value: unknown): string {
+  if (value === undefined || value === null) return "";
   try {
-    return JSON.stringify(value).length;
+    return JSON.stringify(value);
   } catch {
-    return 0;
+    return "";
   }
 }
 
-function messageTextChars(message: unknown): number {
+function estimateMessageTokens(message: unknown): number {
   if (!message || typeof message !== "object") return 0;
   const content = (message as { content?: unknown }).content;
-  if (typeof content === "string") return content.length;
+  if (typeof content === "string") return estimateStringTokens(content, 4);
   if (!Array.isArray(content)) return 0;
-  let chars = 0;
+  let tokens = 0;
   for (const block of content) {
     if (!block || typeof block !== "object") continue;
     const record = block as {
@@ -212,29 +232,31 @@ function messageTextChars(message: unknown): number {
       content?: unknown;
     };
     if (typeof record.text === "string") {
-      chars += record.text.length;
+      tokens += estimateStringTokens(record.text, 4);
     } else if (record.type === "toolUseBlock") {
-      if (typeof record.name === "string") chars += record.name.length;
-      chars += safeJsonLength(record.input);
+      if (typeof record.name === "string") tokens += estimateStringTokens(record.name, 4);
+      tokens += estimateStringTokens(safeJsonString(record.input), 3);
     } else if (record.type === "toolResultBlock" && Array.isArray(record.content)) {
       for (const item of record.content) {
         if (!item || typeof item !== "object") continue;
         const inner = item as { text?: unknown; json?: unknown };
-        if (typeof inner.text === "string") chars += inner.text.length;
-        else if (inner.json !== undefined) chars += safeJsonLength(inner.json);
+        if (typeof inner.text === "string") tokens += estimateStringTokens(inner.text, 4);
+        else if (inner.json !== undefined) {
+          tokens += estimateStringTokens(safeJsonString(inner.json), 3);
+        }
       }
     } else if (record.json !== undefined) {
-      chars += safeJsonLength(record.json);
+      tokens += estimateStringTokens(safeJsonString(record.json), 3);
     }
   }
-  return chars;
+  return tokens;
 }
 
 /**
  * Estimate the token count of an assistant prompt sent to Ollama's `/v1`
- * Chat Completions endpoint. Prose averages ~4 characters per token while
+ * Chat Completions endpoint. Latin prose averages ~4 characters per token,
  * punctuation-dense JSON tool schemas tokenize closer to ~3 characters per
- * token, matching real measurements against GeoLibre's system prompt and tools.
+ * token, and CJK, kana, and Hangul characters tokenize near ~1 token each.
  */
 export function estimateOllamaPromptTokens({
   systemPrompt,
@@ -242,22 +264,25 @@ export function estimateOllamaPromptTokens({
   messages,
   nextUserMessage,
 }: OllamaPromptEstimateInput): number {
-  let textChars = systemPrompt.length + nextUserMessage.length;
+  let tokens =
+    estimateStringTokens(systemPrompt, 4) + estimateStringTokens(nextUserMessage, 4);
   for (const message of messages) {
-    textChars += messageTextChars(message);
+    tokens += estimateMessageTokens(message);
   }
-  let toolChars = 0;
   for (const spec of toolSpecs) {
-    toolChars += safeJsonLength({
-      type: "function",
-      function: {
-        name: spec.name,
-        description: spec.description,
-        parameters: spec.inputSchema,
-      },
-    });
+    tokens += estimateStringTokens(
+      safeJsonString({
+        type: "function",
+        function: {
+          name: spec.name,
+          description: spec.description,
+          parameters: spec.inputSchema,
+        },
+      }),
+      3,
+    );
   }
-  return Math.ceil(textChars / 4 + toolChars / 3);
+  return Math.ceil(tokens);
 }
 
 /**
