@@ -5,7 +5,7 @@ import { popupRankLabels } from "../../hooks/desktop-shell/useIdentifyAllLabels"
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
 import { CesiumTokenHint } from "./CesiumTokenHint";
-import { DeferredCesiumCanvas as CesiumCanvas } from "./desktopShellLazyPanels";
+import { DeferredCesiumCanvas as CesiumCanvas } from "./deferredCesiumCanvas";
 
 export interface PrimaryCesiumCanvasProps {
   /**
