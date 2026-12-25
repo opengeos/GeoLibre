@@ -22,9 +22,13 @@ import type {
   Position,
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  centralAngle,
+  geodesicDistance,
+  geodesicRadiusBounds,
+  isLonLat,
+} from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm, ProcessingContext } from "./types";
-
-const EARTH_RADIUS_M = 6371008.8;
 
 /** Length units a measure can be expressed in, as metres per unit. */
 export const MEASURE_UNITS = {
@@ -35,17 +39,6 @@ export const MEASURE_UNITS = {
 } as const;
 
 export type MeasureUnit = keyof typeof MEASURE_UNITS;
-
-/** Great-circle distance between two positions in metres (haversine). */
-export function haversineMeters(a: Position, b: Position): number {
-  const toRad = Math.PI / 180;
-  const dLat = (b[1] - a[1]) * toRad;
-  const dLng = (b[0] - a[0]) * toRad;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a[1] * toRad) * Math.cos(b[1] * toRad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
-}
 
 /**
  * The M value of a position, or undefined when it carries none.
@@ -82,11 +75,14 @@ function partsToGeometry(parts: Position[][]): LineString | MultiLineString {
     : { type: "MultiLineString", coordinates: parts };
 }
 
-/** Total geodesic length of line parts, in metres. */
+/**
+ * Total geodesic length of line parts on the active body, in metres. Adds the
+ * segments one by one, like `measureLine`, so both end at the same number.
+ */
 function partsLength(parts: Position[][]): number {
   let total = 0;
   for (const part of parts) {
-    for (let i = 0; i + 1 < part.length; i++) total += haversineMeters(part[i], part[i + 1]);
+    for (let i = 0; i + 1 < part.length; i++) total += geodesicDistance(part[i], part[i + 1]);
   }
   return total;
 }
@@ -99,7 +95,8 @@ function partsLength(parts: Position[][]): number {
  *
  * @param geometry - A LineString or MultiLineString.
  * @param options - Unit, and optional start/end measures.
- * @returns The measured geometry, or null for non-line or empty input.
+ * @returns The measured geometry, or null for non-line or empty input and for
+ *   coordinates without a length (latitudes beyond the poles).
  */
 export function measureLine(
   geometry: Geometry | null,
@@ -109,6 +106,7 @@ export function measureLine(
   if (!parts?.length) return null;
   const metresPerUnit = MEASURE_UNITS[options.unit ?? "meters"];
   const total = partsLength(parts);
+  if (!Number.isFinite(total)) return null;
   const scaled =
     options.fromMeasure !== undefined &&
     options.toMeasure !== undefined &&
@@ -117,7 +115,7 @@ export function measureLine(
   let walked = 0;
   const measured = parts.map((part) =>
     part.map((position, i) => {
-      if (i > 0) walked += haversineMeters(part[i - 1], position);
+      if (i > 0) walked += geodesicDistance(part[i - 1], position);
       const m = scaled
         ? options.fromMeasure! +
           (total === 0 ? 0 : walked / total) * (options.toMeasure! - options.fromMeasure!)
@@ -130,7 +128,9 @@ export function measureLine(
 
 /**
  * The line's parts with M on every vertex: the stored M where all vertices
- * carry one, otherwise measured by length in metres.
+ * carry one, otherwise measured by length in metres. Stored M needs no length,
+ * so it is also used on a line that cannot be measured (latitudes beyond the
+ * poles).
  */
 function measuredParts(geometry: Geometry | null): Position[][] | null {
   const parts = lineParts(geometry)?.filter((part) => part.length >= 2);
@@ -164,9 +164,13 @@ export function locatePointOnRoute(route: Geometry | null, point: Position): Rou
 
 /** Locate a position without rescanning or remeasuring a cached route. */
 function locatePointInParts(parts: Position[][] | null, point: Position): RouteLocation | null {
-  if (!parts) return null;
+  if (!parts || !isLonLat(point)) return null;
   const kx = Math.cos((point[1] * Math.PI) / 180);
-  let best: RouteLocation | null = null;
+  // The central angle is cheap and bounds the distance on the ellipsoid, so only
+  // the few candidates that can be the nearest are measured there.
+  const bounds = geodesicRadiusBounds();
+  let limit = Infinity;
+  const candidates: { angle: number; measure: number; point: Position }[] = [];
   for (const part of parts) {
     for (let i = 0; i + 1 < part.length; i++) {
       const a = part[i];
@@ -180,15 +184,23 @@ function locatePointInParts(parts: Position[][] | null, point: Position): RouteL
       const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSq));
       const lng = a[0] + t * longitudeSpan;
       const lat = a[1] + t * (b[1] - a[1]);
-      const distance = haversineMeters(point, [lng, lat]);
-      if (best && distance >= best.distance) continue;
+      if (!isLonLat([lng, lat])) continue;
+      const angle = centralAngle(point, [lng, lat]);
+      if (angle * bounds.min > limit) continue;
+      limit = Math.min(limit, angle * bounds.max);
       const ma = getMeasure(a)!;
       const mb = getMeasure(b)!;
       const za = a[2] ?? 0;
       const zb = b[2] ?? 0;
       const measure = ma + t * (mb - ma);
-      best = { measure, distance, point: [lng, lat, za + t * (zb - za), measure] };
+      candidates.push({ angle, measure, point: [lng, lat, za + t * (zb - za), measure] });
     }
+  }
+  let best: RouteLocation | null = null;
+  for (const { angle, measure, point: position } of candidates) {
+    if (angle * bounds.min > limit) continue;
+    const distance = geodesicDistance(point, position);
+    if (distance < (best?.distance ?? Infinity)) best = { measure, distance, point: position };
   }
   return best;
 }
@@ -447,8 +459,8 @@ export const createRoutesTool: ProcessingAlgorithm = {
     });
     if (skipped) {
       ctx.log(
-        `Skipped ${skipped} feature(s) that are not lines` +
-          (fromFields ? " or have no numeric start/end measure" : ""),
+        `Skipped ${skipped} feature(s) without a line that can be measured` +
+          (fromFields ? " or a numeric start/end measure" : ""),
       );
     }
     if (features.length === 0) {
@@ -477,6 +489,7 @@ function collectRoutes(
   const routes = new Map<string, IndexedRoute[]>();
   let fallback = 0;
   let missingId = 0;
+  let invalid = 0;
   fc.features.forEach((feature, index) => {
     if (!lineParts(feature.geometry)) return;
     const id = routeIdOf(feature, routeIdField, index);
@@ -486,7 +499,10 @@ function collectRoutes(
     }
     const source = lineParts(feature.geometry);
     const parts = measuredParts(feature.geometry);
-    if (!source || !parts) return;
+    if (!source || !parts) {
+      invalid++;
+      return;
+    }
     if (source.some((part) => part.some((point) => getMeasure(point) === undefined))) fallback++;
     const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     let minM = Infinity;
@@ -513,6 +529,7 @@ function collectRoutes(
     routes.set(id, list);
   });
   if (missingId) log(`Skipped ${missingId} route(s) with an empty route ID`);
+  if (invalid) log(`Skipped ${invalid} route(s) without a line that can be measured`);
   if (fallback)
     log(`${fallback} route(s) have incomplete M values and were measured by length in metres`);
   const repeated = [...routes.values()].filter((parts) => parts.length > 1).length;
@@ -652,6 +669,10 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
     }
     const routeIdField = (ctx.parameters.routeIdField as string | undefined) || undefined;
     const radius = Math.max(0, Number(ctx.parameters.radius ?? 50) || 0);
+    // The search radius as an angle, at least. Everything within it lies in the
+    // bounding box of the spherical cap with that radius.
+    const cap = radius / geodesicRadiusBounds().min;
+    const pad = (cap * 180) / Math.PI;
     const allRoutes = Boolean(ctx.parameters.allRoutes);
     const routes = [...collectRoutes(routesLayer.geojson, routeIdField, ctx.log).values()].flat();
     const features: Feature[] = [];
@@ -670,12 +691,14 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
       let matched = false;
       for (const position of positions) {
         const hits: { route: string; location: RouteLocation; position: Position }[] = [];
+        // A cap that reaches a pole covers every longitude.
+        const padX =
+          Math.abs(position[1]) + pad >= 90
+            ? 360
+            : (Math.asin(Math.sin(cap) / Math.cos((position[1] * Math.PI) / 180)) * 180) / Math.PI;
         for (const route of routes) {
-          const pad = radius / ((EARTH_RADIUS_M * Math.PI) / 180);
           const [west, south, east, north] = route.bounds;
           if (position[1] < south - pad || position[1] > north + pad) continue;
-          const lat = Math.max(Math.abs(position[1]), Math.abs(south), Math.abs(north));
-          const padX = pad / Math.max(1e-6, Math.cos((Math.min(90, lat) * Math.PI) / 180));
           const nearLongitude =
             position[0] + 360 * Math.round(((west + east) / 2 - position[0]) / 360);
           if (east - west < 180 && (nearLongitude < west - padX || nearLongitude > east + padX))
