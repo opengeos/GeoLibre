@@ -133,16 +133,23 @@ const collection = (features: GeoJSON.Feature[]): GeoJSON.FeatureCollection => (
 describe("LiDAR measure mirror while deck.gl loads", () => {
   afterEach(() => syncLidarMeasureMirror({ map: null, overlay: null, control: null }));
 
-  it("tries again on the next sync after a failed load", async () => {
+  it("loads again after a failed load", async () => {
+    let tries = 0;
+    const offline = () => {
+      tries += 1;
+      return Promise.reject(new Error("offline"));
+    };
     const warnings: unknown[][] = [];
     const warn = console.warn;
     console.warn = (...args: unknown[]) => warnings.push(args);
     try {
-      await loadMeasureMirrorLayer(() => Promise.reject(new Error("offline")));
+      await loadMeasureMirrorLayer(offline);
+      await loadMeasureMirrorLayer(offline);
     } finally {
       console.warn = warn;
     }
-    assert.equal(warnings.length, 1);
+    assert.equal(tries, 2);
+    assert.equal(warnings.length, 2);
   });
 
   it("draws once the layer is ready, and only into the current overlay", async () => {

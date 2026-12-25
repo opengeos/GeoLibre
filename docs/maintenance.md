@@ -1845,8 +1845,8 @@ render when a deployment configures one.
 The first-view budgets are the measured size rounded up to the next quarter
 MiB, so they act as a tight ratchet: about 0.6% raw and 1.4% gzip headroom on
 the report's figures when set. The Tauri, embed, store and no-CDN builds measured
-the same or smaller. When a change makes the first view smaller, lower them in
-the same PR.
+the same or smaller before deck.gl left the first view. When a change makes the
+first view smaller, lower them in the same PR.
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change
