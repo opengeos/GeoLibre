@@ -664,7 +664,8 @@ export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVari
   }
   if (unit === "1" && name.startsWith("categorical")) return { colormap: "blues", clim: [0, 1] };
   if (unit === "m s-1" || unit === "m/s") {
-    if (/(^|_)wind_[uv]_/.test(name) || /_[uv]_component/.test(name)) {
+    // One component of a wind, as in `wind_u_10m` and `pressure_level/wind_v`: it has a sign.
+    if (/(^|[_/])[uv](_|$)/.test(name)) {
       return { colormap: "coolwarm", clim: [-25, 25], diverging: true };
     }
     return { colormap: "viridis", clim: [0, 30] };

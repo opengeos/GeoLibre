@@ -380,7 +380,8 @@ function sliceLabel(axes: SliceAxis[], indices: Record<string, number>): string 
       const label = axis.labels[indices[axis.name] ?? 0] ?? "";
       if (axis.name === "init_time") return tr("initLabel", "init {{time}}", { time: label });
       if (isLeadTimeDimension(axis.name) || axis.name === "time") return label;
-      return `${axis.name} ${label}`;
+      // `500 hPa` and `mean` speak for themselves; a bare number needs its axis.
+      return /[a-z]/i.test(label) ? label : `${axis.name} ${label}`;
     })
     .join(" ");
 }
@@ -1119,7 +1120,9 @@ function buildPanel(container: HTMLElement): () => void {
     if (isLeadTimeDimension(name)) return tr("axisLead", "Lead time");
     if (name === "time") return tr("axisTime", "Time");
     if (name === "ensemble_member") return tr("axisMember", "Ensemble member");
-    return name;
+    // The archive's own word, like the variables' names: `pressure_level`, `statistic`.
+    const words = name.replaceAll("_", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
   };
 
   const renderSliders = (): void => {
@@ -1757,7 +1760,8 @@ function buildPanel(container: HTMLElement): () => void {
     if (!current || !state.point) return;
     const unit = current.variable.unit ? ` (${current.variable.unit})` : "";
     appRef?.exportTextFile?.(
-      `${current.datasetId}-${current.variable.name}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
+      // A variable in a group has a slash in its name.
+      `${current.datasetId}-${current.variable.name.replaceAll("/", "-")}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
       seriesCsv(current.steps, `${current.variable.name}${unit}`),
       { description: "CSV", extensions: ["csv"], mimeType: "text/csv", promptName: true },
     );

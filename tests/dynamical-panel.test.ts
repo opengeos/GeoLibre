@@ -62,7 +62,7 @@ const collection = {
     pressure_level: { type: "other", unit: "hPa", size: 2 },
     statistic: { type: "other", unit: "1", size: 2 },
     ensemble_member: { type: "other", unit: "1", size: 2 },
-    latitude: { type: "spatial", axis: "y", unit: "degree_north", size: 2, extent: [0, 1] },
+    latitude: { type: "spatial", axis: "y", unit: "degree_north", size: 2, extent: [1, 0] },
     longitude: { type: "spatial", axis: "x", unit: "degree_east", size: 2, extent: [0, 1] },
   },
   "cube:variables": {
@@ -92,38 +92,50 @@ function archive() {
       `/${path}/zarr.json`,
       new TextEncoder().encode(JSON.stringify({ zarr_format: 3, attributes: {}, ...body })),
     );
+  const array = (path: string, shape: number[], units: string, values: number[] | string[]) => {
+    const words = typeof values[0] === "string";
+    document(path, {
+      node_type: "array",
+      shape,
+      data_type: words ? "string" : "float64",
+      chunk_grid: { name: "regular", configuration: { chunk_shape: shape } },
+      chunk_key_encoding: { name: "default", configuration: { separator: "/" } },
+      fill_value: words ? "" : 0,
+      codecs: [
+        words ? { name: "vlen-utf8" } : { name: "bytes", configuration: { endian: "little" } },
+      ],
+      attributes: { units },
+    });
+    // A count, then every word after its own length.
+    const texts = words ? values.map((step) => new TextEncoder().encode(String(step))) : [];
+    const packed = [
+      ...new Uint8Array(Uint32Array.of(texts.length).buffer),
+      ...texts.flatMap((text) => [...new Uint8Array(Uint32Array.of(text.length).buffer), ...text]),
+    ];
+    files.set(
+      `/${path}/${["c", ...shape.map(() => 0)].join("/")}`,
+      words
+        ? Uint8Array.from(packed)
+        : new Uint8Array(Float64Array.from(values as number[]).buffer),
+    );
+  };
   return {
     get: async (key: string) => files.get(key),
     group: (path: string) => document(path, { node_type: "group" }),
-    coordinate(path: string, steps: number[] | string[], units: string) {
-      const words = typeof steps[0] === "string";
-      document(path, {
-        node_type: "array",
-        shape: [steps.length],
-        data_type: words ? "string" : "float64",
-        chunk_grid: { name: "regular", configuration: { chunk_shape: [steps.length] } },
-        chunk_key_encoding: { name: "default", configuration: { separator: "/" } },
-        fill_value: words ? "" : 0,
-        codecs: [
-          words ? { name: "vlen-utf8" } : { name: "bytes", configuration: { endian: "little" } },
-        ],
-        attributes: { units },
+    coordinate: (path: string, steps: number[] | string[], units: string) =>
+      array(path, [steps.length], units, steps),
+    /** A variable, given what it holds at an index along each axis. */
+    variable(path: string, shape: number[], units: string, value: (index: number[]) => number) {
+      const size = shape.reduce((product, length) => product * length, 1);
+      const values = Array.from({ length: size }, (_, flat) => {
+        const index: number[] = [];
+        for (let rest = flat, axis = shape.length - 1; axis >= 0; axis -= 1) {
+          index.unshift(rest % shape[axis]);
+          rest = Math.floor(rest / shape[axis]);
+        }
+        return value(index);
       });
-      // A count, then every word after its own length.
-      const texts = words ? steps.map((step) => new TextEncoder().encode(String(step))) : [];
-      const packed = [
-        ...new Uint8Array(Uint32Array.of(texts.length).buffer),
-        ...texts.flatMap((text) => [
-          ...new Uint8Array(Uint32Array.of(text.length).buffer),
-          ...text,
-        ]),
-      ];
-      files.set(
-        `/${path}/c/0`,
-        words
-          ? Uint8Array.from(packed)
-          : new Uint8Array(Float64Array.from(steps as number[]).buffer),
-      );
+      array(path, shape, units, values);
     },
   };
 }
@@ -134,6 +146,7 @@ describe("Dynamical panel", () => {
   let maps: { current: ReturnType<typeof fakeMap> };
   let app: GeoLibreAppAPI;
   let otherRenderer: "maplibre" | "cesium";
+  let exported: { name: string; text: string }[];
 
   beforeEach(() => {
     const { document, window } = parseHTML("<html><body></body></html>");
@@ -159,6 +172,7 @@ describe("Dynamical panel", () => {
     container = document.createElement("div");
     document.body.append(container);
     maps = { current: fakeMap() };
+    exported = [];
     app = {
       registerRightPanel: (panel: { render: (el: HTMLElement) => void }) => {
         panel.render(container);
@@ -167,6 +181,7 @@ describe("Dynamical panel", () => {
       openRightPanel: () => {},
       closeRightPanel: () => {},
       getMap: () => maps.current,
+      exportTextFile: async (name: string, text: string) => void exported.push({ name, text }),
     } as unknown as GeoLibreAppAPI;
     maplibreDynamicalPlugin.activate(app);
 
@@ -238,6 +253,12 @@ describe("Dynamical panel", () => {
     files.group("pressure_level");
     files.coordinate("pressure_level/lead_time", [0, 10800], "seconds");
     files.coordinate("pressure_level/pressure_level", [1000, 500], "hPa");
+    files.coordinate("latitude", [1, 0], "degree_north");
+    files.coordinate("longitude", [0, 1], "degree_east");
+    // Three times as strong at 500 hPa, and one stronger in the second step.
+    files.variable("pressure_level/wind_u", [2, 2, 2, 2, 2], "m s-1", (at) => {
+      return (3 + at[1]) * (at[4] ? 3 : 1);
+    });
     __resetIcechunkRepositoriesForTests();
     await shareRepositoryOpen(repositoryKey(REPOSITORY, "main"), async () => files);
     globalThis.fetch = (async (url: string) =>
@@ -275,10 +296,18 @@ describe("Dynamical panel", () => {
     return slider.parentElement?.previousElementSibling?.lastElementChild?.textContent;
   };
 
+  /** Pick a point on the map, and wait for its chart. */
+  const chartAt = async (lng: number, lat: number) => {
+    pickButton().click();
+    const [click] = maps.current.clicks;
+    click({ lngLat: { lng, lat } });
+    await found(() => container.querySelector("svg"));
+  };
+
   it("reads the levels of a variable from its own group, with their unit", async () => {
     await openDataset("pressure_level/wind_u");
-    assert.equal(await sliderText("pressure_level"), "1000 hPa");
-    assert.equal(await sliderText("pressure_level", true), "500 hPa");
+    assert.equal(await sliderText("Pressure level"), "1000 hPa");
+    assert.equal(await sliderText("Pressure level", true), "500 hPa");
     // A dimension the group repeats is read there too, and one it lacks from the root.
     assert.equal(await sliderText("Lead time", true), "+3 h");
     assert.equal(await sliderText("Forecast run"), "1970-01-01 06:00 UTC");
@@ -286,8 +315,22 @@ describe("Dynamical panel", () => {
 
   it("names the steps of an axis of words, and leaves plain numbers without a unit", async () => {
     await openDataset("temperature_2m");
-    assert.equal(await sliderText("statistic"), "mean");
-    assert.equal(await sliderText("statistic", true), "standard_deviation");
+    assert.equal(await sliderText("Statistic"), "mean");
+    assert.equal(await sliderText("Statistic", true), "standard_deviation");
     assert.equal(await sliderText("Ensemble member"), "0");
+  });
+
+  it("exports the series of a variable in a group to a file name without its slash", async () => {
+    await openDataset("pressure_level/wind_u");
+    await sliderText("Pressure level", true);
+    await chartAt(1, 0);
+    const buttons = Array.from(container.querySelectorAll("button"));
+    buttons.find((button) => button.textContent === "Download CSV")?.click();
+    assert.equal(exported[0]?.name, "weather-pressure_level-wind_u-0.000_1.000.csv");
+    assert.deepEqual(exported[0].text.trim().split("\n"), [
+      "time_utc,pressure_level/wind_u (m s-1)",
+      "1970-01-01T06:00:00.000Z,9",
+      "1970-01-01T09:00:00.000Z,12",
+    ]);
   });
 });
