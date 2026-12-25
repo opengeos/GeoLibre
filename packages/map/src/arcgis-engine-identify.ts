@@ -14,6 +14,7 @@ import {
   type ArcgisRendererJson,
 } from "./arcgis-layers";
 import { featurePickIndex } from "./feature-pick-index";
+import { keepNearestHiddenPoints } from "./hidden-points";
 import type {
   ArcgisGeometryJson,
   ArcgisGraphic,
@@ -186,13 +187,15 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
     if (this.view !== view) return external;
     const seen = new Set<string>();
     const features: IdentifiedFeature[] = [...external];
+    /** Those of them that draw nothing. */
+    const hidden = new Set<IdentifiedFeature>();
     for (const result of [...hit.results, ...this.hiddenPointHits(view, screenPoint, include)]) {
       if (result.type !== "graphic" || !result.graphic) continue;
       // A cluster is a summary graphic whose object id names no feature.
       if (result.graphic.isAggregate) continue;
       const native = result.graphic.layer ?? result.layer ?? null;
       const storeId = native ? this.storeIdFor(native) : undefined;
-      if (!storeId) continue;
+      if (!native || !storeId) continue;
       const attributes = result.graphic.attributes ?? {};
       const storeLayer = this.layers.find((l) => l.id === storeId);
       const rawId = attributes[ARCGIS_ID_FIELD];
@@ -220,26 +223,37 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
         if (this.serviceGeometries.size > 500)
           this.serviceGeometries.delete(this.serviceGeometries.keys().next().value!);
       }
-      features.push({
+      const identified: IdentifiedFeature = {
         layerId: storeId,
         featureId,
         properties: feature?.properties ?? stripSyntheticFields(attributes),
         // The store's geometry when the feature is there; otherwise the one
         // the hit test found (a service layer's), converted from the view.
         geometry: hitGeometry,
-      });
+      };
+      features.push(identified);
+      const entry = this.natives.get(storeId);
+      const part = entry?.plan.kind === "geojson" && entry.plan.parts[entry.layers.indexOf(native)];
+      if (part && hiddenRadii(part.renderer).has(String(attributes[ARCGIS_SYMBOL_FIELD])))
+        hidden.add(identified);
     }
-    // A layer sync during the hit test (a layer hidden, features edited)
-    // makes this answer stale for later synchronous lookups.
-    if (generation !== this.hitGeneration) return features;
+    let lngLat: [number, number] | null = null;
     try {
-      const lngLat = this.lngLatOf(view.toMap(screenPoint));
-      if (lngLat) this.lastHit = { lngLat, layerId, features };
+      lngLat = this.lngLatOf(view.toMap(screenPoint));
     } catch {
       // A view torn down between the hit test and the conversion has no
       // location to remember; the features are still the answer.
     }
-    return features;
+    if (!lngLat) return features;
+    const found = keepNearestHiddenPoints(
+      features,
+      { lng: lngLat[0], lat: lngLat[1] },
+      (feature) => (hidden.has(feature) ? feature.layerId : null),
+    );
+    // A layer sync during the hit test (a layer hidden, features edited)
+    // makes this answer stale for later synchronous lookups.
+    if (generation === this.hitGeneration) this.lastHit = { lngLat, layerId, features: found };
+    return found;
   }
 
   /**

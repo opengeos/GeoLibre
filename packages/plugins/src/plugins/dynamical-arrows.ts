@@ -700,9 +700,9 @@ const LINE_LOOK: typeof ARROW_LOOK = {
   // Long and thin enough to show the flow, and still readable as arrows on maps that show those.
   geometryGeneratorArrowMaxLength: 96,
   geometryGeneratorArrowWidth: 1.5,
-  // Lines run everywhere between the points, so a click there has to find one too. Any more, and a
-  // click right on a point could find the next one.
-  circleRadius: 40,
+  // Lines run everywhere between the points, so a click there has to find one too, also at the
+  // edge of the globe, where a circle reaches less far. Where circles overlap, the nearest counts.
+  circleRadius: 50,
 };
 
 /**

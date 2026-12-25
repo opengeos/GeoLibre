@@ -126,3 +126,61 @@ test("draws an arrow by each feature's value, as long as the legend says", async
   await expectArrow(page, "Alder", 0, POSITIVE, 48);
   await expectArrow(page, "Birch", 180, NEGATIVE, 24);
 });
+
+const PROJECT_PATH = "/hidden-towns.geolibre.json";
+
+test("a click among arrows finds the nearest of their hidden points", async ({ page, baseURL }) => {
+  const project = {
+    version: "0.2.0",
+    name: "Hidden towns",
+    mapView: { center: [TOWNS.Birch.lng, LAT], zoom: 4.5, bearing: 0, pitch: 0 },
+    layers: [
+      {
+        id: "towns",
+        name: "towns",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        style: {
+          fillOpacity: 0,
+          strokeWidth: 0,
+          // The towns are 129 pixels apart, so each one's circle reaches over the next one's.
+          circleRadius: 100,
+          geometryGenerator: "arrow",
+          geometryGeneratorArrowProperty: "change",
+          geometryGeneratorArrowMaxValue: 100,
+        },
+        metadata: {},
+        geojson: JSON.parse(TOWNS_TEXT),
+      },
+    ],
+  };
+  await page.route(
+    (url) => url.pathname === PROJECT_PATH,
+    (route) => route.fulfill({ json: project }),
+  );
+  await waitForMap(page, `/?project=${baseURL}${PROJECT_PATH}`);
+  await waitForMapLoaded(page);
+
+  const popup = page.locator(".geolibre-identify-popup");
+  for (const tool of [
+    layerRow(page, "towns").getByRole("button", { name: "Identify features", exact: true }),
+    page.getByRole("button", { name: "Identify visible layers", exact: true }),
+  ]) {
+    await tool.click();
+    const alder = await page.evaluate(
+      (position) => {
+        const map = window.__geolibreTestMap!;
+        const { left, top } = map.getCanvas().getBoundingClientRect();
+        const { x, y } = map.project(position);
+        return { x: left + x, y: top + y };
+      },
+      [TOWNS.Alder.lng, LAT] as [number, number],
+    );
+    // Birch's circle lies on top here, but Alder is nearer.
+    await page.mouse.click(alder.x + 40, alder.y);
+    await expect(popup).toContainText("Alder");
+    await expect(popup).not.toContainText("Birch");
+  }
+});

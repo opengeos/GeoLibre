@@ -30,6 +30,7 @@ import type { Feature } from "geojson";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { circleLayerId, markerLayerId } from "./geojson-loader";
 import { getActiveMapCrs } from "./active-map-crs";
+import { keepNearestHiddenPoints } from "./hidden-points";
 import { identifyStyleLayerIds } from "./identify-layer-ids";
 import {
   attachFeatureSelection,
@@ -608,9 +609,12 @@ export const MapCanvas = memo(function MapCanvas({
         const queryIds = identifyStyleLayerIds(layer).filter((id) => map.getLayer(id));
         const rendered = queryIdentifyFeatures(
           (geometry, options) =>
-            map.queryRenderedFeatures(
-              geometry as maplibregl.PointLike | [maplibregl.PointLike, maplibregl.PointLike],
-              options,
+            keepNearestHiddenPoints(
+              map.queryRenderedFeatures(
+                geometry as maplibregl.PointLike | [maplibregl.PointLike, maplibregl.PointLike],
+                options,
+              ),
+              map.unproject([point.x, point.y]),
             ),
           point,
           queryIds,
@@ -738,7 +742,8 @@ export const MapCanvas = memo(function MapCanvas({
         const acceptHit = createGlobalIdentifyHitDeduper();
         const queryLayerIds = [...owners.keys()];
         const rendered = queryIdentifyFeatures(
-          (geometry, options) => map.queryRenderedFeatures(geometry, options),
+          (geometry, options) =>
+            keepNearestHiddenPoints(map.queryRenderedFeatures(geometry, options), event.lngLat),
           event.point,
           queryLayerIds,
           lastPointerTypeRef.current,
@@ -1307,7 +1312,8 @@ export const MapCanvas = memo(function MapCanvas({
       }
 
       const [feature] = queryIdentifyFeatures(
-        (geometry, options) => map.queryRenderedFeatures(geometry, options),
+        (geometry, options) =>
+          keepNearestHiddenPoints(map.queryRenderedFeatures(geometry, options), event.lngLat),
         event.point,
         queryLayerIds,
         lastPointerTypeRef.current,
@@ -1600,7 +1606,7 @@ export const MapCanvas = memo(function MapCanvas({
         removeTooltip();
         return;
       }
-      const feature = event.features?.[0];
+      const [feature] = keepNearestHiddenPoints(event.features ?? [], event.lngLat);
       if (!feature) {
         removeTooltip();
         return;

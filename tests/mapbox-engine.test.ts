@@ -1226,6 +1226,42 @@ describe("MapboxEngine.identifyFeatures", () => {
     assert.equal(engine.featureIdAtPoint("layer-a", { x: 20, y: 30 }), "ca");
     assert.equal(engine.featureIdAtPoint("other", { x: 20, y: 30 }), null);
   });
+
+  it("takes the nearest of the points that do not show, not the one on top", () => {
+    const { engine, map } = makeEngine();
+    const points = [
+      { name: "far", geometry: { type: "Point" as const, coordinates: [3, 0] } },
+      { name: "near", geometry: { type: "Point" as const, coordinates: [1, 0] } },
+    ];
+    engine.syncLayers([
+      geojsonLayer({
+        geojson: {
+          type: "FeatureCollection",
+          features: points.map(({ name, geometry }) => ({
+            type: "Feature" as const,
+            id: name,
+            properties: {},
+            geometry,
+          })),
+        },
+      }),
+    ]);
+    const paint = { "circle-opacity": 0, "circle-stroke-width": 0 };
+    map.setQueried(
+      points.map(({ geometry }, id) => ({
+        id,
+        layer: { id: CIRCLE, paint },
+        properties: {},
+        geometry,
+      })),
+    );
+    assert.deepEqual(
+      engine.identifyFeatures([0, 0]).map((f) => f.featureId),
+      ["near"],
+    );
+    assert.equal(engine.featureIdAtPoint("layer-a", { x: 0, y: 0 }), "near");
+    assert.equal(engine.featureIdAtPoint("layer-a", { x: 4, y: 0 }), "far");
+  });
 });
 
 describe("MapboxEngine point renderers", () => {

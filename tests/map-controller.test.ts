@@ -2058,6 +2058,24 @@ describe("MapController camera and query helpers", () => {
     assert.deepEqual(hits[0].properties, { name: "Site" });
   });
 
+  it("identifies the nearest of the points that do not show, not the one on top", () => {
+    const { map, fake } = makeFakeMap();
+    const controller = controllerWith(map);
+    controller.syncLayers([pointLayer("a")]);
+    const paint = { "circle-opacity": 0, "circle-stroke-width": 0 };
+    fake.queueRenderedFeatures(
+      [3, 1].map((lng) => ({
+        id: `at ${lng}`,
+        layer: { id: circleId("a"), paint },
+        properties: {},
+        geometry: { type: "Point", coordinates: [lng, 0] },
+      })),
+    );
+    const found = (lng: number) => controller.identifyFeatures([lng, 0]).map((f) => f.featureId);
+    assert.deepEqual(found(0), ["at 1"]);
+    assert.deepEqual(found(4), ["at 3"]);
+  });
+
   it("restricts identify to the requested layer and skips others", () => {
     const { map, fake } = makeFakeMap();
     const controller = controllerWith(map);

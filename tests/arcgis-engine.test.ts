@@ -2105,31 +2105,59 @@ describe("ArcgisEngine 3D scenes", () => {
     ]);
   });
 
+  /** Points that draw nothing, like those that wind arrows are clicked through. */
+  const winds = (style: Partial<typeof DEFAULT_LAYER_STYLE> = {}, id = "winds") =>
+    geojsonLayer({
+      id,
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          [0, 0],
+          [1, 0],
+          [179.8, 0],
+        ].map((coordinates, index) => ({
+          type: "Feature",
+          id: `wind-${index}`,
+          properties: { speed: index },
+          geometry: { type: "Point", coordinates },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillOpacity: 0,
+        strokeWidth: 0,
+        circleRadius: 18,
+        ...style,
+      },
+    });
+
+  it("keeps the nearest of the points that draw nothing, and every one that shows", async () => {
+    const { engine, layers, setHitResults } = makeEngine();
+    engine.syncLayers([winds(), winds({ fillOpacity: 1 }, "stations")]);
+    const natives = layers.items.filter(({ props }) => props.geometryType === "point");
+    assert.equal(natives.length, 2);
+    const hits = (order: string[]) =>
+      natives.flatMap((layer) =>
+        order.map((id) => ({
+          type: "graphic",
+          graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer },
+        })),
+      );
+    for (const order of [
+      ["wind-0", "wind-1"],
+      ["wind-1", "wind-0"],
+    ]) {
+      setHitResults(hits(order));
+      const found = await engine.identifyFeaturesAt({ x: 0.6, y: 0 });
+      const ids = (layerId: string) =>
+        found.filter((hit) => hit.layerId === layerId).map(({ featureId }) => featureId);
+      assert.deepEqual(ids("winds"), ["wind-1"]);
+      assert.deepEqual(ids("stations"), order);
+      assert.deepEqual(engine.identifyFeatures([0.6, 0], "winds").length, 1);
+    }
+  });
+
   it("finds the nearest point that draws nothing, which the scene's hit test passes over", async () => {
-    const winds = (style: Partial<typeof DEFAULT_LAYER_STYLE> = {}) =>
-      geojsonLayer({
-        id: "winds",
-        geojson: {
-          type: "FeatureCollection",
-          features: [
-            [0, 0],
-            [1, 0],
-            [179.8, 0],
-          ].map((coordinates, index) => ({
-            type: "Feature",
-            id: `wind-${index}`,
-            properties: { speed: index },
-            geometry: { type: "Point", coordinates },
-          })),
-        },
-        style: {
-          ...DEFAULT_LAYER_STYLE,
-          fillOpacity: 0,
-          strokeWidth: 0,
-          circleRadius: 18,
-          ...style,
-        },
-      });
     const { engine, rawView, setHitResults } = makeSceneEngine();
     setHitResults([]);
     rawView.scale = zoomToScale(5);

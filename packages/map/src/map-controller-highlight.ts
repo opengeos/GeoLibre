@@ -12,6 +12,7 @@ import {
   highlightLineLayerId,
   highlightSourceId,
 } from "./geojson-loader";
+import { keepNearestHiddenPoints } from "./hidden-points";
 import { isElevation3dVectorLayer } from "./identify-sources";
 import { invalidateTextFontForMapStyle, textFontForMapStyle } from "./layer-sync";
 import {
@@ -131,9 +132,10 @@ export class MapControllerHighlight extends MapControllerLayers {
       }
       const styleIds = this.getNativeLayerIds(layer);
       if (styleIds.length === 0) continue;
-      const features = this.map.queryRenderedFeatures(point, {
-        layers: styleIds,
-      });
+      const features = keepNearestHiddenPoints(
+        this.map.queryRenderedFeatures(point, { layers: styleIds }),
+        { lng: lngLat[0], lat: lngLat[1] },
+      );
       for (const feature of features) {
         results.push({
           layerId: layer.id,
