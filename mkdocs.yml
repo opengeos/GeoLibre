@@ -86,6 +86,7 @@ nav:
   - Tutorials:
       - Overview: tutorials/index.md
       - Video Tutorials: tutorials/videos.md
+      - Short Tutorials: https://tutorials.geolibre.app
       - Your First Map: tutorials/first-map.md
       - Cloud-Native Data: tutorials/cloud-native-data.md
       - Vector Analysis: tutorials/vector-analysis.md
