@@ -184,8 +184,17 @@ describe("first-view feature import graph", () => {
 
   for (const implementation of [
     "layout/BasemapExtractPanel.tsx",
+    "layout/CollaborateDialog.tsx",
+    "layout/DiagnosticsDialog.tsx",
+    "layout/EditOutboxDialog.tsx",
     "layout/OfflineDataPackagePanel.tsx",
+    "layout/ProjectHistoryDialog.tsx",
+    "layout/RasterSubsetPanel.tsx",
     "layout/StatusReadoutEditor.tsx",
+    "panels/AttributeTable.tsx",
+    "panels/BasemapPickerDialog.tsx",
+    "panels/RasterAttributeTable.tsx",
+    "panels/layer-panel/WarehousePushdownDialog.tsx",
     "storymap/StoryMapPresenter.tsx",
   ]) {
     it(`loads ${implementation} only when it opens`, () => {

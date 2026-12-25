@@ -15,12 +15,11 @@ import { CrsTransformWarningDialog } from "../../crs/CrsTransformWarningDialog";
 import { CreationTemplateDialog } from "../CreationTemplateDialog";
 import { CredentialStorageWarning } from "../CredentialStorageWarning";
 import { DesktopShellProcessingDialogs } from "../DesktopShellProcessingDialogs";
-import { DiagnosticsDialog } from "../DiagnosticsDialog";
 import { FileDropOverlay } from "../FileDropOverlay";
 import { FileNamePromptDialog } from "../FileNamePromptDialog";
 import { GpsTrackRecoveryDialog } from "../GpsTrackRecoveryDialog";
 import { MountWhenOpened } from "../MountWhenOpened";
-import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
+import { DiagnosticsDialog, LazyDialogMount, ProjectHistoryDialog } from "../toolbar/LazyDialogs";
 import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
 import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
 import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
@@ -59,20 +58,24 @@ export function DesktopShellDialogs({
 }: DesktopShellDialogsProps) {
   return (
     <>
-      <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
-      <ProjectHistoryDialog
-        open={projectHistoryOpen}
-        onOpenChange={(open) => {
-          setProjectHistoryOpen(open);
-          if (!open) projectHistory.clearRestoreError();
-        }}
-        autosavePaused={projectHistory.autosavePaused}
-        snapshots={projectHistory.snapshots}
-        restoreError={projectHistory.restoreError}
-        onRestore={projectHistory.restore}
-        onRestoreLayer={projectHistory.restoreLayer}
-        getCurrentProjectContent={projectHistory.currentProjectContent}
-      />
+      <LazyDialogMount open={diagnosticsOpen}>
+        <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
+      </LazyDialogMount>
+      <LazyDialogMount open={projectHistoryOpen}>
+        <ProjectHistoryDialog
+          open={projectHistoryOpen}
+          onOpenChange={(open) => {
+            setProjectHistoryOpen(open);
+            if (!open) projectHistory.clearRestoreError();
+          }}
+          autosavePaused={projectHistory.autosavePaused}
+          snapshots={projectHistory.snapshots}
+          restoreError={projectHistory.restoreError}
+          onRestore={projectHistory.restore}
+          onRestoreLayer={projectHistory.restoreLayer}
+          getCurrentProjectContent={projectHistory.currentProjectContent}
+        />
+      </LazyDialogMount>
       <ProjectRecoveryDialog
         recovery={projectHistory.recovery}
         restoreError={projectHistory.restoreError}
