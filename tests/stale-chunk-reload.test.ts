@@ -200,3 +200,92 @@ it("lets the import reject when a dirty project defers the reload", async () => 
     Object.assign(globalThis, { window: previous });
   }
 });
+
+it("defers the reload when non-durable outbox entries or attribute drafts exist", async () => {
+  const { useAppStore } = await import("@geolibre/core");
+  const { loadOutbox, memoryOutboxPersistence, setOutboxPersistence } =
+    await import("../apps/geolibre-desktop/src/lib/edit-sync/edit-outbox-store");
+  const previous = globalThis.window;
+  const target = new EventTarget();
+  let reloads = 0;
+  Object.assign(globalThis, {
+    window: Object.assign(target, {
+      location: { origin: "https://web.geolibre.app", reload: () => reloads++ },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+    }),
+  });
+  const wasDirty = useAppStore.getState().isDirty;
+  const previousDrafts = useAppStore.getState().ui.attributeTableDrafts;
+  useAppStore.setState((state) => ({
+    isDirty: false,
+    ui: { ...state.ui, attributeTableDrafts: {} },
+  }));
+  const entry = {
+    id: "outbox-1",
+    backend: "postgis" as const,
+    layerId: "layer-1",
+    layerName: "Parcels",
+    targetLabel: "parcels",
+    target: { kind: "postgis" as const, connectionId: "c1", schema: "public", table: "parcels" },
+    ops: [],
+    status: "pending" as const,
+    attempts: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    conflicts: [],
+  };
+  const cleanup = installStaleChunkReload({ enabled: true });
+  try {
+    setOutboxPersistence(memoryOutboxPersistence([entry]), false);
+    await loadOutbox();
+    const nonDurable = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(nonDurable);
+    assert.equal(reloads, 0, "in-memory outbox entries are not reloaded away");
+    assert.equal(nonDurable.defaultPrevented, false);
+
+    setOutboxPersistence(memoryOutboxPersistence([]), true);
+    await loadOutbox();
+    useAppStore.setState((state) => ({
+      ui: {
+        ...state.ui,
+        attributeTableDrafts: {
+          "layer-1": { values: { "1": { name: "edited" } }, targets: {} },
+        },
+      },
+    }));
+    const withDrafts = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(withDrafts);
+    assert.equal(reloads, 0, "attribute table drafts are not reloaded away");
+    assert.equal(withDrafts.defaultPrevented, false);
+
+    useAppStore.setState((state) => ({
+      ui: { ...state.ui, attributeTableDrafts: {} },
+    }));
+    setOutboxPersistence(memoryOutboxPersistence([entry]), true);
+    await loadOutbox();
+    const durable = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(durable);
+    assert.equal(reloads, 1, "durable outbox entries survive a stale-chunk reload");
+    assert.equal(durable.defaultPrevented, true);
+  } finally {
+    cleanup();
+    setOutboxPersistence(null, true);
+    useAppStore.setState((state) => ({
+      isDirty: wasDirty,
+      ui: { ...state.ui, attributeTableDrafts: previousDrafts },
+    }));
+    Object.assign(globalThis, { window: previous });
+  }
+});

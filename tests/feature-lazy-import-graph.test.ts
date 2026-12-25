@@ -182,25 +182,96 @@ describe("first-view feature import graph", () => {
     }
   });
 
-  for (const implementation of [
-    "layout/BasemapExtractPanel.tsx",
-    "layout/CollaborateDialog.tsx",
-    "layout/DiagnosticsDialog.tsx",
-    "layout/EditOutboxDialog.tsx",
-    "layout/OfflineDataPackagePanel.tsx",
-    "layout/ProjectHistoryDialog.tsx",
-    "layout/RasterSubsetPanel.tsx",
-    "layout/StatusReadoutEditor.tsx",
-    "panels/AttributeTable.tsx",
-    "panels/BasemapPickerDialog.tsx",
-    "panels/RasterAttributeTable.tsx",
-    "panels/layer-panel/WarehousePushdownDialog.tsx",
-    "storymap/StoryMapPresenter.tsx",
+  for (const { implementation, host, component, wrapper } of [
+    {
+      implementation: "layout/BasemapExtractPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "BasemapExtractPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/CollaborateDialog.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "CollaborateDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/DiagnosticsDialog.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "DiagnosticsDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/EditOutboxDialog.tsx",
+      host: "layout/EditOutboxStatus.tsx",
+      component: "EditOutboxDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/OfflineDataPackagePanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "OfflineDataPackagePanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/ProjectHistoryDialog.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "ProjectHistoryDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/RasterSubsetPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "RasterSubsetPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/StatusReadoutEditor.tsx",
+      host: "layout/StatusBar.tsx",
+      component: "StatusReadoutEditor",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/AttributeTable.tsx",
+      host: "layout/BottomPanels.tsx",
+      component: "AttributeTable",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/BasemapPickerDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "BasemapPickerDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/RasterAttributeTable.tsx",
+      host: "layout/BottomPanels.tsx",
+      component: "RasterAttributeTable",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/layer-panel/WarehousePushdownDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "WarehousePushdownDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "storymap/StoryMapPresenter.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "StoryMapPresenter",
+      wrapper: "MountWhenOpened",
+    },
   ]) {
     it(`loads ${implementation} only when it opens`, () => {
       const file = path.join(root, "apps/geolibre-desktop/src/components", implementation);
       assert.ok(existsSync(file));
       assert.equal(firstViewGraph().includes(file), false);
+      const hostSource = read(`apps/geolibre-desktop/src/components/${host}`);
+      assert.match(
+        hostSource,
+        new RegExp(`<${wrapper}\\b[\\s\\S]*?<${component}\\b[\\s\\S]*?<\\/${wrapper}>`),
+        `${host} must wrap <${component}> in <${wrapper}> so its chunk stays off first view`,
+      );
     });
   }
 

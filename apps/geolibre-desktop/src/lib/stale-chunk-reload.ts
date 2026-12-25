@@ -18,6 +18,7 @@
 
 import { useAppStore } from "@geolibre/core";
 import { appendDiagnostic, getDiagnosticsSnapshot } from "./diagnostics";
+import { getOutboxSnapshot } from "./edit-sync/edit-outbox-store";
 import { isTauri } from "./is-tauri";
 
 const DEFERRED_RELOAD_MESSAGE =
@@ -162,7 +163,15 @@ export function installStaleChunkReload(options?: { enabled?: boolean }): () => 
         setLastReloadAt: (value) =>
           window.sessionStorage.setItem(RELOAD_TIMESTAMP_KEY, String(value)),
         reload: () => window.location.reload(),
-        hasUnsavedChanges: () => useAppStore.getState().isDirty,
+        hasUnsavedChanges: () => {
+          const state = useAppStore.getState();
+          const outbox = getOutboxSnapshot();
+          return (
+            state.isDirty ||
+            Object.keys(state.ui.attributeTableDrafts).length > 0 ||
+            (!outbox.durable && outbox.entries.length > 0)
+          );
+        },
       });
     } catch {
       // sessionStorage can throw when storage is blocked (private modes,
