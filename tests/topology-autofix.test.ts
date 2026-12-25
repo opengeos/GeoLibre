@@ -159,6 +159,29 @@ describe("resolvePolygonOverlaps", () => {
     assert.equal(planarArea(byName(collection, "A")), 2);
   });
 
+  it("ranks polygons beyond the poles last by area", () => {
+    const large = rect(0, 85, 4, 89);
+    const beyond = rect(1, 86, 5, 91);
+    const small = rect(2, 87, 3, 90);
+    assert.ok(Number.isNaN(polygonGeodesicArea(beyond.geometry)));
+    for (const [rule, winner] of [
+      ["largest", large],
+      ["smallest", small],
+    ] as const) {
+      for (const order of [
+        [large, beyond, small],
+        [small, beyond, large],
+        [beyond, large, small],
+      ]) {
+        const { collection } = resolvePolygonOverlaps(fcOf(...order), { rule });
+        const areas = order.map((_, i) => planarArea(collection.features[i]));
+        assert.equal(areas[order.indexOf(winner)], planarArea(winner));
+        // What the other two leave of it: 20 less their part of 9 + 3 - 2.
+        assert.ok(Math.abs(areas[order.indexOf(beyond)] - 10) < 1e-9);
+      }
+    }
+  });
+
   it("ranks by attribute priority in either direction", () => {
     const high = resolvePolygonOverlaps(fcOf(A, B), {
       rule: "attribute",
@@ -262,10 +285,13 @@ describe("fillPolygonGaps", () => {
       },
     }));
     const fc = fcOf(...shifted);
-    const result = fillPolygonGaps(fc, 0);
-    assert.equal(result.filled, 0);
-    assert.equal(result.skippedUnassigned, 1);
-    assert.equal(result.collection, fc);
+    for (const maxArea of [0, 1]) {
+      const result = fillPolygonGaps(fc, maxArea);
+      assert.equal(result.filled, 0);
+      assert.equal(result.skippedLarge, 0);
+      assert.equal(result.skippedUnassigned, 1);
+      assert.equal(result.collection, fc);
+    }
   });
 
   it("does not fill a hole inside a single polygon", () => {

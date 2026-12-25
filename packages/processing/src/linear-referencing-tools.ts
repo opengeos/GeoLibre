@@ -128,7 +128,9 @@ export function measureLine(
 
 /**
  * The line's parts with M on every vertex: the stored M where all vertices
- * carry one, otherwise measured by length in metres.
+ * carry one, otherwise measured by length in metres. Stored M needs no length,
+ * so it is also used on a line that cannot be measured (latitudes beyond the
+ * poles).
  */
 function measuredParts(geometry: Geometry | null): Position[][] | null {
   const parts = lineParts(geometry)?.filter((part) => part.length >= 2);
@@ -667,8 +669,10 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
     }
     const routeIdField = (ctx.parameters.routeIdField as string | undefined) || undefined;
     const radius = Math.max(0, Number(ctx.parameters.radius ?? 50) || 0);
-    // The search radius in degrees of latitude, at least.
-    const pad = radius / ((geodesicRadiusBounds().min * Math.PI) / 180);
+    // The search radius as an angle, at least. Everything within it lies in the
+    // bounding box of the spherical cap with that radius.
+    const cap = radius / geodesicRadiusBounds().min;
+    const pad = (cap * 180) / Math.PI;
     const allRoutes = Boolean(ctx.parameters.allRoutes);
     const routes = [...collectRoutes(routesLayer.geojson, routeIdField, ctx.log).values()].flat();
     const features: Feature[] = [];
@@ -687,11 +691,14 @@ export const locateFeaturesAlongRoutesTool: ProcessingAlgorithm = {
       let matched = false;
       for (const position of positions) {
         const hits: { route: string; location: RouteLocation; position: Position }[] = [];
+        // A cap that reaches a pole covers every longitude.
+        const padX =
+          Math.abs(position[1]) + pad >= 90
+            ? 360
+            : (Math.asin(Math.sin(cap) / Math.cos((position[1] * Math.PI) / 180)) * 180) / Math.PI;
         for (const route of routes) {
           const [west, south, east, north] = route.bounds;
           if (position[1] < south - pad || position[1] > north + pad) continue;
-          const lat = Math.max(Math.abs(position[1]), Math.abs(south), Math.abs(north));
-          const padX = pad / Math.max(1e-6, Math.cos((Math.min(90, lat) * Math.PI) / 180));
           const nearLongitude =
             position[0] + 360 * Math.round(((west + east) / 2 - position[0]) / 360);
           if (east - west < 180 && (nearLongitude < west - padX || nearLongitude > east + padX))

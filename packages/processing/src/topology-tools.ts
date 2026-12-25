@@ -658,7 +658,7 @@ type BBox = [number, number, number, number];
  * body (holes subtracted), measured like the Measure tool.
  *
  * @param geometry - A Polygon or MultiPolygon in longitude/latitude.
- * @returns The area in square metres.
+ * @returns The area in square metres, or NaN when a vertex lies beyond a pole.
  */
 export function polygonGeodesicArea(geometry: Polygon | MultiPolygon): number {
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
@@ -737,7 +737,7 @@ function compareValues(a: unknown, b: unknown): number {
  * the higher-priority polygons already processed have not claimed.
  *
  * - `largest` / `smallest`: the polygon with the larger / smaller original
- *   (geodesic) area wins.
+ *   (geodesic) area wins; polygons beyond the poles have no area and rank last.
  * - `attribute`: ranked by `priorityField` (highest first unless
  *   `priorityOrder` is `"low"`); features with no value rank last.
  * - `first`: the earlier feature in the layer wins.
@@ -764,10 +764,16 @@ export function resolvePolygonOverlaps(
     });
   });
   const order = polygons.slice();
-  if (options.rule === "largest") {
-    order.sort((a, b) => b.area - a.area || a.index - b.index);
-  } else if (options.rule === "smallest") {
-    order.sort((a, b) => a.area - b.area || a.index - b.index);
+  if (options.rule === "largest" || options.rule === "smallest") {
+    const sign = options.rule === "smallest" ? 1 : -1;
+    order.sort((a, b) => {
+      const aMissing = Number.isNaN(a.area);
+      const bMissing = Number.isNaN(b.area);
+      if (aMissing || bMissing) {
+        return aMissing === bMissing ? a.index - b.index : aMissing ? 1 : -1;
+      }
+      return sign * (a.area - b.area) || a.index - b.index;
+    });
   } else if (options.rule === "attribute") {
     const field = options.priorityField ?? "";
     const sign = options.priorityOrder === "low" ? 1 : -1;
@@ -962,7 +968,13 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
           : vacant.geometry.coordinates;
       for (const coordinates of gaps) {
         const gap: Polygon = { type: "Polygon", coordinates };
-        if (maxArea > 0 && polygonGeodesicArea(gap) > maxArea) {
+        const area = polygonGeodesicArea(gap);
+        // A gap beyond the poles has no area, and its edges have no length.
+        if (Number.isNaN(area)) {
+          skippedUnassigned++;
+          continue;
+        }
+        if (maxArea > 0 && area > maxArea) {
           skippedLarge += 1;
           continue;
         }
@@ -1014,13 +1026,11 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
                   owner = n.index;
                 }
               }
-              // An edge beyond the poles has no length to compare (NaN).
-              const length = geodesicDistance(a, b);
-              if (owner === null || !Number.isFinite(length)) {
+              if (owner === null) {
                 unassigned = true;
                 continue;
               }
-              shared.set(owner, (shared.get(owner) ?? 0) + length);
+              shared.set(owner, (shared.get(owner) ?? 0) + geodesicDistance(a, b));
             }
           }
         }

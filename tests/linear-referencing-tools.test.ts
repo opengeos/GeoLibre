@@ -733,6 +733,34 @@ it("locates nearby routes across the antimeridian and reports missing IDs", asyn
   assert.match(result.logs.join("\n"), /empty route ID/);
 });
 
+it("locates routes across the meridians near a pole", async () => {
+  const geometry: LineString = {
+    type: "LineString",
+    coordinates: [
+      [90, 89.9],
+      [90, 89.90001],
+    ],
+  };
+  const routes = layerOf("routes", [{ type: "Feature", properties: {}, geometry }]);
+  const position = [0, 89.9];
+  const points = layerOf("points", [
+    { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: position } },
+  ]);
+  const { distance } = locatePointOnRoute(geometry, position)!;
+  close(distance, 15795, 5);
+  for (const [radius, found] of [
+    [distance + 1, 1],
+    [distance - 1, 0],
+  ]) {
+    const result = await run(locateFeaturesAlongRoutesTool.run, [routes, points], {
+      layer: "points",
+      routes: "routes",
+      radius,
+    });
+    assert.equal(result.results.length, found);
+  }
+});
+
 it("places point events on a wrapped route at the antimeridian", async () => {
   const geometry: LineString = {
     type: "LineString",
