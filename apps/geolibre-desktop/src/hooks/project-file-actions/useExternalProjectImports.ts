@@ -4,15 +4,9 @@ import { fetchPortalUser } from "@geolibre/plugins/arcgis-portal-api";
 import { useCallback, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MapControllerRef } from "../../components/layout/toolbar/constants";
-import { loadArcgisFileGeodatabaseLayers } from "../../lib/arcgis-gdb-import";
 import { arcgisLayerTokenProvider } from "../../lib/arcgis-oauth";
-import {
-  dropArcgisImportLayers,
-  pruneArcgisImportGroups,
-  readArcgisProject,
-} from "../../lib/arcgis-project-import";
 import { cachedOrgIdLookup } from "../../lib/arcgis-project-services";
-import { loadArcgisFolderLayers } from "../../lib/arcgis-workspace-repair";
+import type { ArcgisWorkspaceRepairSession } from "../../lib/arcgis-workspace-repair";
 import { confirmDiscardAttributeDrafts } from "../../lib/attribute-draft-guard";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { listFileGeodatabaseLayers, readFileGeodatabaseLayer } from "../../lib/file-gdb";
@@ -20,15 +14,11 @@ import { fileBaseName } from "../../lib/file-io/paths";
 import { dismissNotification, notify } from "../../lib/notify";
 import { startProjectImportSession } from "../../lib/project-import-session";
 import { readQgisSnapshotTable } from "../../lib/qgis-form-tables";
-import {
-  importQgisProject,
-  materializeQgisFormRelations,
-  materializeQgisRemoteLayers,
-  type QgisFormImportNote,
-  type QgisProjectImportWarning,
-  type QgisStyleImportNote,
+import type {
+  QgisFormImportNote,
+  QgisProjectImportWarning,
+  QgisStyleImportNote,
 } from "../../lib/qgis-project-import";
-import { qgisRemoteFetch, readQgisRemoteVector } from "../../lib/qgis-remote-vector";
 import { readLocalVectorFeatures } from "../../lib/restore-local-layers";
 import { startGeoLibreSidecar } from "../../lib/sidecar";
 import {
@@ -104,6 +94,16 @@ export function useExternalProjectImports({
     try {
       const result = await openQgisProjectFile();
       if (!result || session.superseded()) return;
+      // Loaded after the file is picked: a browser opens the picker only
+      // right after the click.
+      const [
+        { importQgisProject, materializeQgisFormRelations, materializeQgisRemoteLayers },
+        { qgisRemoteFetch, readQgisRemoteVector },
+      ] = await Promise.all([
+        import("../../lib/qgis-project-import"),
+        import("../../lib/qgis-remote-vector"),
+      ]);
+      if (session.superseded()) return;
       const imported = await materializeQgisRemoteLayers(
         importQgisProject(result.data, result.path),
         qgisRemoteFetch,
@@ -231,6 +231,17 @@ export function useExternalProjectImports({
     try {
       const result = await openArcgisProjectFile();
       if (!result || session.superseded()) return;
+      // Loaded after the file is picked, as for QGIS.
+      const [
+        { dropArcgisImportLayers, pruneArcgisImportGroups, readArcgisProject },
+        { loadArcgisFileGeodatabaseLayers },
+        { arcgisRepairGroups, loadArcgisFolderLayers },
+      ] = await Promise.all([
+        import("../../lib/arcgis-project-import"),
+        import("../../lib/arcgis-gdb-import"),
+        import("../../lib/arcgis-workspace-repair"),
+      ]);
+      if (session.superseded()) return;
       // Only the desktop build can read a File Geodatabase, through the Python
       // sidecar the Mac App Store build compiles out; elsewhere the importer
       // keeps reporting those layers as unsupported.
@@ -332,7 +343,7 @@ export function useExternalProjectImports({
       // Folder-backed layers are read before the project loads too, so a file
       // that is not where the project says is reported with a Locate folder
       // instead of appearing and then being dropped by the reopen restore.
-      let pending: Awaited<ReturnType<typeof loadArcgisFolderLayers>> | null = null;
+      let pending: ArcgisWorkspaceRepairSession["pending"] | null = null;
       if (isTauri() && !session.superseded()) {
         // A project with many shapefiles can take a while to read; say so,
         // as the geodatabase reads above do.
@@ -462,16 +473,14 @@ export function useExternalProjectImports({
       const order = imported.layerOrder.flatMap((id) => storeIds.get(id) ?? []);
       withoutHistory(() => useAppStore.getState().applyLayerOrder(order));
       useAppStore.setState({ isDirty: true });
-      arcgisImportReport.show(
-        imported.warnings,
-        pending && {
-          projectPath: result.path,
-          order: imported.layerOrder,
-          storeIds,
-          pending,
-          projectLoadCount: useAppStore.getState().projectLoadCount,
-        },
-      );
+      const repair = pending && {
+        projectPath: result.path,
+        order: imported.layerOrder,
+        storeIds,
+        pending,
+        projectLoadCount: useAppStore.getState().projectLoadCount,
+      };
+      arcgisImportReport.show(imported.warnings, repair, repair ? arcgisRepairGroups(repair) : []);
     } catch (error) {
       if (session.superseded()) return;
       console.error("Failed to import ArcGIS project", error);

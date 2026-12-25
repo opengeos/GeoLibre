@@ -217,6 +217,19 @@ describe("first-view feature import graph", () => {
     assert.equal(firstViewGraph().includes(catalog), false);
   });
 
+  it("keeps the QGIS and ArcGIS project importers out of the first-view static import graph", () => {
+    const graph = firstViewGraph();
+    for (const name of [
+      "qgis-project-import",
+      "arcgis-project-import",
+      "arcgis-workspace-repair",
+    ]) {
+      const importer = path.join(root, `apps/geolibre-desktop/src/lib/${name}.ts`);
+      assert.ok(existsSync(importer));
+      assert.equal(graph.includes(importer), false, name);
+    }
+  });
+
   it("keeps the vector control out of the chunk with its error helpers", () => {
     const chunkName = (file: string) => {
       const name = CODE_SPLITTING_GROUPS.map((group) => group.name).find(

@@ -4,7 +4,10 @@ import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import { createEmptyProject } from "@geolibre/core";
 import type { ArcgisImportReport } from "../apps/geolibre-desktop/src/hooks/useArcgisImportReport";
-import type { ArcgisWorkspaceRepairSession } from "../apps/geolibre-desktop/src/lib/arcgis-workspace-repair";
+import {
+  arcgisRepairGroups,
+  type ArcgisWorkspaceRepairSession,
+} from "../apps/geolibre-desktop/src/lib/arcgis-workspace-repair";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
 // Loaded after the harness so its CSS imports and Vite globals are handled.
@@ -38,7 +41,11 @@ function showReport(report: () => ArcgisImportReport): ArcgisWorkspaceRepairSess
     projectLoadCount: useAppStore.getState().projectLoadCount,
   };
   act(() =>
-    report().show([{ layerName: "Roads", reason: "data-not-found", layerId: "roads" }], session),
+    report().show(
+      [{ layerName: "Roads", reason: "data-not-found", layerId: "roads" }],
+      session,
+      arcgisRepairGroups(session),
+    ),
   );
   assert.equal(report().repairGroups.length, 1);
   return session;

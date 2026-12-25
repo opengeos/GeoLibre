@@ -61,6 +61,11 @@ export const AddSpaceborneLidarDialog = lazy(() =>
     import("../AddSpaceborneLidarDialog").then((m) => m.AddSpaceborneLidarDialog),
   ),
 );
+export const ArcgisImportReportDialog = lazy(() =>
+  loadLazyDialog("ArcgisImportReportDialog", () =>
+    import("./ArcgisImportReportDialog").then((m) => m.ArcgisImportReportDialog),
+  ),
+);
 export const BasemapExtractPanel = lazy(() =>
   loadLazyDialog("BasemapExtractPanel", () =>
     import("../BasemapExtractPanel").then((m) => m.BasemapExtractPanel),
@@ -119,6 +124,11 @@ export const PrintLayoutDialog = lazy(() =>
 export const ProjectGalleryDialog = lazy(() =>
   loadLazyDialog("ProjectGalleryDialog", () =>
     import("../ProjectGalleryDialog").then((m) => m.ProjectGalleryDialog),
+  ),
+);
+export const QgisImportReportDialog = lazy(() =>
+  loadLazyDialog("QgisImportReportDialog", () =>
+    import("./QgisImportReportDialog").then((m) => m.QgisImportReportDialog),
   ),
 );
 export const RecordTourDialog = lazy(() =>
