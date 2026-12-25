@@ -422,7 +422,7 @@ export function LayerPanelPlaceSearch({
         .then(
           (cell) => ({ cell, failed: false }),
           (error: unknown) => {
-            console.warn("Failed to load h3-js for H3 cell search:", error);
+            console.warn("H3 cell lookup failed; continuing with place search:", error);
             return { cell: null, failed: true };
           },
         )
@@ -446,6 +446,7 @@ export function LayerPanelPlaceSearch({
         },
       ]);
       setStatus("idle");
+      // Stay closed if focus has left: the h3-js load can finish after blur.
       if (containerRef.current?.contains(document.activeElement)) setOpen(true);
       return;
     }

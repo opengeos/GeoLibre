@@ -750,12 +750,17 @@ describe("LayerPanelPlaceSearch H3 cells", () => {
     const requested = searchFor("617700169958293503");
     const input = screen.getByRole("combobox", { name: "Search places" });
 
-    // Blur and wait for the 150ms blur close timer before h3-js resolves.
+    // Open the loading dropdown, then blur and wait for the 150ms blur close
+    // timer to dismiss it before h3-js resolves.
+    fireEvent.focus(input);
+    await waitFor(() => assert.ok(screen.getByRole("listbox")), { timeout: 1000 });
     act(() => {
       input.blur();
     });
     fireEvent.blur(input, { relatedTarget: document.body });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitFor(() => assert.equal(Boolean(screen.queryByRole("listbox")), false), {
+      timeout: 1000,
+    });
 
     const realH3 = await import("h3-js");
     await act(async () => {
