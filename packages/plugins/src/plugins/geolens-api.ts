@@ -21,7 +21,7 @@
  *  - **STAC 1.0** — `/api/stac` catalog + `/api/stac/collections`, the natural
  *    path for raster/COG datasets.
  *  - **Feature editing** — `POST /api/datasets/{id}/features/` and
- *    `PUT`/`PATCH`/`DELETE /api/datasets/{id}/features/{gid}` write single
+ *    `PATCH`/`DELETE /api/datasets/{id}/features/{gid}` write single
  *    features back to PostGIS. There is no bulk/transaction endpoint, so an
  *    edited layer is saved as one request per changed feature (see
  *    {@link applyFeatureEdits}). Writes always need credentials, and the
@@ -123,7 +123,7 @@ export interface GeoLensHttpResponse {
 export type GeoLensFetch = (
   url: string,
   init?: {
-    /** Defaults to GET; the feature-editing calls set POST/PUT/PATCH/DELETE. */
+    /** Defaults to GET; the feature-editing calls set POST/PATCH/DELETE. */
     method?: string;
     headers?: Record<string, string>;
     /**

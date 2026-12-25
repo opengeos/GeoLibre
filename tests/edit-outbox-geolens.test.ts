@@ -208,6 +208,21 @@ describe("GeoLens sync adapter", () => {
     assert.equal(server.rows.get(1)!.properties!.height, 1234);
   });
 
+  it("sends no request for a feature that only lost its geometry", async () => {
+    const { server, baseline } = seed();
+    const lost = { ...building(1, 10), geometry: null as never };
+    const entry = entryFor([lost, building(2, 25), building(3, 30)], baseline);
+    assert.equal(entry.ops.length, 2);
+    const outcome = await syncOutboxEntry(
+      entry,
+      createGeoLensSyncAdapter(entry, server.connection()),
+    );
+    // GeoLens refuses an empty update, which would leave the feature queued.
+    assert.equal(outcome.kind, "synced");
+    assert.deepEqual(server.bodies, [{ properties: { height: 25 } }]);
+    assert.deepEqual(server.rows.get(1), building(1, 10));
+  });
+
   it("dedupes an insert whose answer was lost and keeps refused features queued", async () => {
     const { server, baseline } = seed();
     const entry = entryFor(
