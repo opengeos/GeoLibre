@@ -335,9 +335,12 @@ export function createGeoLensSyncAdapter(
       };
       try {
         for (const op of plan.updates) {
+          // The row is there: an update whose row is gone is held as a conflict,
+          // and "keep mine" then sends it as an insert.
           const update = updateFor(op, plan.remote.byKey.get(op.key as string) as Feature);
           await run(op, async () => {
-            // Only the geometry was lost, which GeoLens cannot store.
+            // Nothing to send, such as when only the geometry was lost, which
+            // GeoLens cannot store.
             if (!update.geometry && !update.properties) return;
             await updateFeature(client, target.datasetId, update, fetchImpl);
           });

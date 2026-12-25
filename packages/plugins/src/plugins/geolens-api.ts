@@ -1173,7 +1173,13 @@ export async function createFeature(
   }
 }
 
-/** Write one feature's changes back, leaving the rest of its row alone. */
+/**
+ * Write one feature's changes back, leaving the rest of its row alone.
+ *
+ * GeoLens has documented PATCH on this route as a partial update, and PUT as a
+ * full replacement, in its OpenAPI schema since 1.2.0, so a column missing from
+ * the body keeps its value.
+ */
 export async function updateFeature(
   options: GeoLensClientOptions,
   datasetId: string,
