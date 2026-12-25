@@ -203,9 +203,18 @@ describe("first-view feature import graph", () => {
 
   it("keeps the Mapbox, ArcGIS and Cesium engines out of the first-view static import graph", () => {
     const graph = firstViewGraph().map((file) => path.relative(root, file));
-    const engines = ["mapbox-engine", "arcgis-engine", "cesium-engine", "cesium-layer-sync"];
+    const engines = [
+      "mapbox-engine",
+      "arcgis-engine",
+      "arcgis-engine-base",
+      "cesium-engine",
+      "cesium-layer-sync",
+      "cesium-control-host",
+      "cesium-deck-viz",
+    ].map((engine) => `packages/map/src/${engine}.ts`);
+    for (const engine of engines) assert.ok(existsSync(path.join(root, engine)), engine);
     assert.deepEqual(
-      engines.filter((engine) => graph.includes(`packages/map/src/${engine}.ts`)),
+      engines.filter((engine) => graph.includes(engine)),
       [],
     );
     assert.ok(graph.includes("packages/map/src/map-controller.ts"));

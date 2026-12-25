@@ -27,7 +27,6 @@ import {
   DEFAULT_BUILT_IN_CONTROL_VISIBILITY,
   STORY_OPACITY_PAINT_PROPERTIES,
   type MapEngine,
-  type MapEngineCapabilities,
   type MapRenderSurface,
   type FitBoundsOptions,
   type FlyToCamera,

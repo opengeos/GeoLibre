@@ -206,6 +206,8 @@ export interface CesiumEngineOptions {
   onDiagnostic?: (event: MapDiagnosticEvent) => void;
 }
 
+export { CESIUM_CAPABILITIES, CESIUM_PANE_CAPABILITIES, resetPrimaryCesiumBuiltInControlState };
+
 /**
  * The 3D globe as a {@link MapEngine} (issue #2260).
  *
@@ -224,8 +226,6 @@ export interface CesiumEngineOptions {
  * engines legitimately do differently, which is why `MapEngine` does not declare
  * it.
  */
-export { CESIUM_CAPABILITIES, CESIUM_PANE_CAPABILITIES, resetPrimaryCesiumBuiltInControlState };
-
 export class CesiumEngine implements MapEngine {
   readonly kind = "cesium" as const;
   /**
