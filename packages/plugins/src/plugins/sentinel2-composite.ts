@@ -17,7 +17,7 @@
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { fromUrl, type GeoTIFF, type GeoTIFFImage } from "geotiff";
 import proj4 from "proj4";
-import { S2_SCENE_HOSTS, bandRescale } from "./sentinel2-explorer-data";
+import { S2_SCENE_HOSTS, bandRescale } from "./sentinel2-scene";
 
 /** The URL scheme of composite tiles. */
 export const S2_COMPOSITE_PROTOCOL = "s2composite";

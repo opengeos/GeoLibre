@@ -4,7 +4,6 @@ import {
   S2_CATALOG_URL,
   S2_COLLECTIONS,
   aggregateMonths,
-  bandRescale,
   cellsInView,
   filterScenes,
   geometryBox,
@@ -28,6 +27,7 @@ import {
   pickOverview,
   utmProj4,
 } from "../packages/plugins/src/plugins/sentinel2-composite";
+import { bandRescale } from "../packages/plugins/src/plugins/sentinel2-scene";
 
 const C1 = S2_COLLECTIONS["sentinel-2-c1-l2a"];
 const L2A = S2_COLLECTIONS["sentinel-2-l2a"];
