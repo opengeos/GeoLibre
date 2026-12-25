@@ -522,14 +522,15 @@ export async function queryPixelTimeSeries(
   options: PixelTimeSeriesOptions = {},
 ): Promise<PixelTimeSeriesResult> {
   const { signal, onProgress, maxSteps = DEFAULT_MAX_STEPS } = options;
+  // This module is in the first view, the Time Slider package is not. Load it
+  // before reading the sources and the timeline, so both come from one state.
+  const { generateSteps, resolveUrl } = await import("maplibre-gl-time-slider");
   const seriesSources = getTimeSliderSeriesSources();
   const sources = seriesSources.map((entry) => entry.spec);
   const selectorLayers = getSelectorSeriesLayers();
   if (sources.length === 0 && selectorLayers.length === 0) {
     throw new Error("The Time Slider has no COG, mosaic or data cube layers to query.");
   }
-  // This module is in the first view, the Time Slider package is not.
-  const { generateSteps, resolveUrl } = await import("maplibre-gl-time-slider");
   const timeline = getTimeSliderSteps(maxSteps, generateSteps);
   const { steps, truncated, total: originalStepCount } = timeline;
   if (steps.length === 0) {

@@ -200,8 +200,10 @@ describe("first-view feature import graph", () => {
 
   it("keeps the vector control out of the chunk with its error helpers", () => {
     const chunkName = (file: string) => {
-      const { name } = CODE_SPLITTING_GROUPS.at(-1)!;
-      assert.ok(typeof name === "function");
+      const name = CODE_SPLITTING_GROUPS.map((group) => group.name).find(
+        (value) => typeof value === "function",
+      );
+      assert.ok(name);
       return name(`/repo/node_modules/maplibre-gl-vector/dist/${file}`);
     };
     // The first view imports the helpers, so they can't share a named chunk.

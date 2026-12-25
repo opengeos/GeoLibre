@@ -90,7 +90,7 @@ function manualChunks(id: string): string | undefined {
   // The first view imports `maplibre-gl-vector/errors` to tell a cancelled
   // choice from a failure. In the package's named chunk, that small module
   // brought the whole control along.
-  if (/\/node_modules\/maplibre-gl-vector\/dist\/errors/.test(id)) return undefined;
+  if (/\/node_modules\/maplibre-gl-vector\/dist\/errors[.-]/.test(id)) return undefined;
   const mapLibrePlugin = id.match(/\/node_modules\/(maplibre-gl-[^/]+)\//);
   if (mapLibrePlugin) return mapLibrePlugin[1];
   if (id.includes("maplibre-gl")) return "maplibre";
