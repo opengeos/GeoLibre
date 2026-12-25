@@ -21,7 +21,6 @@ import {
 import { readDrawnFeatures, readLayerFeatures } from "../lib/plugin-layer-queries";
 import { fetchProjectFromUrl, projectUrlFromLocation } from "../lib/project-url";
 import { resolveProjectXyzLayers } from "../lib/xyz-url";
-import { isKnownWhiteboxToolId } from "../lib/whitebox-tool-url";
 import { queueDataLoad } from "../lib/data-load-queue";
 import { addEmbedLayer } from "../lib/restore-remote-geojson-layers";
 import { loadDataUrl } from "./useDataUrlLoader";
@@ -216,8 +215,16 @@ export function useEmbedApi(
       return ids;
     };
 
-    const applyOpenTool = (command: Extract<EmbedCommand, { type: "openTool" }>) => {
+    const applyOpenTool = async (command: Extract<EmbedCommand, { type: "openTool" }>) => {
+      // The tool catalog behind the check is too large for the first view.
+      const { isKnownWhiteboxToolId } = await import("../lib/whitebox-tool-url");
+      if (disposed) return;
       const state = useAppStore.getState();
+      // Re-check after awaiting the catalog chunk in case a sign-out or policy
+      // update revoked processing:run while the import was in flight.
+      if (!state.deploymentCapabilities.has("processing:run")) {
+        throw new Error("Missing processing:run capability");
+      }
       if (!isKnownWhiteboxToolId(command.id)) {
         // Mirror `?tool=<unknown>`: open Processing without a preselection
         // rather than silently doing nothing.
@@ -260,7 +267,7 @@ export function useEmbedApi(
         case "openTool":
           if (!useAppStore.getState().deploymentCapabilities.has("processing:run"))
             throw new Error("Missing processing:run capability");
-          applyOpenTool(command);
+          await applyOpenTool(command);
           return;
         case "setLayerVisibility":
           requireLayer(command.layerId);
