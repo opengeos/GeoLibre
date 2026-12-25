@@ -1,4 +1,4 @@
-import type { LayerStyle } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type LayerStyle, styleValue } from "@geolibre/core";
 import type { Feature, FeatureCollection, Point } from "geojson";
 import {
   chunkBytes,
@@ -634,14 +634,15 @@ export interface ArrowSource {
  *   isCurrent: False once the arrows are for another view or step, which leaves the rest unread.
  *
  * Returns:
- *   The arrows and the part of the map they cover, or null when they are no longer wanted.
+ *   The arrows, the part of the map they cover and the field they are from, or null when they are
+ *   no longer wanted.
  */
 export async function readArrows(
   source: ArrowSource,
   slice: ArrowSlice,
   view: ArrowView,
   isCurrent: () => boolean,
-): Promise<{ arrows: FeatureCollection<Point>; grid: ArrowGrid } | null> {
+): Promise<{ arrows: FeatureCollection<Point>; grid: ArrowGrid; field: VectorField } | null> {
   const field = source.field(slice);
   const grid = arrowGrid(view);
   const fromMiddle = ({ lng, lat }: ArrowPlace) => {
@@ -658,6 +659,7 @@ export async function readArrows(
     return {
       arrows: arrowFeatures(field, places, source.byOrigin),
       grid: field.missing(places).length ? grid : wider,
+      field,
     };
   } finally {
     release();
@@ -686,25 +688,54 @@ export function arrowScale(arrows: FeatureCollection): number {
 /** Dark, to read with the arrows' light edge over the colors of a weather layer below. */
 const ARROW_COLOR = "#1e293b";
 
-/** Pixels. About the least distance between two arrows, so that they seldom touch. */
-const LONGEST_ARROW = 36;
+/** What goes by how a wind is drawn: how long and wide, and how near to a point a click finds it. */
+const ARROW_LOOK = {
+  // Pixels. About the least distance between two arrows, so that they seldom touch.
+  geometryGeneratorArrowMaxLength: 36,
+  geometryGeneratorArrowWidth: DEFAULT_LAYER_STYLE.geometryGeneratorArrowWidth,
+  // Half of the longest arrow.
+  circleRadius: 18,
+};
+const LINE_LOOK: typeof ARROW_LOOK = {
+  // Long and thin enough to show the flow, and still readable as arrows on maps that show those.
+  geometryGeneratorArrowMaxLength: 96,
+  geometryGeneratorArrowWidth: 1.5,
+  // Lines run everywhere between the points, so a click there has to find one too. Any more, and a
+  // click right on a point could find the next one.
+  circleRadius: 40,
+};
+
+/**
+ * What to change in the style of a wind that is to be drawn as moving lines, or as arrows again:
+ * the length, the width and the reach of clicks, each only if it was not set by hand.
+ */
+export function windLookChange(style: LayerStyle, moving: boolean): Partial<LayerStyle> {
+  const [from, to] = moving ? [ARROW_LOOK, LINE_LOOK] : [LINE_LOOK, ARROW_LOOK];
+  const keys = Object.keys(to) as (keyof typeof ARROW_LOOK)[];
+  return Object.fromEntries(
+    keys.filter((key) => styleValue(style, key) === from[key]).map((key) => [key, to[key]]),
+  );
+}
 
 /** The style of a layer of {@link arrowFeatures}. */
-export function arrowLayerStyle(scale: number, byOrigin: boolean): Partial<LayerStyle> {
+export function arrowLayerStyle(
+  scale: number,
+  byOrigin: boolean,
+  moving = false,
+): Partial<LayerStyle> {
   return {
+    ...(moving ? LINE_LOOK : ARROW_LOOK),
     geometryGenerator: "arrow",
     geometryGeneratorArrowProperty: SPEED_FIELD,
     geometryGeneratorArrowMaxValue: scale,
-    geometryGeneratorArrowMaxLength: LONGEST_ARROW,
     geometryGeneratorArrowDirection: "bearing",
     geometryGeneratorArrowBearingProperty: "direction",
     geometryGeneratorArrowBearingFrom: byOrigin,
     geometryGeneratorArrowPositiveColor: ARROW_COLOR,
-    // Only the arrows show. The points they start from stay for clicks to find, on up to half of
-    // the longest arrow, and give the layer its symbol in the lists of layers.
+    // Only the arrows show. The points they start from stay for clicks to find, and give the layer
+    // its symbol in the lists of layers.
     fillOpacity: 0,
     strokeWidth: 0,
-    circleRadius: LONGEST_ARROW / 2,
     fillColor: ARROW_COLOR,
   };
 }

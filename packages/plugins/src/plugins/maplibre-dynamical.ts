@@ -8,6 +8,7 @@ import {
   zarrIndexSelector,
   type ZarrLayerSelector,
 } from "@geolibre/core";
+import type { Map as MapLibreMap } from "maplibre-gl";
 import proj4 from "proj4";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { LocalizedError } from "../localized-error";
@@ -58,6 +59,7 @@ import {
   type ArcgisViewSource,
   arrowLayerInfo,
   currentArrowView,
+  drawWindAs,
   followArrowLayers,
   sameSlice,
 } from "./dynamical-arrow-layers";
@@ -75,6 +77,12 @@ import {
   vectorPairs,
   vectorSpeed,
 } from "./dynamical-arrows";
+import {
+  movingLines,
+  type StillReason,
+  stillReason,
+  watchStillReason,
+} from "./dynamical-line-layers";
 import { renderSeriesChart } from "./dynamical-series-chart";
 import { registerGribberishCodec } from "./grib2-codec";
 import { getControlMap } from "./style-map";
@@ -199,6 +207,8 @@ interface PanelState {
   datasetId: string | null;
   variable: string | null;
   drawing: Drawing;
+  /** Whether arrows are to be moving lines, on a map that can draw them. */
+  moving: boolean;
   /** Slider positions, by dimension name, for the chosen dataset. */
   indices: Record<string, number>;
   colormap: string | null;
@@ -217,6 +227,7 @@ function initialState(): PanelState {
     datasetId: null,
     variable: null,
     drawing: "colors",
+    moving: false,
     indices: {},
     colormap: null,
     min: "",
@@ -756,12 +767,13 @@ function openArrowSource(datasetId: string, variable: string): Promise<ArrowSour
  *
  * Args:
  *   app: The host's API.
+ *   map: The map to draw moving lines on, if the renderer can.
  *
  * Returns:
  *   A function that stops it.
  */
-export function followDynamicalArrows(app: ArcgisViewSource): () => void {
-  return followArrowLayers(openArrowSource, app);
+export function followDynamicalArrows(app: ArcgisViewSource, map?: MapLibreMap | null): () => void {
+  return followArrowLayers(openArrowSource, app, map ? movingLines(map) : null);
 }
 
 /**
@@ -1006,6 +1018,9 @@ function buildPanel(container: HTMLElement): () => void {
   container.replaceChildren();
   container.style.cssText = CSS.panel;
   let disposed = false;
+  // The other renderers host no custom layer for the lines.
+  // engine-audit-allow: getMap-mapbox
+  const lineMap = appRef?.getMap?.() ?? null;
   let catalog: DynamicalDataset[] = [];
   let axes: SliceAxis[] = [];
   let axesRequest = 0;
@@ -1090,6 +1105,19 @@ function buildPanel(container: HTMLElement): () => void {
   const styleBox = element("div", "display:flex;flex-direction:column;gap:8px;");
   styleBox.append(labelled(tr("colormap", "Colormap"), colormapSelect), rangeRow);
 
+  const motionSelect = element("select", CSS.input);
+  for (const [value, text] of [
+    ["arrows", tr("drawArrows", "Arrows")],
+    ["lines", tr("drawLines", "Moving lines")],
+  ]) {
+    const option = element("option", undefined, text);
+    option.value = value;
+    motionSelect.append(option);
+  }
+  const stillLine = element("p", CSS.hint);
+  const motionBox = element("div", "display:flex;flex-direction:column;gap:8px;");
+  motionBox.append(labelled(tr("drawAs", "Draw as"), motionSelect), stillLine);
+
   const addButton = element("button", CSS.primary, tr("addToMap", "Add to map"));
   addButton.type = "button";
   const attribution = element("p", CSS.attribution);
@@ -1100,6 +1128,7 @@ function buildPanel(container: HTMLElement): () => void {
     slidersBox,
     validLine,
     styleBox,
+    motionBox,
     regionalLine,
     globeLine,
     addButton,
@@ -1329,7 +1358,7 @@ function buildPanel(container: HTMLElement): () => void {
     );
     if (arrows.length) {
       const arrowGroup = element("optgroup");
-      arrowGroup.label = tr("groupArrows", "As arrows");
+      arrowGroup.label = tr("groupArrows", "As arrows or moving lines");
       arrowGroup.append(...arrows);
       const colorGroup = element("optgroup");
       colorGroup.label = tr("groupColors", "As colors");
@@ -1359,7 +1388,37 @@ function buildPanel(container: HTMLElement): () => void {
     renderStyle();
   };
 
+  const stillText = (reason: StillReason): string => {
+    switch (reason) {
+      case "renderer":
+        return tr(
+          "stillRenderer",
+          "Only the MapLibre renderer draws moving lines. This one shows arrows instead.",
+        );
+      case "motion":
+        return tr(
+          "stillMotion",
+          "Your system asks for less motion, so the map shows arrows instead.",
+        );
+      case "terrain":
+        return tr("stillTerrain", "While 3D terrain is on, the map shows arrows instead.");
+      case "crs":
+        return tr("stillCrs", "In this map projection, the map shows arrows instead.");
+    }
+  };
+
+  /** Offer moving lines for a wind, and say what keeps them from moving on this map. */
+  const renderMotion = (): void => {
+    // The globe draws no arrows either, and has its own notice.
+    motionBox.style.display = state.drawing === "arrows" && !onGlobe() ? "flex" : "none";
+    motionSelect.value = state.moving ? "lines" : "arrows";
+    const reason = state.moving ? stillReason(lineMap) : null;
+    stillLine.textContent = reason && stillText(reason);
+    stillLine.style.display = reason ? "" : "none";
+  };
+
   const renderStyle = (): void => {
+    renderMotion();
     styleBox.style.display = state.drawing === "arrows" ? "none" : "flex";
     colormapSelect.value = state.colormap ?? "viridis";
     minInput.value = state.min;
@@ -1676,6 +1735,16 @@ function buildPanel(container: HTMLElement): () => void {
     return true;
   };
 
+  /** Draw the wind this panel added last the way that is chosen now. */
+  const applyMotion = (): void => {
+    const live = state.live.arrows;
+    if (live?.datasetId !== state.datasetId || live?.variable !== state.variable) return;
+    const { layers, updateLayer } = useAppStore.getState();
+    const layer = layers.find((entry) => entry.id === live?.id);
+    const info = layer && arrowLayerInfo(layer);
+    if (info) updateLayer(layer.id, drawWindAs(layer, info, state.moving));
+  };
+
   const layerName = (
     dataset: DynamicalDataset,
     variable: DynamicalVariable,
@@ -1761,7 +1830,7 @@ function buildPanel(container: HTMLElement): () => void {
       const store = useAppStore.getState();
       const id = store.addGeoJsonLayer(name, read.arrows, undefined, null, {
         style: {
-          ...arrowLayerStyle(arrowScale(read.arrows), source.byOrigin),
+          ...arrowLayerStyle(arrowScale(read.arrows), source.byOrigin, state.moving),
           minZoom: Math.max(0, minZoom - REGIONAL_ZOOM_TOLERANCE),
         },
         metadata: {
@@ -1769,6 +1838,7 @@ function buildPanel(container: HTMLElement): () => void {
             dataset: dataset.id,
             variable: wind.name,
             slice,
+            ...(state.moving ? { moving: true } : {}),
             drawn: { slice, grid: read.grid },
           },
           // The layer holds one view of its dataset.
@@ -2283,6 +2353,11 @@ function buildPanel(container: HTMLElement): () => void {
     renderGlobeBlock();
     void loadAxes();
   });
+  motionSelect.addEventListener("change", () => {
+    state.moving = motionSelect.value === "lines";
+    renderMotion();
+    applyMotion();
+  });
   colormapSelect.addEventListener("change", () => {
     state.colormap = colormapSelect.value;
   });
@@ -2302,10 +2377,13 @@ function buildPanel(container: HTMLElement): () => void {
     stopPicking();
     renderRegionalHint();
     renderGlobeBlock();
+    renderMotion();
     // No marker redraw here: this runs inside setPrimaryRenderer, while the old map is still the
     // control map, and once the new map mounts the plugin manager deactivates and reactivates
     // this plugin, which starts the panel (and its picked point) afresh.
   });
+
+  const stopWatchingMotion = lineMap && watchStillReason(lineMap, renderMotion);
 
   renderDatasets();
   loadCatalog()
@@ -2328,6 +2406,7 @@ function buildPanel(container: HTMLElement): () => void {
   return () => {
     disposed = true;
     unsubscribeRenderer();
+    stopWatchingMotion?.();
     if (sliceTimer) clearTimeout(sliceTimer);
     if (seriesTimer) clearTimeout(seriesTimer);
     cancelPick?.();

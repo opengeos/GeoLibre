@@ -27,6 +27,8 @@ function fakeMap() {
   const layers = new Set<string>();
   const canvas = { style: { cursor: "" } };
   let camera = { center: { lng: 0.5, lat: 0.5 }, zoom: 8 };
+  let terrain: object | null = null;
+  const terrainListeners = new Set<() => void>();
   return {
     getContainer: () => ({ clientWidth: 1024, clientHeight: 512 }),
     getCenter: () => camera.center,
@@ -45,12 +47,21 @@ function fakeMap() {
     canvas,
     getCanvas: () => canvas,
     isStyleLoaded: () => true,
-    on: () => {},
+    terrainListeners,
+    getTerrain: () => terrain,
+    setTerrain(next: object | null) {
+      terrain = next;
+      for (const listener of terrainListeners) listener();
+    },
+    on: (type: string, listener: () => void) => {
+      if (type === "terrain") terrainListeners.add(listener);
+    },
     once: (type: string, listener: ClickListener) => {
       if (type === "click") clicks.add(listener);
     },
-    off: (type: string, listener: ClickListener) => {
+    off: (type: string, listener: ClickListener & (() => void)) => {
       if (type === "click") clicks.delete(listener);
+      if (type === "terrain") terrainListeners.delete(listener);
     },
     /** Marker draws: a new source, or new data on the existing one. */
     markerWrites: 0,
@@ -618,7 +629,7 @@ describe("Dynamical panel", () => {
         ...Array.from(group.children, (option) => option.textContent),
       ]);
       assert.deepEqual(groups.slice(-2), [
-        ["As arrows", "10 metre wind", "Wind (pressure level)"],
+        ["As arrows or moving lines", "10 metre wind", "Wind (pressure level)"],
         [
           "As colors",
           "2 metre temperature (degree_Celsius)",
@@ -871,6 +882,104 @@ describe("Dynamical panel", () => {
         "1970-01-01T06:00:00.000Z,5",
         "1970-01-01T12:00:00.000Z,10",
       ]);
+    });
+
+    describe("that moves", () => {
+      const motionBox = () => {
+        const labels = Array.from(container.querySelectorAll("label"));
+        const label = labels.find(({ textContent }) => textContent?.startsWith("Draw as"));
+        assert.ok(label?.parentElement);
+        return label.parentElement;
+      };
+      const isShown = (element: Element | null | undefined) =>
+        (element as HTMLElement | null | undefined)?.style.display !== "none";
+      /** What the panel says about lines that do not move, if anything. */
+      const hint = () => {
+        const line = motionBox().querySelector("p");
+        return isShown(line) ? line?.textContent : null;
+      };
+      const info = (id: string) =>
+        layer(id).metadata.dynamicalArrows as { moving?: boolean; drawn: object };
+
+      it("offers moving lines for a wind only, and adds it with their look", async () => {
+        await openDataset("temperature_2m");
+        assert.equal(isShown(motionBox()), false);
+        await choose("arrows:wind_u_10m");
+        assert.equal(isShown(motionBox()), true);
+        await choose("lines");
+        assert.equal(hint(), null);
+        const id = await add();
+        assert.equal(info(id).moving, true);
+        assert.ok(info(id).drawn);
+        const { geometryGenerator, geometryGeneratorArrowMaxLength } = layer(id).style;
+        assert.equal(geometryGenerator, "arrow");
+        assert.equal(geometryGeneratorArrowMaxLength, 96);
+        // The arrows are there as well, for clicks, the legend and other maps.
+        assert.deepEqual(speeds(id), [5]);
+      });
+
+      it("changes the wind it added last to the other way at once", async () => {
+        await openDataset("arrows:wind_u_10m");
+        const id = await add();
+        const arrows = layer(id).style;
+        assert.equal(info(id).moving, undefined);
+        await choose("lines");
+        assert.equal(info(id).moving, true);
+        assert.notDeepEqual(layer(id).style, arrows);
+        await choose("arrows");
+        assert.ok(!info(id).moving);
+        assert.deepEqual(layer(id).style, arrows);
+
+        // Another wind is chosen now, and this one is left as it is.
+        await choose("arrows:pressure_level/wind_u");
+        await choose("lines");
+        assert.ok(!info(id).moving);
+      });
+
+      it("says what keeps the lines from moving, as long as it does", async () => {
+        await openDataset("arrows:wind_u_10m");
+        maps.current.setTerrain({ source: "dem" });
+        assert.equal(hint(), null, "no word about lines that nobody asked for");
+        await choose("lines");
+        assert.match(hint() ?? "", /While 3D terrain is on/);
+        maps.current.setTerrain(null);
+        assert.equal(hint(), null);
+
+        const listeners = new Set<() => void>();
+        const motion = {
+          matches: true,
+          addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+          removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+        };
+        Object.assign(window, { matchMedia: () => motion });
+        const openAgain = async () => {
+          maplibreDynamicalPlugin.activate(app);
+          for (const value of ["weather", "arrows:wind_u_10m", "lines"]) await choose(value);
+        };
+        maplibreDynamicalPlugin.deactivate?.(app);
+        assert.equal(maps.current.terrainListeners.size, 0);
+        await openAgain();
+        assert.match(hint() ?? "", /Your system asks for less motion/);
+        motion.matches = false;
+        for (const listener of listeners) listener();
+        assert.equal(hint(), null);
+        maplibreDynamicalPlugin.deactivate?.(app);
+        assert.equal(listeners.size, 0);
+
+        // The other renderers have no MapLibre map to hand out.
+        app.getMap = () => null;
+        await openAgain();
+        assert.match(hint() ?? "", /Only the MapLibre renderer draws moving lines/);
+      });
+
+      it("offers no choice on the 3D globe, which draws no arrows either", async () => {
+        await openDataset("arrows:wind_u_10m");
+        await choose("lines");
+        useAppStore.getState().setPrimaryRenderer("cesium");
+        assert.equal(isShown(motionBox()), false);
+        useAppStore.getState().setPrimaryRenderer("mapbox");
+        assert.equal(isShown(motionBox()), true);
+      });
     });
 
     it("adds no arrows on the 3D globe, which draws none", async () => {

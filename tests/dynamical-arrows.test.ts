@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { DEFAULT_LAYER_STYLE } from "@geolibre/core";
 import proj4 from "proj4";
 import type {
   DynamicalDataset,
@@ -22,6 +23,7 @@ import {
   vectorPairs,
   vectorSpeed,
   widerArrowGrid,
+  windLookChange,
 } from "../packages/plugins/src/plugins/dynamical-arrows";
 
 const DIMENSIONS = ["time", "latitude", "longitude"];
@@ -541,6 +543,14 @@ describe("arrowFeatures", () => {
     // The layer's symbol in the lists is that of its points, which the map does not show.
     assert.equal(style.fillColor, style.geometryGeneratorArrowPositiveColor);
   });
+
+  it("styles a wind that moves from the start like one that is changed to it later", () => {
+    const arrows = { ...DEFAULT_LAYER_STYLE, ...arrowLayerStyle(20, true) };
+    const moving = { ...DEFAULT_LAYER_STYLE, ...arrowLayerStyle(20, true, true) };
+    assert.notDeepEqual(moving, arrows);
+    assert.deepEqual({ ...arrows, ...windLookChange(arrows, true) }, moving);
+    assert.deepEqual({ ...moving, ...windLookChange(moving, false) }, arrows);
+  });
 });
 
 describe("arrowScale", () => {
@@ -581,6 +591,7 @@ describe("readArrows", () => {
     // The chunk reaches past the view on every side, so the arrows serve a short pan as well.
     assert.deepEqual(read.grid, widerArrowGrid(arrowGrid(at)));
     assert.equal(read.arrows.features.length, arrowPlaces(read.grid).length);
+    assert.equal(read.field, wind.field);
   });
 
   it("claims no more than the view where a wider one would need another chunk", async () => {

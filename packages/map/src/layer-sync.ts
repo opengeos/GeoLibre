@@ -12,6 +12,7 @@ import type * as maplibregl from "maplibre-gl";
 import { unregisterPMTilesArchive } from "./pmtiles-archive";
 import { unregisterGeoJsonVtSource } from "./geojson-vt-protocol";
 import {
+  arrowAnimationLayerId,
   circleLayerId,
   clusterCountLayerId,
   clusterLayerId,
@@ -233,6 +234,7 @@ export function removeLayerFromMap(
     generatorLineLayerId(layerId),
     generatorCircleLayerId(layerId),
     generatorArrowLayerId(layerId),
+    arrowAnimationLayerId(layerId),
     `layer-${layerId}-raster`,
     `layer-${layerId}-video`,
     `layer-${layerId}-image`,
