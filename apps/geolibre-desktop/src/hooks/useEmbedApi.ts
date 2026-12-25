@@ -21,7 +21,6 @@ import {
 import { readDrawnFeatures, readLayerFeatures } from "../lib/plugin-layer-queries";
 import { fetchProjectFromUrl, projectUrlFromLocation } from "../lib/project-url";
 import { resolveProjectXyzLayers } from "../lib/xyz-url";
-import { isKnownWhiteboxToolId } from "../lib/whitebox-tool-url";
 import { queueDataLoad } from "../lib/data-load-queue";
 import { addEmbedLayer } from "../lib/restore-remote-geojson-layers";
 import { loadDataUrl } from "./useDataUrlLoader";
@@ -216,7 +215,9 @@ export function useEmbedApi(
       return ids;
     };
 
-    const applyOpenTool = (command: Extract<EmbedCommand, { type: "openTool" }>) => {
+    const applyOpenTool = async (command: Extract<EmbedCommand, { type: "openTool" }>) => {
+      // The tool catalog behind the check is too large for the first view.
+      const { isKnownWhiteboxToolId } = await import("../lib/whitebox-tool-url");
       const state = useAppStore.getState();
       if (!isKnownWhiteboxToolId(command.id)) {
         // Mirror `?tool=<unknown>`: open Processing without a preselection
@@ -260,7 +261,7 @@ export function useEmbedApi(
         case "openTool":
           if (!useAppStore.getState().deploymentCapabilities.has("processing:run"))
             throw new Error("Missing processing:run capability");
-          applyOpenTool(command);
+          await applyOpenTool(command);
           return;
         case "setLayerVisibility":
           requireLayer(command.layerId);
