@@ -1445,6 +1445,8 @@ export interface GeoLensManifestDataset {
   visibility?: "private" | "internal" | "public";
   /** Share with exactly these group ids; left out, the current groups stay. */
   groups?: string[];
+  /** Added to the dataset's keywords; GeoLens removes none. */
+  metadata?: { tags: string[] };
 }
 
 export interface GeoLensManifestMapLayer {
@@ -1474,6 +1476,7 @@ export interface GeoLensLossItem {
 export interface GeoLensManifestMap {
   key: string;
   name: string;
+  /** Omitted, GeoLens keeps the description the map has. */
   description?: string;
   view?: { center: [number, number]; zoom: number; bearing: number; pitch: number };
   basemap_style?: string;

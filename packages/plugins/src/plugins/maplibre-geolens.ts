@@ -87,6 +87,7 @@ import {
   publicationIntent,
   publishedEntries,
   publishWarningId,
+  geoLensDatasetTitle,
   GeoLensPublishUnknownOutcomeError,
   runGeoLensPublish,
   type GeoLensPublishPlan,
@@ -207,12 +208,18 @@ export interface GeoLensLabels {
   publishHeading: string;
   publishOpen: string;
   publishOpenTitle: string;
+  publishClose: string;
+  publishCloseTitle: string;
   publishHint: string;
   publishAgainHint: string;
   publishNeedsKey: string;
   publishUnsupported: string;
   publishNoPermission: string;
   publishMapName: string;
+  publishDescription: string;
+  publishTags: string;
+  publishDetailsHint: string;
+  publishTagTooLong: (limit: number) => string;
   publishVisibility: string;
   publishVisibilityKeep: string;
   publishVisibilityPrivate: string;
@@ -260,6 +267,8 @@ export interface GeoLensLabels {
     fix: string | null,
   ) => string;
   publishWarningsHeading: (count: number) => string;
+  publishWarningTheMap: string;
+  publishWarningAlsoFor: (names: string) => string;
   publishWarningsStopped: string;
   publishWarningsBeforeMap: string;
   publishLateWarnings: (count: number) => string;
@@ -268,6 +277,8 @@ export interface GeoLensLabels {
   publishLayerFailed: (name: string, reason: string) => string;
   publishLayerKeepsGroups: (name: string) => string;
   publishUnchangedKeepGroups: string;
+  publishLayerTagsNotAdded: (name: string) => string;
+  publishUnchangedKeepTags: string;
   publishLayerPending: (name: string) => string;
   publishNothing: string;
   publishPartial: (message: string) => string;
@@ -373,6 +384,8 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishHeading: "Publish map",
   publishOpen: "Publish…",
   publishOpenTitle: "Publish this project's layers and map to the connected GeoLens server",
+  publishClose: "Close",
+  publishCloseTitle: "Close the publish section. Its fields keep what you entered.",
   publishHint:
     "Uploads each checked layer as a GeoLens dataset and saves a GeoLens map with the " +
     "layer order, visibility, opacity, view, folders and styling GeoLens can represent.",
@@ -384,6 +397,12 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     "This GeoLens server is too old to accept published maps (it needs publish contract 2).",
   publishNoPermission: "This API key's account isn't allowed to upload datasets.",
   publishMapName: "Map name",
+  publishDescription: "Description (optional)",
+  publishTags: "Tags (optional, separated by commas)",
+  publishDetailsHint:
+    "The description goes on the map. The tags are added to the datasets this publish uploads. " +
+    "Leave a field empty to keep what GeoLens has.",
+  publishTagTooLong: (limit) => `A tag can have at most ${limit} characters.`,
   publishVisibility: "Visibility",
   publishVisibilityKeep: "Keep current (new items start private)",
   publishVisibilityPrivate: "Private (GeoLens admins may have access)",
@@ -416,7 +435,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishListChanged:
     "The layers or settings changed, so nothing was sent. Check them, then try again.",
   publishBasemap: (detail) => `Basemap: ${detail}`,
-  publishDryRun: "Dry run",
+  publishDryRun: "Analyze",
   publishDryRunTitle: "Ask the server what publishing would do, without changing anything",
   publishRun: "Publish",
   publishRunTitle: "Upload the publishable layers and save the map on the GeoLens server",
@@ -425,7 +444,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishApplying: "Sending the map to GeoLens…",
   publishProcessing: (done, total) => `GeoLens is processing datasets (${done} of ${total} done)…`,
   publishSavingMap: "Saving the map…",
-  publishDryRunDone: "Dry run complete. Nothing was published or changed.",
+  publishDryRunDone: "Analysis complete. Nothing was published or changed.",
   publishDone: "Published.",
   publishDonePartly: "The map was saved, but not everything was published; see below.",
   publishMapFailed: "The datasets were published, but the map wasn't saved.",
@@ -463,6 +482,8 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     }`,
   publishMessage: (code, name, message, fix) =>
     `${code}: ${name ? `${name}: ` : ""}${message}${fix ? ` ${fix}` : ""}`,
+  publishWarningTheMap: "the map",
+  publishWarningAlsoFor: (names) => `The same applies to: ${names}.`,
   publishWarningsHeading: (count) =>
     `${count} warning${count === 1 ? "" : "s"} from GeoLens to review`,
   publishWarningsStopped: "Nothing was published yet. Review the warnings below.",
@@ -479,6 +500,11 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishUnchangedKeepGroups:
     "The groups of unchanged layers stay as they are in GeoLens. They were last published with " +
     "the same Groups choice; if someone changed their sharing in GeoLens since, change it there.",
+  publishLayerTagsNotAdded: (name) =>
+    `${name}: if its dataset is in GeoLens, the tags weren't added to it`,
+  publishUnchangedKeepTags:
+    "The tags of unchanged layers stay as they are in GeoLens. They were last published with " +
+    "the same tags; if someone removed one in GeoLens since, add it there.",
   publishLayerPending: (name) =>
     `${name}: GeoLens is still processing it; publish again later to add it to the map`,
   publishNothing: "Nothing was published.",
@@ -1834,6 +1860,7 @@ interface PublishSection {
 
 /** The most groups GeoLens accepts on one dataset or map (`MAX_MANIFEST_GROUPS` on the server). */
 const MAX_PUBLISH_GROUPS = 100;
+const MAX_PUBLISH_TAG_LENGTH = 100;
 
 const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
   publishable: "background:hsl(142 70% 40% / 0.18);color:hsl(var(--foreground));",
@@ -1866,6 +1893,46 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const nameInput = el("input", `${CSS.input}display:block;margin-top:3px;`) as HTMLInputElement;
   nameInput.maxLength = 255;
   nameLabel.append(nameInput);
+
+  // The project doesn't store these two, so they start empty, and empty fields aren't sent.
+  const descriptionLabel = el(
+    "label",
+    "font-size:11px;font-weight:600;",
+    labels.publishDescription,
+  );
+  const descriptionInput = el(
+    "textarea",
+    `${CSS.input}display:block;margin-top:3px;resize:vertical;`,
+  );
+  descriptionInput.rows = 3;
+  descriptionInput.maxLength = 2000;
+  descriptionLabel.append(descriptionInput);
+  const tagsLabel = el("label", "font-size:11px;font-weight:600;", labels.publishTags);
+  const tagsInput = el("input", `${CSS.input}display:block;margin-top:3px;`);
+  tagsLabel.append(tagsInput);
+  const detailsHint = el("div", CSS.hint, labels.publishDetailsHint);
+  const chosenTags = (): string[] => [
+    ...new Set(
+      tagsInput.value
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  ];
+
+  /** What is wrong with the tags, or "" when they can be sent. */
+  const tagsError = (): string =>
+    chosenTags().some((tag) => tag.length > MAX_PUBLISH_TAG_LENGTH)
+      ? labels.publishTagTooLong(MAX_PUBLISH_TAG_LENGTH)
+      : "";
+  /** The tags error as it was shown: the labels may change language meanwhile. */
+  let shownTagsError = "";
+  tagsInput.addEventListener("input", () => {
+    if (!shownTagsError || tagsError()) return;
+    // Another error stays: changing the tags doesn't answer it.
+    if (errorLine.textContent === shownTagsError) errorLine.textContent = "";
+    shownTagsError = "";
+  });
 
   let nameServer = "";
   let nameKey: string | null = null;
@@ -2021,6 +2088,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     againHint,
     blocker,
     nameLabel,
+    descriptionLabel,
+    tagsLabel,
+    detailsHint,
     visibilityLabel,
     groupsBox,
     layersHeading,
@@ -2104,6 +2174,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let drawn = "";
   /** The list as it was for the run whose warnings are shown, or as the user changed it since. */
   let warnedList = "";
+  /** That run's map name, description and tags, or the ones the user was last asked to check. */
+  let warnedDetails = "";
 
   const renderPlan = (): void => {
     const plan = currentPlan();
@@ -2208,6 +2280,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     // Not Cancel: a second Enter would stop the run.
     if (controller && pressed) status.focus();
     nameInput.disabled = !!controller;
+    descriptionInput.disabled = !!controller;
+    tagsInput.disabled = !!controller;
     visibilitySelect.disabled = !!controller;
     groupsSelect.disabled = !!controller;
     groupsList.disabled = !!controller;
@@ -2215,16 +2289,35 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     if (leaving) (started.disabled ? toggle : started).focus();
   };
 
-  /** List the warnings to accept, with the button that publishes with them. */
-  const warningsToAccept = (warnings: readonly GeoLensPublishWarning[]): HTMLElement => {
-    const heading = labels.publishWarningsHeading(warnings.length);
+  /**
+   * List the warnings to accept, with the button that publishes with them. A
+   * warning that differs only in the item it quotes is shown once, for all of them.
+   */
+  const warningsToAccept = (
+    warnings: readonly GeoLensPublishWarning[],
+    mapName: string,
+  ): HTMLElement => {
+    const alike = new Map<string, GeoLensPublishWarning[]>();
+    for (const warning of warnings) {
+      const item =
+        warning.name === null ? `The map '${mapName}'` : `'${geoLensDatasetTitle(warning.name)}'`;
+      const id = JSON.stringify([warning.code, warning.message.replace(item, ""), warning.fix]);
+      alike.set(id, [...(alike.get(id) ?? []), warning]);
+    }
+    const heading = labels.publishWarningsHeading(alike.size);
     const box = el("div", CSS.card);
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", heading);
     box.tabIndex = -1;
     const list = el("ul", "margin:0;padding-inline-start:16px;");
-    for (const { code, name, message, fix } of warnings) {
-      list.append(el("li", CSS.hint, labels.publishMessage(code, name, message, fix)));
+    for (const same of alike.values()) {
+      // The message quotes the first item only, so the others are named after it.
+      const [{ code, name, message, fix }, ...others] = same;
+      const names = others.map((other) => other.name ?? labels.publishWarningTheMap).join(", ");
+      const text = labels.publishMessage(code, name, message, fix);
+      list.append(
+        el("li", CSS.hint, names ? `${text} ${labels.publishWarningAlsoFor(names)}` : text),
+      );
     }
     const accept = button(
       labels.publishAcceptWarnings,
@@ -2244,11 +2337,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const showResult = (
     plan: GeoLensPublishPlan,
     result: GeoLensPublishResult,
-    toAccept: readonly GeoLensPublishWarning[] = [],
-    groupsSent = false,
+    toAccept: readonly GeoLensPublishWarning[],
+    sent: { mapName: string; groups?: readonly string[]; tags?: readonly string[] },
   ): void => {
     results.replaceChildren();
-    if (toAccept.length) results.append(warningsToAccept(toAccept));
+    if (toAccept.length) results.append(warningsToAccept(toAccept, sent.mapName));
     // A publish that stopped first only has the answers of its check.
     const planned = result.dryRun || result.stopped === "before-publish";
     const listedIds = new Set(toAccept.map(publishWarningId));
@@ -2297,15 +2390,18 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       if (planned) for (const error of dataset.errors) line(`${name}: ${error}`, true);
     }
-    // GeoLens skips an entry that repeats the last publish, groups included, without comparing
-    // them with the groups the dataset has now: one added there since still has access.
-    if (groupsSent && unchanged) line(labels.publishUnchangedKeepGroups);
+    // GeoLens skips an entry that repeats the last publish, groups and tags included, without
+    // comparing them with what the dataset has now: a group added there since still has access,
+    // and a tag removed there isn't added again.
+    if (sent.groups && unchanged) line(labels.publishUnchangedKeepGroups);
+    if (sent.tags?.length && unchanged) line(labels.publishUnchangedKeepTags);
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
-      // GeoLens sets a dataset's groups when it imports the upload, so this one is shared as before.
-      if (groupsSent && !planned && plan.previous?.layerKeys[failure.layerId]) {
-        line(labels.publishLayerKeepsGroups(failure.name), true);
-      }
+      // GeoLens sets a dataset's groups and tags when it imports the upload, so this one has the
+      // ones it had before.
+      if (planned || !plan.previous?.layerKeys[failure.layerId]) continue;
+      if (sent.groups) line(labels.publishLayerKeepsGroups(failure.name), true);
+      if (sent.tags?.length) line(labels.publishLayerTagsNotAdded(failure.name), true);
     }
     for (const waiting of result.pending) {
       if (!result.datasets.some((d) => layerByDatasetKey.get(d.datasetKey) === waiting.layerId)) {
@@ -2348,25 +2444,41 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const run = async (dryRun: boolean, acceptedWarnings?: ReadonlySet<string>): Promise<void> => {
     if (!client || busy || blockedReason()) return;
     const plan = currentPlan();
+    // A project renamed since the last redraw changes the name that is sent.
+    if (plan) syncName(plan);
+    const mapName = nameInput.value.trim();
+    const description = descriptionInput.value.trim();
+    const tags = chosenTags();
+    const details = JSON.stringify([mapName, description, tags]);
     // The list redraws a moment after a change, and later while changes keep
     // coming. A layer added, shown or renamed since must be seen before it is sent.
     // Warnings are accepted for the layers and settings they were given for.
-    if (listed(plan) !== drawn || (acceptedWarnings && drawn !== warnedList)) {
+    if (
+      listed(plan) !== drawn ||
+      (acceptedWarnings && (drawn !== warnedList || details !== warnedDetails))
+    ) {
       renderPlan();
       warnedList = drawn;
+      warnedDetails = details;
       errorLine.textContent = "";
       status.textContent = labels.publishListChanged;
       return;
     }
     if (!plan || publishedEntries(plan).length === 0) return;
-    syncName(plan);
-    const mapName = nameInput.value.trim();
     if (plan.previous?.mapKey && !mapName) {
       // The outcome of an earlier run would read as this one's.
       status.textContent = "";
       errorLine.textContent = "";
       nameInput.value = "";
       nameInput.reportValidity();
+      return;
+    }
+    const tagsProblem = tagsError();
+    if (tagsProblem) {
+      status.textContent = "";
+      errorLine.textContent = tagsProblem;
+      shownTagsError = tagsProblem;
+      tagsInput.focus();
       return;
     }
     const groups = chosenGroups();
@@ -2379,6 +2491,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       return;
     }
     warnedList = drawn;
+    warnedDetails = details;
     let review: HTMLElement | null = null;
     const controller = new AbortController();
     setBusy(controller);
@@ -2389,6 +2502,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     // The keys belong to the project and connection that started the run.
     const runClient = client;
     const projectLoad = store.projectLoadCount;
+    const sentName = mapName || store.projectName;
     const original = projectState();
     const targetChanged = (): boolean => {
       const current = projectState();
@@ -2417,17 +2531,18 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         useAppStore.setState({ isDirty: true });
       }
     };
+    const sent = { mapName: sentName, groups, tags };
     const keepFirstName = (key: string | null): void => {
       if (client !== runClient || plan.previous?.mapKey || key !== plan.mapKey) return;
       nameKey = key;
-      nameInput.value = mapName || store.projectName;
+      nameInput.value = sentName;
       nameEdited = true;
     };
     try {
       const result = await runGeoLensPublish(runClient, plan, {
-        mapName: mapName || store.projectName,
         visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
-        groups,
+        ...sent,
+        description,
         intent: publicationIntent(
           capabilities?.statusOrder ?? [],
           capabilities?.requireMetadataForPublish ?? false,
@@ -2482,7 +2597,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         errorLine.textContent = result.cancelled
           ? labels.publishCancelledInFlight
           : labels.publishUnknownOutcome(result.error);
-        showResult(plan, result, [], !!groups);
+        showResult(plan, result, [], sent);
         return;
       }
       if (result.stopped) {
@@ -2490,7 +2605,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           result.stopped === "before-map"
             ? labels.publishWarningsBeforeMap
             : labels.publishWarningsStopped;
-        showResult(plan, result, result.warnings, !!groups);
+        showResult(plan, result, result.warnings, sent);
         review = results.firstElementChild as HTMLElement;
         return;
       }
@@ -2527,7 +2642,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
             : labels.publishError(result.error);
       }
       // Warnings about a project that was closed meanwhile can't be accepted here.
-      showResult(plan, result, projectChanged ? [] : result.warnings, !!groups);
+      showResult(plan, result, projectChanged ? [] : result.warnings, sent);
     } catch (error) {
       status.textContent = "";
       if (error instanceof GeoLensPublishUnknownOutcomeError && !targetChanged()) {
@@ -2548,7 +2663,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       // Bring keyboard and screen reader users to the question, unless they
       // have moved on to another part of the app.
       const active = document.activeElement;
-      if (!active || active === document.body || section.contains(active)) review?.focus();
+      if (review && (!active || active === document.body || section.contains(active))) {
+        // The accept button ends the list, so a long list would leave it out of view.
+        review.focus({ preventScroll: true });
+        review.querySelector("button")?.scrollIntoView({ block: "nearest" });
+      }
     }
   };
 
@@ -2556,6 +2675,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     open = !open;
     body.style.display = open ? "flex" : "none";
     toggle.setAttribute("aria-expanded", String(open));
+    // An open section has its own Publish button below.
+    toggle.textContent = open ? labels.publishClose : labels.publishOpen;
+    toggle.title = open ? labels.publishCloseTitle : labels.publishOpenTitle;
     if (open) renderPlan();
   });
   visibilitySelect.addEventListener("change", renderPlan);
@@ -2593,6 +2715,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       keepGroups();
       nameEdited = false;
       nameInput.value = "";
+      descriptionInput.value = "";
+      tagsInput.value = "";
       if (!busy) {
         results.replaceChildren();
         status.textContent = "";
