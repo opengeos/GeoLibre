@@ -291,7 +291,7 @@ describe("first-view feature import graph", () => {
     }
     assert.match(
       host,
-      /<MountWhenOpened open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/MountWhenOpened>/,
+      /<LazyDialogMount open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/LazyDialogMount>/,
     );
   });
 

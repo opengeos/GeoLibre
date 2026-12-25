@@ -1,9 +1,10 @@
+import { useAppStore } from "@geolibre/core";
 import i18next from "i18next";
-import { lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { notify } from "../../../lib/notify";
 
 // The toolbar's on-demand dialogs, split out of the app chunk. Each is fetched
-// the first time it opens (see MountWhenOpened). Dialogs that must run while
+// the first time it opens (see LazyDialogMount). Dialogs that must run while
 // closed stay static imports in TopToolbar: Field Collection restores its
 // session pill from a device preference on mount. Settings and Processing
 // render their own toolbar button, so they load through useDeferredMenu instead.
@@ -26,11 +27,13 @@ import { notify } from "../../../lib/notify";
  *
  * @param name - The dialog's name, for the console error.
  * @param load - Imports the chunk and picks the dialog component from it.
+ * @param Fallback - What to render instead when the chunk cannot be loaded.
  * @returns The `{ default }` module for `React.lazy`.
  */
 export async function loadLazyDialog<T extends ComponentType<never>>(
   name: string,
   load: () => Promise<T | undefined>,
+  Fallback: ComponentType = () => null,
 ): Promise<{ default: T }> {
   try {
     const component = await load();
@@ -40,9 +43,8 @@ export async function loadLazyDialog<T extends ComponentType<never>>(
     console.error(`Failed to load ${name}`, error);
   }
   notify.warning(i18next.t("notifications.dialogLoadFailed"));
-  // The fallback renders nothing, so it ignores the dialog's props; the cast
-  // only satisfies the dialog's prop type.
-  return { default: (() => null) as unknown as T };
+  // The fallback ignores the dialog's props; the cast only satisfies its prop type.
+  return { default: Fallback as unknown as T };
 }
 
 export const AboutDialog = lazy(() =>
@@ -159,9 +161,25 @@ export const StoryMapPanel = lazy(() =>
     import("../../storymap/StoryMapPanel").then((m) => m.StoryMapPanel),
   ),
 );
+/**
+ * Stands in for a presenter that could not be loaded: it ends the presentation, as
+ * the presenter's own exit does, so the panels a presentation hides come back.
+ */
+export function EndPresentation() {
+  const presenting = useAppStore((s) => s.ui.storymapPresenting);
+  useEffect(() => {
+    if (!presenting) return;
+    const { ui, setStorymapPresenting, setStorymapPanelOpen } = useAppStore.getState();
+    setStorymapPresenting(false);
+    if (ui.storymapReturnToEditor) setStorymapPanelOpen(true);
+  }, [presenting]);
+  return null;
+}
 export const StoryMapPresenter = lazy(() =>
-  loadLazyDialog("StoryMapPresenter", () =>
-    import("../../storymap/StoryMapPresenter").then((m) => m.StoryMapPresenter),
+  loadLazyDialog(
+    "StoryMapPresenter",
+    () => import("../../storymap/StoryMapPresenter").then((m) => m.StoryMapPresenter),
+    EndPresentation,
   ),
 );
 
@@ -174,7 +192,7 @@ export const StoryMapPresenter = lazy(() =>
  * @param props.children - The lazy dialog element.
  * @returns The dialog inside a null-fallback Suspense once it has opened.
  */
-export function MountWhenOpened({ open, children }: { open: boolean; children: ReactNode }) {
+export function LazyDialogMount({ open, children }: { open: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   // Adjusting state while rendering (not in an effect) mounts the dialog in
   // the same render that opens it.

@@ -33,7 +33,7 @@ import {
 import { RemoteSignInDialog } from "./RemoteSignInDialog";
 import { SaveTemplateDialog } from "../SaveTemplateDialog";
 import { EmbedVectorDataDialog } from "./EmbedVectorDataDialog";
-import { ArcgisImportReportDialog, MountWhenOpened, QgisImportReportDialog } from "./LazyDialogs";
+import { ArcgisImportReportDialog, LazyDialogMount, QgisImportReportDialog } from "./LazyDialogs";
 import { SaveLayerEditsDialog } from "./SaveLayerEditsDialog";
 
 interface ProjectFileDialogsProps {
@@ -202,9 +202,9 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
           </div>
         </DialogContent>
       </Dialog>
-      <MountWhenOpened open={projectFiles.arcgisImportReport.warnings !== null}>
+      <LazyDialogMount open={projectFiles.arcgisImportReport.warnings !== null}>
         <ArcgisImportReportDialog report={projectFiles.arcgisImportReport} />
-      </MountWhenOpened>
+      </LazyDialogMount>
       <Dialog
         open={projectFiles.actionError !== null}
         onOpenChange={(open: boolean) => {
@@ -260,7 +260,7 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
           </div>
         </DialogContent>
       </Dialog>
-      <MountWhenOpened
+      <LazyDialogMount
         open={
           projectFiles.qgisImportWarnings !== null ||
           projectFiles.qgisImportFormNotes !== null ||
@@ -268,7 +268,7 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
         }
       >
         <QgisImportReportDialog projectFiles={projectFiles} />
-      </MountWhenOpened>
+      </LazyDialogMount>
       <Dialog
         open={projectFiles.layerStyleImportResult !== null}
         onOpenChange={(open: boolean) => {

@@ -25,7 +25,7 @@ import { autosavePausedMessage } from "../../lib/autosave-status";
 import { useMapCrsLabel } from "../../hooks/useMapCrsLabel";
 import type { StatusReadoutField } from "../../lib/status-readout-editor";
 import { EditOutboxStatus } from "./EditOutboxStatus";
-import { MountWhenOpened, StatusReadoutEditor } from "./toolbar/LazyDialogs";
+import { LazyDialogMount, StatusReadoutEditor } from "./toolbar/LazyDialogs";
 import { useDiagnosticsCounts } from "../../lib/diagnostics";
 
 function StatusBarDiagnosticsButton({
@@ -345,7 +345,7 @@ export function StatusBar({
           {t("statusBar.pitch")}: {mapView.pitch.toFixed(1)}°
         </button>
       </div>
-      <MountWhenOpened open={editorOpen}>
+      <LazyDialogMount open={editorOpen}>
         <StatusReadoutEditor
           open={editorOpen}
           activeField={activeField}
@@ -359,7 +359,7 @@ export function StatusBar({
           scaleUnit={scaleUnit}
           onChangeCoordinateFormat={handleChangeCoordinateFormat}
         />
-      </MountWhenOpened>
+      </LazyDialogMount>
       {compact ? null : (
         <span className="min-w-0 flex-1 truncate">
           {t("statusBar.bbox")}: {bboxText}

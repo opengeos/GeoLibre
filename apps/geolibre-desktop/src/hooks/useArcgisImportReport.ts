@@ -1,6 +1,7 @@
 import { useAppStore } from "@geolibre/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ArcgisProjectImportWarning } from "../lib/arcgis-project-import";
+import { loadArcgisWorkspaceRepair, loadOrNotify } from "../lib/project-importers";
 import type {
   ArcgisRepairGroup,
   ArcgisWorkspaceRepairSession,
@@ -97,7 +98,7 @@ export function useArcgisImportReport(onError: (message: string) => void): Arcgi
     busyRef.current = null;
     setRepairBusy(false);
     reportLoadCountRef.current = useAppStore.getState().projectLoadCount;
-    setRepairGroups(groups);
+    setRepairGroups(ownRepair ? groups : []);
     setRepairResult(null);
     setWarnings(nextWarnings.length > 0 || ownRepair ? nextWarnings : null);
   }, []);
@@ -113,12 +114,14 @@ export function useArcgisImportReport(onError: (message: string) => void): Arcgi
       setRepairBusy(true);
       setRepairResult(null);
       try {
+        const repair = await loadOrNotify(loadArcgisWorkspaceRepair);
+        if (!repair) return;
         const {
           arcgisRepairGroups,
           commitLocatedArcgisLayers,
           readLocatedArcgisLayers,
           withoutLocatedWarnings,
-        } = await import("../lib/arcgis-workspace-repair");
+        } = repair;
         const group = arcgisRepairGroups(session).find((entry) => entry.key === key);
         if (!group || !current()) return;
         const folder = await pickLocalDirectory();

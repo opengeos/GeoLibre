@@ -14,6 +14,7 @@ import { fileBaseName } from "../../lib/file-io/paths";
 import { dismissNotification, notify } from "../../lib/notify";
 import { startProjectImportSession } from "../../lib/project-import-session";
 import { readQgisSnapshotTable } from "../../lib/qgis-form-tables";
+import { loadArcgisImporter, loadOrNotify, loadQgisImporter } from "../../lib/project-importers";
 import type {
   QgisFormImportNote,
   QgisProjectImportWarning,
@@ -96,14 +97,15 @@ export function useExternalProjectImports({
       if (!result || session.superseded()) return;
       // Loaded after the file is picked: a browser opens the picker only
       // right after the click.
-      const [
-        { importQgisProject, materializeQgisFormRelations, materializeQgisRemoteLayers },
-        { qgisRemoteFetch, readQgisRemoteVector },
-      ] = await Promise.all([
-        import("../../lib/qgis-project-import"),
-        import("../../lib/qgis-remote-vector"),
-      ]);
-      if (session.superseded()) return;
+      const importer = await loadOrNotify(loadQgisImporter);
+      if (!importer || session.superseded()) return;
+      const {
+        importQgisProject,
+        materializeQgisFormRelations,
+        materializeQgisRemoteLayers,
+        qgisRemoteFetch,
+        readQgisRemoteVector,
+      } = importer;
       const imported = await materializeQgisRemoteLayers(
         importQgisProject(result.data, result.path),
         qgisRemoteFetch,
@@ -232,16 +234,16 @@ export function useExternalProjectImports({
       const result = await openArcgisProjectFile();
       if (!result || session.superseded()) return;
       // Loaded after the file is picked, as for QGIS.
-      const [
-        { dropArcgisImportLayers, pruneArcgisImportGroups, readArcgisProject },
-        { loadArcgisFileGeodatabaseLayers },
-        { arcgisRepairGroups, loadArcgisFolderLayers },
-      ] = await Promise.all([
-        import("../../lib/arcgis-project-import"),
-        import("../../lib/arcgis-gdb-import"),
-        import("../../lib/arcgis-workspace-repair"),
-      ]);
-      if (session.superseded()) return;
+      const importer = await loadOrNotify(loadArcgisImporter);
+      if (!importer || session.superseded()) return;
+      const {
+        arcgisRepairGroups,
+        dropArcgisImportLayers,
+        loadArcgisFileGeodatabaseLayers,
+        loadArcgisFolderLayers,
+        pruneArcgisImportGroups,
+        readArcgisProject,
+      } = importer;
       // Only the desktop build can read a File Geodatabase, through the Python
       // sidecar the Mac App Store build compiles out; elsewhere the importer
       // keeps reporting those layers as unsupported.
