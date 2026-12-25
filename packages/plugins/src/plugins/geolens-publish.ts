@@ -1290,6 +1290,10 @@ export interface GeoLensManifestOptions {
    * GeoLens keeps the current groups of what exists and gives new items none.
    */
   groups?: readonly string[];
+  /** The map's description. Omitted, GeoLens keeps the one the map has. */
+  description?: string;
+  /** Tags to add to each dataset sent with its data. GeoLens removes none. */
+  tags?: readonly string[];
   /** Publication intent, from the server's `status_order`. */
   intent: string;
   dryRun: boolean;
@@ -1308,6 +1312,13 @@ export interface GeoLensManifestOptions {
    */
   referenceKeys?: ReadonlySet<string>;
   clientVersion: string;
+}
+
+const MAX_DATASET_TITLE = 500;
+
+/** The title a layer's dataset is sent with, which GeoLens quotes in its messages. */
+export function geoLensDatasetTitle(layerName: string): string {
+  return layerName.slice(0, MAX_DATASET_TITLE) || "Layer";
 }
 
 /** Assemble the manifest request for a plan. */
@@ -1332,11 +1343,12 @@ export function buildGeoLensManifest(
           ? [
               {
                 key: entry.datasetKey,
-                title: entry.name.slice(0, 500) || "Layer",
+                title: geoLensDatasetTitle(entry.name),
                 sources: [options.sources[entry.datasetKey]] as [GeoLensManifestSource],
                 publication: { intent: options.intent },
                 ...(options.visibility ? { visibility: options.visibility } : {}),
                 ...(options.groups ? { groups: [...options.groups] } : {}),
+                ...(options.tags?.length ? { metadata: { tags: [...options.tags] } } : {}),
               },
             ]
           : [],
@@ -1364,6 +1376,7 @@ export function buildGeoLensManifest(
             {
               key: plan.mapKey,
               name,
+              ...(options.description ? { description: options.description } : {}),
               view: plan.view,
               ...(plan.basemapStyle ? { basemap_style: plan.basemapStyle } : {}),
               ...(options.visibility ? { visibility: options.visibility } : {}),
@@ -1451,6 +1464,10 @@ export interface GeoLensPublishRunOptions {
   visibility?: GeoLensPublishVisibility;
   /** Omitted to keep the current groups on the server (new items get none). */
   groups?: readonly string[];
+  /** Omitted to keep the description the map has. */
+  description?: string;
+  /** Tags to add to the datasets this publish uploads. */
+  tags?: readonly string[];
   intent: string;
   dryRun: boolean;
   clientVersion: string;
@@ -1751,9 +1768,14 @@ export async function runGeoLensPublish(
         );
       }
       const checksum = `sha256:${await sha256Hex(bytes)}`;
-      const fingerprint = [checksum, entry.name, options.visibility ?? "", options.intent].join(
-        "|",
-      );
+      // New tags reach a dataset only with an upload, so they count as a change.
+      const fingerprint = JSON.stringify([
+        checksum,
+        entry.name,
+        options.visibility ?? "",
+        options.intent,
+        ...(options.tags ?? []),
+      ]);
       fingerprints.set(entry.datasetKey, fingerprint);
       // Only a dataset sent with its upload can change groups.
       if (
@@ -1802,6 +1824,8 @@ export async function runGeoLensPublish(
     mapName: options.mapName,
     visibility: options.visibility,
     groups: options.groups,
+    description: options.description,
+    tags: options.tags,
     intent: options.intent,
     clientVersion: options.clientVersion,
     sources,

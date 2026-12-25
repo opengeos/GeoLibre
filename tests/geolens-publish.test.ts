@@ -689,6 +689,28 @@ it("says that GeoLens administrators may see a private item", async (t) => {
   assert.doesNotMatch(option.textContent!, /only you/i);
 });
 
+it("calls the check without changes Analyze, as GeoLens does", async (t) => {
+  const panel = await publishPanel(t, () => ({}));
+  panel.click("Analyze");
+  await t.waitFor(() => assert.equal(panel.name.disabled, false));
+  assert.match(document.body.textContent!, /Analysis complete\. Nothing was published/);
+  assert.doesNotMatch(document.body.innerHTML, /dry.run/i);
+});
+
+it("offers one publish button at a time", async (t) => {
+  const panel = await publishPanel(t, () => ({}));
+  const publishButtons = () =>
+    [...document.querySelectorAll("button")]
+      .filter((button) => !button.closest("[style*='display: none']"))
+      .map((button) => button.textContent!)
+      .filter((text) => text.startsWith(labels.publishRun));
+  assert.deepEqual(publishButtons(), [labels.publishRun]);
+  panel.click(labels.publishClose);
+  assert.deepEqual(publishButtons(), [labels.publishOpen]);
+  panel.click(labels.publishOpen);
+  assert.deepEqual(publishButtons(), [labels.publishRun]);
+});
+
 it("clears the earlier outcome when a publish is refused for a blank name", async (t) => {
   const panel = await publishPanel(t, (body) => ({
     accepted: true,
@@ -1310,6 +1332,81 @@ describe("warnings before a publish", () => {
     assert.equal(acceptButton(), undefined);
   });
 
+  for (const differs of ["item", "long item", "text", "fix"]) {
+    const once = differs.endsWith("item");
+    it(`lists a warning ${once ? "once" : "for each item"} when the ${differs} differs`, async (t) => {
+      const fix = "Continue, or keep the current level.";
+      const mapAudience = differs === "text" ? "signed-in users" : "everyone";
+      const mapFix = differs === "fix" ? "Continue, or ask an administrator." : fix;
+      const text = (item: string, audience: string, itemFix: string) => ({
+        code: "A057",
+        severity: "warning",
+        message: `${item} will be visible to ${audience}, more people than now.`,
+        fix: itemFix,
+      });
+      const panel = await publishPanel(
+        t,
+        () => ({}),
+        undefined,
+        (body) => {
+          const { datasets, maps } = body as GeoLensManifestRequest;
+          const [{ key, title }] = datasets;
+          return {
+            accepted: true,
+            dry_run: true,
+            results: [
+              {
+                dataset_key: key,
+                action: "update",
+                messages: [text(`'${title}'`, "everyone", fix)],
+              },
+            ],
+            maps: [
+              {
+                map_key: maps![0].key,
+                action: "update",
+                messages: [text(`The map '${maps![0].name}'`, mapAudience, mapFix)],
+              },
+            ],
+          };
+        },
+      );
+      const name = differs === "long item" ? "x".repeat(501) : layer().name;
+      useAppStore.setState({ layers: [layer({ name })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes(name)));
+      panel.type("Cities");
+      panel.publish();
+      await t.waitFor(() => assert.ok(acceptButton()));
+      const first = `'${name.slice(0, 500)}' will be visible to everyone, more people than now.`;
+      const second = `The map 'Cities' will be visible to ${mapAudience}, more people than now.`;
+      const expected = once
+        ? [
+            `${labels.publishMessage("A057", name, first, fix)} ${labels.publishWarningAlsoFor(labels.publishWarningTheMap)}`,
+          ]
+        : [
+            labels.publishMessage("A057", name, first, fix),
+            labels.publishMessage("A057", null, second, mapFix),
+          ];
+      assert.deepEqual(listedWarnings(), expected);
+      const heading = labels.publishWarningsHeading(expected.length);
+      assert.equal(acceptButton()!.closest('[role="group"]')!.getAttribute("aria-label"), heading);
+
+      const visibility = [...document.querySelectorAll("select")].find((select) =>
+        [...select.options].some((option) => option.value === "public"),
+      )!;
+      visibility.value = "public";
+      const { Event } = document.defaultView as unknown as typeof window;
+      visibility.dispatchEvent(new Event("change"));
+      acceptButton()!.click();
+      assert.equal(panel.name.disabled, false, "asks to check the new Visibility first");
+      assert.deepEqual(listedWarnings(), expected);
+      acceptButton()!.click();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.maps().length, 1, "every listed item is accepted"));
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+    });
+  }
+
   it("offers a dry run's warnings for acceptance", async (t) => {
     const answer = mapAnswer(() => [wider]);
     const panel = await publishPanel(t, answer, undefined, answer);
@@ -1322,6 +1419,51 @@ describe("warnings before a publish", () => {
     // Let the check and the apply answer.
     await nextTurn();
     assert.equal(panel.maps().length, 1);
+  });
+
+  for (const moved of [false, true]) {
+    it(`${moved ? "doesn't scroll for a user who has moved elsewhere" : "scrolls the accept button into view"}`, async (t) => {
+      const answer = mapAnswer(() => [wider]);
+      const panel = await publishPanel(t, answer, undefined, answer);
+      const scrolled: (string | null)[] = [];
+      const { prototype } = (document.defaultView as unknown as typeof window).Element;
+      t.mock.method(prototype, "scrollIntoView", function (this: Element) {
+        scrolled.push(this.textContent);
+      });
+      const elsewhere = document.createElement("input");
+      document.body.append(elsewhere);
+      panel.publish();
+      if (moved) elsewhere.focus();
+      // Let the check answer.
+      await nextTurn();
+      assert.ok(acceptButton());
+      assert.deepEqual(scrolled, moved ? [] : [labels.publishAcceptWarnings]);
+    });
+  }
+
+  it("scrolls nowhere when a refused check leaves nothing to accept", async (t) => {
+    const refuse = (body: unknown) => {
+      const { maps } = body as GeoLensManifestRequest;
+      const error = { code: "A099", severity: "error", message: "Refused." };
+      return {
+        accepted: false,
+        dry_run: true,
+        maps: [{ map_key: maps![0].key, action: "error", messages: [error, wider] }],
+      };
+    };
+    const panel = await publishPanel(t, refuse, undefined, refuse);
+    let scrolled = 0;
+    const { prototype } = (document.defaultView as unknown as typeof window).Element;
+    t.mock.method(prototype, "scrollIntoView", () => void scrolled++);
+    for (const label of [labels.publishRun, labels.publishDryRun]) {
+      panel.click(label);
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      assert.ok(document.body.textContent!.includes("A099: Refused."));
+      assert.ok(!acceptButton(), "nothing to accept");
+      assert.equal(scrolled, 0);
+    }
+    assert.ok(document.body.textContent!.includes(labels.publishDryRunDone));
+    assert.equal(panel.maps().length, 0);
   });
 
   it("leaves the focus alone when the user has moved elsewhere", async (t) => {
@@ -2400,6 +2542,205 @@ describe("sharing with groups", () => {
     await nextTurn();
     assert.equal(panel.maps()[0].key, link.mapKey);
     assert.equal("groups" in panel.maps()[0], false);
+  });
+});
+
+describe("the description and tags", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const field = (label: string) =>
+    [...document.querySelectorAll("label")]
+      .find((element) => element.textContent === label)!
+      .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")!;
+  const saved = (body: unknown) => {
+    const { maps, datasets } = body as GeoLensManifestRequest;
+    return {
+      accepted: true,
+      results: datasets.map((d) => ({ dataset_key: d.key, action: "skip" })),
+      maps: [{ map_key: maps![0].key, action: "update", map_id: "m", messages: [] }],
+    };
+  };
+  const open = async (t: TestContext, upload?: () => unknown) => {
+    const panel = await publishPanel(t, saved, upload);
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async () => {
+      panel.publish();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return panel.calls.filter((c) => c.method === "POST" && c.path.endsWith("/apply")).at(-1)!
+        .body as GeoLensManifestRequest;
+    };
+    return { panel, publish };
+  };
+
+  it("sends no key for an empty field, which would clear it on the server", async (t) => {
+    const { publish } = await open(t);
+    field(labels.publishDescription).value = "  ";
+    field(labels.publishTags).value = " , ";
+    const { maps, datasets } = await publish();
+    assert.equal("description" in maps![0], false);
+    assert.equal(datasets.length, 1);
+    assert.equal("metadata" in datasets[0], false);
+  });
+
+  it("puts the description on the map and the tags on the uploaded datasets", async (t) => {
+    const { publish } = await open(t);
+    await publish();
+    field(labels.publishDescription).value = " Parks by district ";
+    field(labels.publishTags).value = "parks, open space,,parks";
+    const { maps, datasets } = await publish();
+    assert.equal(maps![0].description, "Parks by district");
+    assert.equal("metadata" in maps![0], false);
+    assert.equal(datasets.length, 1, "new tags send an unchanged layer again");
+    assert.deepEqual(datasets[0].metadata, { tags: ["parks", "open space"] });
+    assert.equal("description" in datasets[0], false);
+  });
+
+  it("tells one tag with a separator in it from two tags", async (t) => {
+    const { publish } = await open(t);
+    field(labels.publishTags).value = "parks|trails";
+    assert.equal((await publish()).datasets.length, 1);
+    field(labels.publishTags).value = "parks, trails";
+    const { datasets } = await publish();
+    assert.deepEqual(datasets[0]?.metadata, { tags: ["parks", "trails"] });
+  });
+
+  it("keeps the description in the request that saves the map after its datasets", () => {
+    const plan = planGeoLensPublish(input());
+    const { maps } = buildGeoLensManifest(plan, {
+      mapName: "Map",
+      description: "Parks by district",
+      tags: ["parks"],
+      intent: "published",
+      dryRun: false,
+      mapOnly: true,
+      sources: {},
+      referenceKeys: new Set([plan.entries[0].datasetKey!]),
+      clientVersion: "test",
+    });
+    assert.equal(maps![0].description, "Parks by district");
+  });
+
+  it("sends nothing when a tag is too long for the server", async (t) => {
+    const { panel } = await open(t);
+    const start = panel.calls.length;
+    field(labels.publishTags).value = `parks, ${"x".repeat(101)}`;
+    panel.publish();
+    assert.ok(document.body.textContent!.includes(labels.publishTagTooLong(100)));
+    assert.equal(document.activeElement === field(labels.publishTags), true);
+    assert.equal(panel.calls.length, start);
+
+    const type = (value: string) => {
+      field(labels.publishTags).value = value;
+      const { Event } = document.defaultView as unknown as typeof window;
+      field(labels.publishTags).dispatchEvent(new Event("input"));
+    };
+    type("x".repeat(101));
+    assert.ok(document.body.textContent!.includes(labels.publishTagTooLong(100)), "still too long");
+    type("parks");
+    assert.ok(!document.body.textContent!.includes(labels.publishTagTooLong(100)));
+  });
+
+  it("says that GeoLens leaves the tags of a layer it skips as unchanged", async (t) => {
+    let action = "skip";
+    const panel = await publishPanel(t, (body) => {
+      const answer = saved(body);
+      return { ...answer, results: answer.results.map((r) => ({ ...r, action, dataset_id: "d" })) };
+    });
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async (tags: string) => {
+      field(labels.publishTags).value = tags;
+      panel.publish();
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      const page = document.body.textContent!;
+      assert.ok(!page.includes(labels.publishUnchangedKeepGroups), "no groups were sent");
+      return page.includes(labels.publishUnchangedKeepTags);
+    };
+    assert.equal(await publish("parks"), true);
+    assert.equal(await publish("parks"), true, "not even uploaded the second time");
+    assert.equal(await publish(""), false, "tags weren't sent");
+    action = "update";
+    assert.equal(await publish("parks, trails"), false, "the dataset took the tags");
+  });
+
+  it("says that a published layer got no tags when its upload fails", async (t) => {
+    let failing = false;
+    const { panel } = await open(t, () =>
+      failing ? new Response("Too large", { status: 413 }) : { job_id: "job" },
+    );
+    const publish = async (tags: string, name = "Trails") => {
+      field(labels.publishTags).value = tags;
+      useAppStore.setState({ layers: [layer({ name })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes(name)));
+      panel.publish();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return document.body.textContent!;
+    };
+    const missed = labels.publishLayerTagsNotAdded("Trails");
+    assert.ok(!(await publish("parks")).includes(missed));
+    failing = true;
+    const tagged = await publish("parks, trails");
+    assert.ok(tagged.includes("Trails: not published") && tagged.includes(missed), tagged);
+    assert.ok(!tagged.includes(labels.publishLayerKeepsGroups("Trails")), "no groups were sent");
+    const renamed = await publish("", "Paths");
+    assert.ok(renamed.includes("Paths: not published"));
+    assert.ok(!renamed.includes(labels.publishLayerTagsNotAdded("Paths")), "no tags were sent");
+  });
+
+  it("asks to check the settings when the name, description or tags changed after the warnings", async (t) => {
+    const panel = await publishPanel(
+      t,
+      saved,
+      undefined,
+      mapAnswer(() => [wider]),
+    );
+    panel.publish();
+    await t.waitFor(() => assert.ok(acceptButton()));
+    for (const change of [
+      () => (field(labels.publishTags).value = "parks"),
+      () => (field(labels.publishDescription).value = "Parks by district"),
+      // The map name follows the project's name until someone edits it.
+      () => useAppStore.setState({ projectName: "Town parks" }),
+      () => panel.type("City parks"),
+    ]) {
+      change();
+      const sent = panel.calls.length;
+      acceptButton()!.click();
+      assert.equal(panel.name.disabled, false, "no run started");
+      assert.equal(panel.calls.length, sent);
+      assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    }
+    acceptButton()!.click();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+    assert.equal(panel.maps()[0].description, "Parks by district");
+    assert.equal(panel.maps()[0].name, "City parks");
+  });
+
+  it("publishes at once when none of them changed after the warnings", async (t) => {
+    const panel = await publishPanel(
+      t,
+      saved,
+      undefined,
+      mapAnswer(() => [wider]),
+    );
+    field(labels.publishTags).value = "parks";
+    field(labels.publishDescription).value = "Parks by district";
+    panel.type("City parks");
+    panel.publish();
+    await t.waitFor(() => assert.ok(acceptButton()));
+    acceptButton()!.click();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+  });
+
+  it("forgets both when another project opens", async (t) => {
+    await open(t);
+    field(labels.publishDescription).value = "Parks by district";
+    field(labels.publishTags).value = "parks";
+    reopenMap();
+    assert.equal(field(labels.publishDescription).value, "");
+    assert.equal(field(labels.publishTags).value, "");
+    assert.equal(field(labels.publishDescription).required, false);
   });
 });
 

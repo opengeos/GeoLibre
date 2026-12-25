@@ -500,11 +500,11 @@ class _MapVectorMixin:
     ) -> str:
         """Add points from a DataFrame, CSV path/URL/text, or row mappings."""
         records = self._tabular_records(data)
-        points: list[dict[str, Any]] = []
+        features: list[dict[str, Any]] = []
         for index, row in enumerate(records, start=1):
             if x not in row or y not in row:
                 raise ValueError(f"Row {index} is missing coordinate columns {x!r} and/or {y!r}")
-            point = {key: value for key, value in row.items() if key not in (x, y)}
+            properties = {key: value for key, value in row.items() if key not in (x, y)}
             try:
                 lng, lat = float(row[x]), float(row[y])
             except (TypeError, ValueError) as exc:
@@ -513,9 +513,12 @@ class _MapVectorMixin:
             # with coordinates no renderer can place.
             if not math.isfinite(lng) or not math.isfinite(lat):
                 raise ValueError(f"Row {index} has invalid coordinates")
-            point.update(lng=lng, lat=lat)
-            points.append(point)
-        return self.add_markers(points, name=name, **style)
+            # Build the feature here rather than handing add_markers a
+            # {"lng", "lat", ...} mapping: it reads every lng/lon/x/lat/y key as
+            # a coordinate alias and would drop data columns with those names.
+            features.append(self._point_feature(lng, lat, properties))
+        fc = {"type": "FeatureCollection", "features": features}
+        return self.add_markers(fc, name=name, **style)
 
     def add_csv(
         self,
