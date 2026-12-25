@@ -204,6 +204,14 @@ a realistic destination for a KML archive when Earth Pro downloads end, and the
 map's right-click menu still offers **Open in Google Earth** for trips in the
 other direction.
 
+Before you move a whole **My Places** archive, save it from Earth Pro as `.kmz`
+rather than `.kml`, because a `.kmz` can carry the pictures your places use.
+Older places may still point to a picture on one computer, which won't open
+anywhere else. A free third-party
+[places checker](https://traqxsoftware.com/google-earth-pro-desktop-download-ending)
+from TRAQX Software, which also sells a conversion tool, lists missing pictures
+without uploading your file.
+
 ### Where Google Earth is still better
 
 - **Imagery.** Google's own imagery archive, its depth of historical coverage,
