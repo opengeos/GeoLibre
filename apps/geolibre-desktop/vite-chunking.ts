@@ -13,6 +13,29 @@ const EARTH_ENGINE_CONTROL_BUNDLE = "maplibre-gl-earth-engine/dist/";
 
 const EARTH_ENGINE_BROWSER_BUNDLE = "@google/earthengine/build/browser.js";
 
+const EARTH_ENGINE_SDK_MODULE =
+  /(?:^|[\\/])node_modules[\\/](?:@google[\\/]earthengine|maplibre-gl-earth-engine|maplibre-gl-geoagent)[\\/].*\.[mc]?js(?:\?|$)/;
+
+const EARTH_ENGINE_PARAMETER_ERROR = "Failed to locate function parameters";
+
+/**
+ * Whether a chunk holds the Earth Engine browser SDK, whose functions must keep
+ * their source text (see `build.minify` in vite.config.ts).
+ *
+ * Reads the chunk's modules, not its name: our own modules that only load the
+ * SDK on demand are called `maplibre-earth-engine` too. The packages' style
+ * sheets do not count, since the boot chunk imports those.
+ *
+ * @param moduleIds - The ids of the modules in the chunk.
+ * @param code - The chunk's code.
+ */
+export function holdsEarthEngineSdk(moduleIds: readonly string[], code: string): boolean {
+  return (
+    moduleIds.some((id) => EARTH_ENGINE_SDK_MODULE.test(id)) ||
+    code.includes(EARTH_ENGINE_PARAMETER_ERROR)
+  );
+}
+
 function manualChunks(id: string): string | undefined {
   // Lazy per-locale i18n catalogs (src/i18n/index.ts dynamic-imports every
   // non-English locale). Give each its own predictably named `i18n-locale-<code>`
@@ -87,6 +110,10 @@ function manualChunks(id: string): string | undefined {
   // chunk defined it, so Add Data → 3D Tiles threw (#3074). Unnamed, the
   // package and its private dependencies share one chunk again.
   if (id.includes("/node_modules/maplibre-gl-3d-tiles/")) return undefined;
+  // The first view imports `maplibre-gl-vector/errors` to tell a cancelled
+  // choice from a failure. In the package's named chunk, that small module
+  // brought the whole control along.
+  if (/\/node_modules\/maplibre-gl-vector\/dist\/errors[.-]/.test(id)) return undefined;
   const mapLibrePlugin = id.match(/\/node_modules\/(maplibre-gl-[^/]+)\//);
   if (mapLibrePlugin) return mapLibrePlugin[1];
   if (id.includes("maplibre-gl")) return "maplibre";
@@ -150,7 +177,7 @@ export const CODE_SPLITTING_GROUPS = [
 // the new eager code actually belongs at boot or in the first view (see "Boot
 // bundle budget" in docs/maintenance.md).
 const BOOT_BUDGET = JSON.parse(
-  readFileSync(path.resolve(__dirname, "boot-budget.json"), "utf8"),
+  readFileSync(path.resolve(import.meta.dirname, "boot-budget.json"), "utf8"),
 ) as {
   rawBytes: number;
   gzipBytes: number;
