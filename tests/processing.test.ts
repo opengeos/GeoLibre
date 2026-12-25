@@ -8,7 +8,7 @@ import {
   getVectorTool,
   joinFieldOutputNames,
 } from "@geolibre/processing";
-import type { FeatureCollection } from "geojson";
+import type { FeatureCollection, Polygon, Position } from "geojson";
 
 const layer: GeoLibreLayer = {
   id: "layer-a",
@@ -1496,6 +1496,48 @@ describe("processing registry", () => {
     });
     assert.equal(layerProduced, false);
     assert.ok(layerLogs.some((m) => m.includes("extent is empty")));
+  });
+
+  it("fits the grid to extents that are a whole number of cells", () => {
+    const tool = getVectorTool("grid");
+    assert.ok(tool);
+    const run = (west: number, east: number, cellWidth: number): Position[][] => {
+      let out: FeatureCollection = { type: "FeatureCollection", features: [] };
+      tool.run({
+        layers: [],
+        parameters: {
+          source: "bbox",
+          west,
+          east,
+          south: 0,
+          north: cellWidth,
+          cell_width: cellWidth,
+        },
+        log: () => {},
+        addResultLayer: (_n, g) => {
+          out = g;
+        },
+      });
+      return out.features.map((f) => (f.geometry as Polygon).coordinates[0]);
+    };
+    // (10.3 - 10) / 0.1 is 3.000000000000007 in floating point.
+    for (const [west, east, size, cells] of [
+      [10, 10.3, 0.1, 3],
+      [-120, -119.8, 0.1, 2],
+      [-73.9, -73.4, 0.05, 10],
+      [0, 0.3, 0.1, 3],
+    ]) {
+      const rings = run(west, east, size);
+      assert.equal(rings.length, cells, `${west} to ${east} by ${size}`);
+      assert.equal(rings[0][0][0], west);
+      assert.equal(rings.at(-1)![1][0], east);
+      // Neighbours share their edge exactly.
+      for (let i = 1; i < rings.length; i += 1) assert.equal(rings[i][0][0], rings[i - 1][1][0]);
+    }
+    // Any other extent still ends with a narrower cell.
+    const partial = run(0, 2.5, 1);
+    assert.equal(partial.length, 3);
+    assert.deepEqual([partial[2][0][0], partial[2][1][0]], [2, 2.5]);
   });
 
   it("builds Voronoi cells and Delaunay triangles from points", () => {
