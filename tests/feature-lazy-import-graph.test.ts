@@ -269,7 +269,9 @@ describe("first-view feature import graph", () => {
       const hostSource = read(`apps/geolibre-desktop/src/components/${host}`);
       assert.match(
         hostSource,
-        new RegExp(`<${wrapper}\\b[\\s\\S]*?<${component}\\b[\\s\\S]*?<\\/${wrapper}>`),
+        new RegExp(
+          `<${wrapper}\\b(?:(?!<\\/?${wrapper}\\b)[\\s\\S])*?<${component}\\b(?:(?!<\\/?${wrapper}\\b)[\\s\\S])*?<\\/${wrapper}>`,
+        ),
         `${host} must wrap <${component}> in <${wrapper}> so its chunk stays off first view`,
       );
     });

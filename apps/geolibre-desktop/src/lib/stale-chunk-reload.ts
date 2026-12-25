@@ -17,13 +17,49 @@
  */
 
 import { useAppStore } from "@geolibre/core";
+import { hasUnsavedWork } from "../hooks/useBeforeUnloadGuard";
 import { appendDiagnostic, getDiagnosticsSnapshot } from "./diagnostics";
-import { getOutboxSnapshot } from "./edit-sync/edit-outbox-store";
+import { hasUnpersistedOutboxEntries } from "./edit-sync/edit-outbox-store";
 import { isTauri } from "./is-tauri";
 
 const DEFERRED_RELOAD_MESSAGE =
   "A component could not be loaded because the app was updated. Save your project, then reload the page to finish loading it.";
 const STALE_CHUNK_DIAGNOSTIC_SOURCE = "stale-chunk-reload";
+
+export interface DeferredReloadCauses {
+  projectDirty: boolean;
+  attributeDrafts: boolean;
+  unpersistedOutbox: boolean;
+}
+
+/**
+ * Builds an accurate diagnostic notice for a deferred stale-chunk reload so
+ * users are not told that saving the project alone preserves session-only
+ * attribute drafts or non-durable edit outbox entries.
+ */
+export function deferredReloadMessage(causes: DeferredReloadCauses): string {
+  const { projectDirty, attributeDrafts, unpersistedOutbox } = causes;
+  if (!attributeDrafts && !unpersistedOutbox) {
+    return DEFERRED_RELOAD_MESSAGE;
+  }
+  const steps: string[] = [];
+  if (attributeDrafts) {
+    steps.push("save your attribute table edits");
+  }
+  if (unpersistedOutbox) {
+    steps.push(
+      "preserve or sync your in-memory pending edits (they exist only in this session and are not saved with the project)",
+    );
+  }
+  if (projectDirty) {
+    steps.push("save your project");
+  }
+  const action =
+    steps.length === 1
+      ? steps[0]
+      : `${steps.slice(0, -1).join(", ")} and ${steps[steps.length - 1]}`;
+  return `A component could not be loaded because the app was updated. First ${action}, then reload the page to finish loading it.`;
+}
 
 const RELOAD_TIMESTAMP_KEY = "geolibre:stale-chunk-reload-at";
 
@@ -151,6 +187,11 @@ export function installStaleChunkReload(options?: { enabled?: boolean }): () => 
       return;
     }
     let outcome: StaleChunkReloadOutcome = "suppressed-cooldown";
+    let deferredCauses: DeferredReloadCauses = {
+      projectDirty: false,
+      attributeDrafts: false,
+      unpersistedOutbox: false,
+    };
     try {
       outcome = reloadForStaleChunk({
         now: () => Date.now(),
@@ -165,12 +206,13 @@ export function installStaleChunkReload(options?: { enabled?: boolean }): () => 
         reload: () => window.location.reload(),
         hasUnsavedChanges: () => {
           const state = useAppStore.getState();
-          const outbox = getOutboxSnapshot();
-          return (
-            state.isDirty ||
-            Object.keys(state.ui.attributeTableDrafts).length > 0 ||
-            (!outbox.durable && outbox.entries.length > 0)
-          );
+          const unpersistedOutbox = hasUnpersistedOutboxEntries();
+          deferredCauses = {
+            projectDirty: state.isDirty,
+            attributeDrafts: Object.keys(state.ui.attributeTableDrafts).length > 0,
+            unpersistedOutbox,
+          };
+          return hasUnsavedWork(state) || unpersistedOutbox;
         },
       });
     } catch {
@@ -202,16 +244,15 @@ export function installStaleChunkReload(options?: { enabled?: boolean }): () => 
       // rejecting, so the caller would read properties off `undefined` (a
       // React.lazy dialog then crashed the whole toolbar). Left to reject, the
       // feature's own error handling sees a real load failure.
+      const message = deferredReloadMessage(deferredCauses);
       const alreadyRecorded = getDiagnosticsSnapshot().records.some(
-        (record) =>
-          record.source === STALE_CHUNK_DIAGNOSTIC_SOURCE &&
-          record.message === DEFERRED_RELOAD_MESSAGE,
+        (record) => record.source === STALE_CHUNK_DIAGNOSTIC_SOURCE && record.message === message,
       );
       if (!alreadyRecorded) {
         appendDiagnostic({
           category: "runtime",
           level: "warning",
-          message: DEFERRED_RELOAD_MESSAGE,
+          message,
           detail:
             payload instanceof Error
               ? payload.message

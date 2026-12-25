@@ -1,6 +1,6 @@
 import { act, fireEvent, mockFetch, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
-import { createElement } from "react";
+import { createElement, useEffect, useState } from "react";
 import { describe, it } from "node:test";
 import { BLANK_BASEMAP, DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { CollaborationApi } from "../apps/geolibre-desktop/src/hooks/useCollaboration";
@@ -57,11 +57,22 @@ function makeRasterLayer(): GeoLibreLayer {
 }
 
 describe("LazyDialogMount and on-demand dialogs", () => {
-  it("mounts children on first open and keeps them mounted after closing", () => {
+  it("mounts children on first open and preserves the mounted instance after closing", () => {
     let mounts = 0;
+    let instanceCounter = 0;
     function Child({ open }: { open: boolean }) {
-      mounts += 1;
-      return createElement("div", { "data-testid": "lazy-child" }, open ? "open" : "closed");
+      const [instanceId] = useState(() => {
+        instanceCounter += 1;
+        return instanceCounter;
+      });
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return createElement(
+        "div",
+        { "data-testid": "lazy-child" },
+        `${open ? "open" : "closed"}#${instanceId}`,
+      );
     }
 
     const { rerender } = render(
@@ -79,7 +90,7 @@ describe("LazyDialogMount and on-demand dialogs", () => {
         children: createElement(Child, { open: true }),
       }),
     );
-    assert.equal(screen.getByTestId("lazy-child").textContent, "open");
+    assert.equal(screen.getByTestId("lazy-child").textContent, "open#1");
     assert.equal(mounts, 1);
 
     rerender(
@@ -88,8 +99,8 @@ describe("LazyDialogMount and on-demand dialogs", () => {
         children: createElement(Child, { open: false }),
       }),
     );
-    assert.equal(screen.getByTestId("lazy-child").textContent, "closed");
-    assert.equal(mounts, 2);
+    assert.equal(screen.getByTestId("lazy-child").textContent, "closed#1");
+    assert.equal(mounts, 1);
   });
 
   it("mounts CollaborateDialog on open and consumes a ?collab= invite parameter", async () => {
