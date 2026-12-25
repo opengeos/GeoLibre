@@ -6,9 +6,22 @@ import { controlLayerMirrors } from "./shadow-style";
 import { SEARCH_HIGHLIGHT_COLOR, type IdentifiedFeature } from "./map-engine";
 import type { Feature, Geometry, Point, Polygon, Position } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
-import { ARCGIS_ID_FIELD, featurePassesFilters, geometryContainsPoint } from "./arcgis-layers";
+import {
+  ARCGIS_ID_FIELD,
+  ARCGIS_SYMBOL_FIELD,
+  featurePassesFilters,
+  geometryContainsPoint,
+  type ArcgisRendererJson,
+} from "./arcgis-layers";
 import { featurePickIndex } from "./feature-pick-index";
-import type { ArcgisGeometryJson, ArcgisGraphic, ArcgisLayer } from "./arcgis-sdk";
+import type {
+  ArcgisGeometryJson,
+  ArcgisGraphic,
+  ArcgisHitTestResult,
+  ArcgisLayer,
+  ArcgisScreenPoint,
+  ArcgisView,
+} from "./arcgis-sdk";
 import { ArcgisEngineCamera } from "./arcgis-engine-camera";
 
 const HIGHLIGHT_COLOR = [250, 204, 21, 1];
@@ -41,6 +54,29 @@ export function geojsonToArcgisGeometry(geometry: Geometry): ArcgisGeometryJson 
     default:
       return null;
   }
+}
+
+/** The radius in pixels of each circle that draws nothing, by the symbol id its points carry. */
+function hiddenRadii(renderer: ArcgisRendererJson): Map<string, number> {
+  const radii = new Map<string, number>();
+  if (renderer.type === "heatmap") return radii;
+  // The points of a layer with a single symbol carry the first id.
+  const infos =
+    renderer.type === "simple"
+      ? [{ value: "s0", symbol: renderer.symbol }]
+      : renderer.uniqueValueInfos;
+  for (const { value, symbol } of infos) {
+    const { type, color, outline, size } = symbol as {
+      type: string;
+      color?: number[];
+      outline?: { width?: unknown; color?: number[] } | null;
+      size?: string;
+    };
+    if (type !== "simple-marker" || color?.[3] !== 0) continue;
+    if (outline && outline.width !== 0 && outline.color?.[3] !== 0) continue;
+    radii.set(value, Number.parseFloat(size ?? "0") / 2);
+  }
+  return radii;
 }
 
 /** Drop the compiler's synthetic attributes from a hit graphic's attributes. */
@@ -150,7 +186,7 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
     if (this.view !== view) return external;
     const seen = new Set<string>();
     const features: IdentifiedFeature[] = [...external];
-    for (const result of hit.results) {
+    for (const result of [...hit.results, ...this.hiddenPointHits(view, screenPoint, include)]) {
       if (result.type !== "graphic" || !result.graphic) continue;
       // A cluster is a summary graphic whose object id names no feature.
       if (result.graphic.isAggregate) continue;
@@ -204,6 +240,56 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
       // location to remember; the features are still the answer.
     }
     return features;
+  }
+
+  /**
+   * The points under `screenPoint` that draw nothing, the nearest of each
+   * layer. The SDK finds such points on a flat map but not in a scene, and
+   * wind arrows are clicked through theirs.
+   */
+  private hiddenPointHits(
+    view: ArcgisView,
+    screenPoint: ArcgisScreenPoint,
+    include: readonly ArcgisLayer[],
+  ): ArcgisHitTestResult["results"] {
+    const at = view.type === "3d" ? this.lngLatOf(view.toMap(screenPoint)) : null;
+    if (!at) return [];
+    // A scene has no one scale, so this only picks the points whose place on
+    // screen is worth working out. It also skips the far side of the globe.
+    const reach = 2 * this.degreesPerPixel(at[1]);
+    const hits: ArcgisHitTestResult["results"] = [];
+    for (const { plan, layers } of this.natives.values()) {
+      if (plan.kind !== "geojson") continue;
+      for (const [index, part] of plan.parts.entries()) {
+        const layer = layers[index];
+        if (!include.includes(layer) || !layer.visible) continue;
+        if (layer.minScale && view.scale > layer.minScale) continue;
+        if (layer.maxScale && view.scale < layer.maxScale) continue;
+        const radii = hiddenRadii(part.renderer);
+        if (!radii.size) continue;
+        let nearest = Infinity;
+        let found: Feature | null = null;
+        for (const feature of part.features?.features ?? []) {
+          if (feature.geometry.type !== "Point") continue;
+          const radius = radii.get(String(feature.properties?.[ARCGIS_SYMBOL_FIELD])) ?? 0;
+          const [lng, lat] = feature.geometry.coordinates;
+          const across = Math.abs(((lng - at[0] + 540) % 360) - 180);
+          if (Math.max(across, Math.abs(lat - at[1])) > radius * reach) continue;
+          const screen = view.toScreen(this.point([lng, lat]));
+          if (!screen) continue;
+          const distance = Math.hypot(screen.x - screenPoint.x, screen.y - screenPoint.y);
+          if (distance > radius || distance >= nearest) continue;
+          nearest = distance;
+          found = feature;
+        }
+        if (found)
+          hits.push({
+            type: "graphic",
+            graphic: { attributes: found.properties ?? {}, geometry: null, layer },
+          });
+      }
+    }
+    return hits;
   }
 
   /**

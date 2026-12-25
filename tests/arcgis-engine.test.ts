@@ -2105,6 +2105,70 @@ describe("ArcgisEngine 3D scenes", () => {
     ]);
   });
 
+  it("finds the nearest point that draws nothing, which the scene's hit test passes over", async () => {
+    const winds = (style: Partial<typeof DEFAULT_LAYER_STYLE> = {}) =>
+      geojsonLayer({
+        id: "winds",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            [0, 0],
+            [1, 0],
+            [179.8, 0],
+          ].map((coordinates, index) => ({
+            type: "Feature",
+            id: `wind-${index}`,
+            properties: { speed: index },
+            geometry: { type: "Point", coordinates },
+          })),
+        },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          fillOpacity: 0,
+          strokeWidth: 0,
+          circleRadius: 18,
+          ...style,
+        },
+      });
+    const { engine, rawView, setHitResults } = makeSceneEngine();
+    setHitResults([]);
+    rawView.scale = zoomToScale(5);
+    // 20 px to a degree, and a click past the date line is on the same globe.
+    const wrap = (lng: number) => ((((lng + 180) % 360) + 360) % 360) - 180;
+    rawView.toMap = ({ x, y }) => ({ longitude: wrap(x / 20), latitude: y / 20, x, y });
+    rawView.toScreen = ({ longitude = 0, latitude = 0 }) => ({
+      x: 20 * (longitude < 0 ? longitude + 360 : longitude),
+      y: 20 * latitude,
+    });
+    const click = async (x: number, y = 0, layerId?: string) =>
+      (await engine.identifyFeaturesAt({ x, y }, layerId)).map((hit) => [
+        hit.featureId,
+        hit.properties.speed,
+      ]);
+
+    engine.syncLayers([winds(), SQUARE]);
+    assert.deepEqual(await click(8), [["wind-0", 0]]);
+    assert.deepEqual(await click(12), [["wind-1", 1]]);
+    assert.deepEqual(await click(20, 17), [["wind-1", 1]]);
+    assert.deepEqual(await click(20, 19), []);
+    assert.deepEqual(await click(20 * 180.2), [["wind-2", 2]]);
+    assert.deepEqual(await click(12, 0, "winds"), [["wind-1", 1]]);
+    assert.deepEqual(await click(12, 0, SQUARE.id), []);
+
+    // What shows is left to the hit test, and so is a layer that is not drawn here.
+    for (const style of [
+      { fillOpacity: 0.5 },
+      { strokeWidth: 1 },
+      { minZoom: 6 },
+      { maxZoom: 4 },
+    ]) {
+      engine.syncLayers([winds(style)]);
+      assert.deepEqual(await click(12), [], JSON.stringify(style));
+    }
+    engine.syncLayers([{ ...winds(), visible: false }]);
+    assert.deepEqual(await click(12), []);
+  });
+
   it("reports non-Mercator 2D spatial references via readDisplayWkid", () => {
     const webMercator = makeEngine();
     (webMercator.rawView as { spatialReference: unknown }).spatialReference = {
