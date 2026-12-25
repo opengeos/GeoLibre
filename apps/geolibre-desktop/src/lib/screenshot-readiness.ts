@@ -4,6 +4,7 @@ import {
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
+import { awaitsGeometryBuffer } from "@geolibre/map/derived-geometry";
 import type { Map as MapLibreMap } from "maplibre-gl";
 
 export function screenshotReadinessEnabled(search: string): boolean {
@@ -72,6 +73,10 @@ export function inspectScreenshotLayers(
       continue;
     if (typeof layer.metadata.error === "string") {
       errors.push(`${layer.name}: ${layer.metadata.error}`);
+      continue;
+    }
+    if (layer.geojson && awaitsGeometryBuffer(layer.style, layer.geojson)) {
+      pending.push(layer.name);
       continue;
     }
     const swipe = probe.swipe?.(layer.id);

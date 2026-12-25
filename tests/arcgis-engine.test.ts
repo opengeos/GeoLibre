@@ -1106,15 +1106,23 @@ describe("ArcgisEngine layer sync", () => {
     useAppStore.getState().newProject();
   });
   it("draws buffers once their code is loaded, with no change to the layers", async () => {
-    const { engine, layers } = makeEngine();
+    const { engine, layers, view } = makeEngine();
     const style = { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" } as const;
     engine.syncLayers([{ ...SQUARE, style }]);
     const before = layers.items.length;
     assert.ok(engine.getRenderStatus().pending.includes("Buffer geometry"));
+    let captured = 0;
+    view.takeScreenshot = async () => {
+      captured = layers.items.length;
+      return { dataUrl: "data:image/png;base64,", data: {} as ImageData };
+    };
+    const capture = engine.captureImage();
     await loadGeometryBuffer();
     await new Promise(setImmediate);
     assert.ok(!engine.getRenderStatus().pending.includes("Buffer geometry"));
     assert.equal(layers.items.length, before + 1);
+    await capture;
+    assert.equal(captured, before + 1, "the screenshot has the buffers");
   });
   it("builds one SDK layer per geometry kind and stacks them in store order", () => {
     const { engine, layers, created } = makeEngine();

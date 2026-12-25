@@ -45,6 +45,18 @@ function drawsBuffers(distance: number, property: string): boolean {
   return (Number.isFinite(distance) && distance !== 0) || property.trim() !== "";
 }
 
+/** Whether any feature gets a buffer from `style`, which draws them. */
+function hasFeatureToBuffer(style: LayerStyle, collection: FeatureCollection): boolean {
+  const flat = styleValue(style, "geometryGeneratorBufferDistance");
+  const distance = Number.isFinite(flat) ? flat : 0;
+  const property = styleValue(style, "geometryGeneratorBufferProperty").trim();
+  return collection.features.some(
+    (feature) =>
+      feature.geometry &&
+      (property ? featureBufferDistance(feature, property, distance) : distance) !== 0,
+  );
+}
+
 /**
  * Whether `style` draws buffers and {@link loadGeometryBuffer} has not resolved
  * yet. With the layer's `collection`, only when it has features to buffer.
@@ -58,14 +70,14 @@ export function awaitsGeometryBuffer(style: LayerStyle, collection?: FeatureColl
       styleValue(style, "geometryGeneratorBufferProperty"),
     ) &&
     (!collection ||
-      (collection.features.length <= MAX_DERIVED_FEATURES &&
-        collection.features.some((feature) => feature.geometry)))
+      (collection.features.length <= MAX_DERIVED_FEATURES && hasFeatureToBuffer(style, collection)))
   );
 }
 
 /** Gives a layer sync its buffers once their code is loaded. */
 export class BufferResync {
-  private loading = false;
+  private loading: Promise<void> | undefined;
+  private wanted = false;
   private warned = false;
 
   /**
@@ -79,21 +91,28 @@ export class BufferResync {
 
   /** Whether buffers are still to be drawn: a map capture waits for them. */
   get pending(): boolean {
-    return this.loading;
+    return this.wanted && this.loading !== undefined;
   }
 
   /** Called with the layers just synced. Loads the code if one of them waits for it. */
-  async afterSync(layers: readonly GeoLibreLayer[]): Promise<void> {
-    // A vector layer waits without `geojson` too: its features can be elsewhere.
-    const waits = (layer: GeoLibreLayer) =>
-      (layer.geojson || layer.type === "geojson") &&
-      awaitsGeometryBuffer(layer.style, layer.geojson);
-    if (this.loading || !layers.some(waits)) return;
-    this.loading = true;
+  afterSync(layers: readonly GeoLibreLayer[]): Promise<void> {
+    // A vector layer waits without `geojson` too: its features can be elsewhere. The feature
+    // limit is left to the derivation, which can be given fewer after a filter.
+    this.wanted = layers.some(
+      (layer) =>
+        (layer.geojson || layer.type === "geojson") &&
+        awaitsGeometryBuffer(layer.style) &&
+        (!layer.geojson || hasFeatureToBuffer(layer.style, layer.geojson)),
+    );
+    if (this.wanted) this.loading ??= this.loadAndResync();
+    return this.loading ?? Promise.resolve();
+  }
+
+  private async loadAndResync(): Promise<void> {
     try {
       await this.load();
     } catch (error) {
-      this.loading = false;
+      this.loading = undefined;
       // The next sync tries again, and syncs are frequent: say it once.
       if (!this.warned) {
         this.warned = true;
@@ -106,7 +125,7 @@ export class BufferResync {
     } catch (error) {
       console.error("[GeoLibre] The layers could not be synced with their buffers", error);
     } finally {
-      this.loading = false;
+      this.loading = undefined;
     }
   }
 }

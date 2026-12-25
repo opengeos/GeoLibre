@@ -10,6 +10,7 @@ import {
   generatedGeometryKinds,
   lineDecorationColorValue,
   loadGeometryBuffer,
+  MAX_DERIVED_FEATURES,
 } from "../packages/map/src/derived-geometry";
 
 function square(
@@ -71,6 +72,16 @@ const waitsWithFeatures = [
   collection(),
   collection({ type: "Feature", properties: {}, geometry: null } as never),
 ].map((features) => awaitsGeometryBuffer(bufferStyle, features));
+const waitsByField = ["20", "0", "wide"].map((width) =>
+  awaitsGeometryBuffer(
+    {
+      ...bufferStyle,
+      geometryGeneratorBufferDistance: 0,
+      geometryGeneratorBufferProperty: "width",
+    },
+    collection(square(0, 0, 1, 1, { width })),
+  ),
+);
 let resyncs = 0;
 const resync = new BufferResync(() => {
   resyncs += 1;
@@ -102,6 +113,13 @@ const failedLoad = { tries: 0, warnings: 0, pending: true };
 }
 const resynced = [resync.afterSync(layersWaiting), resync.afterSync(layersWaiting)];
 const pendingBefore = resync.pending;
+void resync.afterSync([noFeatures] as GeoLibreLayer[]);
+const pendingWhenRemoved = resync.pending;
+const manySquares = collection(
+  ...Array.from({ length: MAX_DERIVED_FEATURES + 1 }, () => square(0, 0, 1, 1)),
+);
+void resync.afterSync([{ ...layersWaiting[0], geojson: manySquares }]);
+const pendingAboveLimit = resync.pending;
 await loadGeometryBuffer();
 
 describe("loadGeometryBuffer", () => {
@@ -116,6 +134,7 @@ describe("loadGeometryBuffer", () => {
 
   it("waits only for features that can get a buffer", () => {
     assert.deepEqual(waitsWithFeatures, [true, false, false]);
+    assert.deepEqual(waitsByField, [true, false, false]);
   });
 });
 
@@ -123,6 +142,8 @@ describe("BufferResync", () => {
   it("syncs once after the load, and is not left pending when that sync fails", async () => {
     assert.equal(pendingWithoutFeatures, false, "nothing to buffer");
     assert.equal(pendingBefore, true);
+    assert.equal(pendingWhenRemoved, false, "the buffers are no longer drawn");
+    assert.equal(pendingAboveLimit, true, "a filter can leave fewer features");
     await Promise.all(resynced);
     assert.equal(resyncs, 1);
     assert.equal(resync.pending, false);
