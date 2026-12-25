@@ -29,6 +29,7 @@ import {
   type VectorStyleStop,
 } from "@geolibre/core";
 import {
+  awaitsGeometryBuffer,
   generatedGeometryForStyle,
   VALUE_ARROW_VALUE_PROPERTY,
 } from "@geolibre/map/derived-geometry";
@@ -317,9 +318,11 @@ export function geometryGeneratorLegendParts(
   // Ask the same cached derivation the renderer uses whether any companion
   // geometry exists. A non-empty source can still derive nothing, including a
   // zero-distance buffer, invalid/degenerate features, or a collection above
-  // the synchronous safety cap.
+  // the synchronous safety cap. Buffers whose code is still loading are listed:
+  // they are on their way to the map.
   const derived = generatedGeometryForStyle(layer.geojson, layer.style);
-  if (!derived || derived.features.length === 0) return null;
+  if (!derived || (derived.features.length === 0 && !awaitsGeometryBuffer(layer.style)))
+    return null;
 
   const label = options.labels?.[generator] ?? DEFAULT_GEOMETRY_GENERATOR_LEGEND_LABELS[generator];
   const formatValue = options.formatValue ?? formatStopValue;

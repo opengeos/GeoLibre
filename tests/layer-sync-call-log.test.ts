@@ -9,6 +9,7 @@ import {
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { intersectZoomRange, syncLayer } from "../packages/map/src/layer-sync";
 
 // A golden call log for the vector render path of MapLibre's layer sync. The
@@ -425,6 +426,8 @@ function runScenario(states: GeoLibreLayer[]): unknown {
   }
   return log;
 }
+
+await loadGeometryBuffer();
 
 describe("layer-sync vector render call log", () => {
   const actual: Record<string, unknown> = {};

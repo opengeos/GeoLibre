@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type LayerStyle } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { removeLayerFromMap, syncLayer } from "../packages/map/src/layer-sync";
 import {
   createPMTilesStoreLayer,
@@ -116,6 +117,8 @@ function lineLayer(style: Partial<LayerStyle> = {}): GeoLibreLayer {
     },
   };
 }
+
+await loadGeometryBuffer();
 
 describe("inverted fill sync", () => {
   it("swaps the fill layer for a mask fill on its own source", () => {

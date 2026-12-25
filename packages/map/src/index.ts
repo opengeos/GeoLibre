@@ -190,6 +190,7 @@ export {
   generatedGeometryForStyle,
   generatedGeometryKinds,
   lineDecorationColorValue,
+  loadGeometryBuffer,
 } from "./derived-geometry";
 export { ResetBearingControl } from "./reset-bearing-control";
 export { MapboxGlobeControl, type MapboxGlobeControlOptions } from "./mapbox-globe-control";

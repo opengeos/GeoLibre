@@ -9,6 +9,7 @@ import { createArcgisWmtsMatrixLayer } from "./arcgis-wmts-tiles";
 import { attachArcgisSprite } from "./arcgis-sprite";
 import { createArcgisCogLayer, loadCogTiler } from "./arcgis-cog-imagery";
 import { cachingCogTiler, cogSourceUrl } from "./cog-imagery";
+import { awaitsGeometryBuffer, createBufferResync } from "./derived-geometry";
 import { renderFillPatternCanvas } from "./fill-patterns";
 import type { FeatureCollection, Position } from "geojson";
 import {
@@ -245,7 +246,12 @@ function geojsonCompileKey(layer: GeoLibreLayer): string {
       ? opacity
       : undefined;
   // The blend mode is applied in place, like opacity.
-  return JSON.stringify({ ...rest, labelOpacity, style: { ...rest.style, blendMode: undefined } });
+  return JSON.stringify({
+    ...rest,
+    labelOpacity,
+    awaitsBuffer: awaitsGeometryBuffer(layer.style),
+    style: { ...rest.style, blendMode: undefined },
+  });
 }
 
 /**
@@ -279,11 +285,14 @@ export abstract class ArcgisEngineLayers extends ArcgisEngineIdentify {
 
   // ------------------------------------------------------------------- layers
 
+  private readonly resyncBuffers = createBufferResync(() => this.syncLayers(this.layers));
+
   syncLayers(layers: GeoLibreLayer[]): void {
     if (layersChangeHits(this.layers, layers)) this.invalidateHitCache();
     this.layers = layers;
     const map = this.map;
     if (!map) return;
+    this.resyncBuffers(layers);
     const ids = new Set(layers.map((layer) => layer.id));
     const previousCogUrls = this.cogUrls;
     this.cogUrls = new Set(

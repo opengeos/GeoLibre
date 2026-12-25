@@ -2,59 +2,72 @@ import bboxPolygon from "@turf/bbox-polygon";
 import bbox from "@turf/bbox";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
-import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
-import intersect from "@turf/intersect";
 import mask from "@turf/mask";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import type {
-  Feature,
-  FeatureCollection,
-  Geometry,
-  MultiPolygon,
-  Polygon,
-  Position,
-} from "geojson";
-import type {
-  Ellipsoid,
+  GeoLibreLayer,
   GeometryGeneratorType,
   LayerStyle,
   ValueArrowSettings,
 } from "@geolibre/core";
 import {
   VALUE_ARROW_MAX_VALUE,
-  contiguousCenterLongitude,
   getActiveEllipsoid,
   horizontalBbox,
   popupNumericValue,
-  splitPolygonalAtAntimeridian,
   styleValue,
   valueArrowSettings,
 } from "@geolibre/core";
-import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 
-function turfIntersectPolygons(
-  subject: Position[][],
-  clipBox: Position[][],
-): Polygon | MultiPolygon | null | undefined {
-  return intersect(featureCollection([turfPolygon(subject), turfPolygon(clipBox)]))?.geometry;
+let bufferGeometry: typeof import("./ellipsoidal-buffer").bufferGeometryEllipsoidal | undefined;
+let bufferLoad: Promise<void> | undefined;
+
+/**
+ * Load the code behind the `"buffer"` geometry generator. It holds JSTS, which
+ * is large and which no other generator needs, so it is fetched for the first
+ * layer that draws buffers. {@link buildGeneratedGeometry} derives no buffer
+ * before this resolves. A failed load can be tried again.
+ */
+export function loadGeometryBuffer(): Promise<void> {
+  return (bufferLoad ??= import("./ellipsoidal-buffer").then(
+    (module) => {
+      bufferGeometry = module.bufferGeometryEllipsoidal;
+    },
+    (error: unknown) => {
+      bufferLoad = undefined;
+      throw error;
+    },
+  ));
+}
+
+/** Whether `style` draws buffers and {@link loadGeometryBuffer} has not resolved yet. */
+export function awaitsGeometryBuffer(style: LayerStyle): boolean {
+  return (
+    !bufferGeometry &&
+    styleValue(style, "geometryGenerator") === "buffer" &&
+    (styleValue(style, "geometryGeneratorBufferDistance") !== 0 ||
+      styleValue(style, "geometryGeneratorBufferProperty").trim() !== "")
+  );
 }
 
 /**
- * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
- * active celestial body), splitting rings that cross ±180° into RFC 7946 parts
- * while leaving non-crossing outputs unchanged. Shared by derived geometry
- * symbology and plugins.
+ * Give a layer sync its buffers once they can be derived: the returned function
+ * takes the layers just synced, and `resync` runs after the load they wait for.
  */
-export function bufferGeometryEllipsoidal(
-  geometry: Geometry,
-  distanceMeters: number,
-  options?: { steps?: number; ellipsoid?: Ellipsoid },
-): Polygon | MultiPolygon | null {
-  const raw = bufferGeometryEllipsoidalRaw(geometry, distanceMeters, options);
-  if (!raw) return null;
-  const referenceLon = contiguousCenterLongitude(geometry) ?? 0;
-  const split = splitPolygonalAtAntimeridian(raw, referenceLon, turfIntersectPolygons);
-  if (split.type === "MultiPolygon" && split.coordinates.length === 0) return null;
-  return split;
+export function createBufferResync(resync: () => void): (layers: GeoLibreLayer[]) => void {
+  let waiting = false;
+  return (layers) => {
+    if (waiting || !layers.some((layer) => layer.geojson && awaitsGeometryBuffer(layer.style)))
+      return;
+    waiting = true;
+    loadGeometryBuffer()
+      .finally(() => {
+        waiting = false;
+      })
+      .then(resync, (error: unknown) => {
+        console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
+      });
+  };
 }
 
 /**
@@ -277,7 +290,8 @@ export function buildValueArrowPoints(
  * - `"bounding-box"`: the feature's axis-aligned bbox polygon.
  * - `"convex-hull"`: the feature's convex hull (needs ≥3 distinct vertices).
  * - `"buffer"`: a polygon buffer of `bufferDistance` meters, or of each
- *   feature's own `bufferProperty` value when that field is set.
+ *   feature's own `bufferProperty` value when that field is set. Empty until
+ *   {@link loadGeometryBuffer} has resolved.
  *
  * Features whose derived geometry cannot be computed (e.g. the hull of a
  * single point, a negative buffer that consumes the polygon) are skipped
@@ -305,6 +319,8 @@ export function buildGeneratedGeometry(
   // A zero flat distance buffers nothing — unless a field supplies the real
   // distances, in which case it is only the fallback for unreadable values.
   if (type === "buffer" && distance === 0 && !property) return EMPTY;
+  // Not cached, so the sync after the load derives it.
+  if (type === "buffer" && !bufferGeometry) return EMPTY;
   // The active ellipsoid is part of the buffer's identity: switching bodies
   // changes the ground distance those metres cover, so it must not hit a cache
   // entry computed for the previous body.
@@ -408,8 +424,8 @@ function deriveFeature(
         // In data-defined mode the collection-wide zero guard no longer
         // applies, and a zero buffer would draw the untouched feature as if it
         // were its own buffer.
-        if (bufferDistance === 0 || !feature.geometry) return null;
-        const geometry = bufferGeometryEllipsoidal(feature.geometry, bufferDistance);
+        if (bufferDistance === 0 || !feature.geometry || !bufferGeometry) return null;
+        const geometry = bufferGeometry(feature.geometry, bufferDistance);
         return geometry
           ? { type: "Feature", properties: feature.properties ?? {}, geometry }
           : null;

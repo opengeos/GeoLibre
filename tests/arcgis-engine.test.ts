@@ -9,6 +9,7 @@ import {
   type MapPreferences,
   type StoryChapterLocation,
 } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import {
   ARCGIS_WORLD_ELEVATION_URL,
   ArcgisEngine,
@@ -1103,6 +1104,15 @@ function withDocument(): Disposable {
 describe("ArcgisEngine layer sync", () => {
   beforeEach(() => {
     useAppStore.getState().newProject();
+  });
+  it("draws buffers once their code is loaded, with no change to the layers", async () => {
+    const { engine, layers } = makeEngine();
+    const style = { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" } as const;
+    engine.syncLayers([{ ...SQUARE, style }]);
+    const before = layers.items.length;
+    await loadGeometryBuffer();
+    await new Promise(setImmediate);
+    assert.equal(layers.items.length, before + 1);
   });
   it("builds one SDK layer per geometry kind and stacks them in store order", () => {
     const { engine, layers, created } = makeEngine();

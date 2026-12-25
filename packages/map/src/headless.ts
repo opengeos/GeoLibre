@@ -9,6 +9,7 @@
  */
 import type { GeoLibreLayer } from "@geolibre/core";
 import type * as maplibregl from "maplibre-gl";
+import { createBufferResync } from "./derived-geometry";
 import { externalSourceIdsFor, removeLayerFromMap, syncLayer } from "./layer-sync";
 import { installMapTransformCompat as _installMapTransformCompat } from "./map-transform-compat";
 export { installMapTransformCompat } from "./map-transform-compat";
@@ -31,6 +32,9 @@ export interface LayerSync {
  */
 export function createLayerSync(map: maplibregl.Map): LayerSync {
   let synced: GeoLibreLayer[] = [];
+  const resyncBuffers = createBufferResync(() => {
+    for (const layer of synced) syncLayer(map, layer);
+  });
 
   return {
     sync(layers) {
@@ -70,6 +74,7 @@ export function createLayerSync(map: maplibregl.Map): LayerSync {
 
       for (const layer of layers) syncLayer(map, layer);
       synced = [...layers];
+      resyncBuffers(synced);
     },
     dispose() {
       for (const layer of synced) removeLayerFromMap(map, layer.id, layer);
@@ -124,6 +129,7 @@ export {
   generatedGeometryForStyle,
   generatedGeometryKinds,
   lineDecorationColorValue,
+  loadGeometryBuffer,
 } from "./derived-geometry";
 export {
   buildMapboxStyle,

@@ -3,10 +3,12 @@ import { describe, it } from "node:test";
 import type { FeatureCollection, Polygon } from "geojson";
 import { DEFAULT_LAYER_STYLE, setActiveEllipsoidId } from "@geolibre/core";
 import {
+  awaitsGeometryBuffer,
   buildGeneratedGeometry,
   buildInvertedMask,
   generatedGeometryKinds,
   lineDecorationColorValue,
+  loadGeometryBuffer,
 } from "../packages/map/src/derived-geometry";
 
 function square(
@@ -41,6 +43,32 @@ function collection(...features: GeoJSON.Feature[]): FeatureCollection {
 function pointAt(x: number, y: number): GeoJSON.Feature<GeoJSON.Point> {
   return { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [x, y] } };
 }
+
+const oneSquare = collection(square(0, 0, 1, 1));
+
+/** Read before the load below: the tests in this file all run with it done. */
+const beforeLoad = [1000, 0].map((distance) => {
+  const style = {
+    ...DEFAULT_LAYER_STYLE,
+    geometryGenerator: "buffer",
+    geometryGeneratorBufferDistance: distance,
+  } as const;
+  return {
+    waits: awaitsGeometryBuffer(style),
+    derived: buildGeneratedGeometry(oneSquare, "buffer", distance)?.features.length,
+  };
+});
+await loadGeometryBuffer();
+
+describe("loadGeometryBuffer", () => {
+  it("derives no buffer before it, and does not keep that answer", () => {
+    assert.deepEqual(beforeLoad, [
+      { waits: true, derived: 0 },
+      { waits: false, derived: 0 },
+    ]);
+    assert.equal(buildGeneratedGeometry(oneSquare, "buffer", 1000)?.features.length, 1);
+  });
+});
 
 describe("buildInvertedMask", () => {
   it("produces a world polygon with the features as holes", () => {

@@ -59,6 +59,7 @@ import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { ensureGeneratedImageHandler } from "./generated-images";
 import { installSelectionDragGuard } from "./selection-drag-guard";
 import { hasZoomDependentClusterFilter } from "./cluster-input";
+import { createBufferResync } from "./derived-geometry";
 import { resolveTextFontFromStyleLayers } from "./text-font";
 import {
   EDGE_LENGTH_LAYER_ID,
@@ -834,12 +835,15 @@ export class MapboxEngine implements MapEngine {
     // The side labels are in the scale bar's unit system.
     if (this.edgeLengthsEnabled && this.highlightedFeatures.length > 0) this.syncEdgeLengths();
   }
+  private readonly resyncBuffers = createBufferResync(() => this.syncLayers(this.layers));
+
   syncLayers(layers: GeoLibreLayer[]): void {
     this.layers = layers;
     const map = this.map;
     this.syncPending = true;
     if (!map?.isStyleLoaded()) return;
     this.syncPending = false;
+    this.resyncBuffers(layers);
     const ids = new Set(layers.map((layer) => layer.id));
     for (const id of this.plans.keys()) if (!ids.has(id)) this.removeLayer(id);
     // A control-rendered row that leaves the store mid-story gets its paint

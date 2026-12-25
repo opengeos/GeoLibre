@@ -10,6 +10,7 @@ import {
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import {
   createMapController,
   defaultBlankBackgroundColor,
@@ -1181,7 +1182,7 @@ describe("MapController basemap controls", () => {
     }
   });
 
-  it("keeps shapes derived from a layer independent from basemap visibility and opacity", () => {
+  it("keeps shapes derived from a layer independent from basemap visibility and opacity", async () => {
     const { map, fake } = makeFakeMap();
     const controller = controllerWith(map);
     const styles: Partial<LayerStyle>[] = [
@@ -1209,6 +1210,10 @@ describe("MapController basemap controls", () => {
     controller.syncLayers(
       styles.map((style, index) => pointLayer(`l${index}`, { geojson }, style)),
     );
+    // Buffers are drawn once their code is loaded, with no change to the layers.
+    assert.ok(!fake.layers.has("layer-l1-generator-fill"));
+    await loadGeometryBuffer();
+    await new Promise(setImmediate);
     const derived = [...fake.layers.keys()].filter((id) => /-generator-|-inverted-/.test(id));
     assert.deepEqual(derived.sort(), [
       "layer-l0-generator-arrow",

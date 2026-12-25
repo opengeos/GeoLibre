@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import type * as mapboxgl from "mapbox-gl";
 import type { Geometry } from "geojson";
 import { DEFAULT_LAYER_STYLE, useAppStore, type MapPreferences } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { MapboxEngine, redactMapboxError } from "../packages/map/src/mapbox-engine";
 import { isMapboxSupportedLayer } from "../packages/map/src/mapbox-layers";
 import { geojsonLayer } from "./helpers/layer-fixtures";
@@ -478,6 +479,21 @@ describe("MapboxEngine.syncLayers", () => {
     map.calls.length = 0;
   });
 
+  it("draws buffers once their code is loaded, with no change to the layers", async () => {
+    const { engine, map } = makeEngine();
+    const style = { ...DEFAULT_LAYER_STYLE, geometryGenerator: "buffer" } as const;
+    const geometry: Geometry = { type: "Point", coordinates: [0, 0] };
+    const geojson = {
+      type: "FeatureCollection" as const,
+      features: [{ type: "Feature" as const, properties: {}, geometry }],
+    };
+    engine.syncLayers([geojsonLayer({ style, geojson })]);
+    const buffers = () => map.layers.filter(({ id }) => /-generator-/.test(String(id))).length;
+    assert.equal(buffers(), 0);
+    await loadGeometryBuffer();
+    await new Promise(setImmediate);
+    assert.equal(buffers(), 2);
+  });
   it("adds a GeoJSON source and its fill, line and circle layers", () => {
     engine.syncLayers([geojsonLayer()]);
     assert.ok(map.sources.has(SOURCE));

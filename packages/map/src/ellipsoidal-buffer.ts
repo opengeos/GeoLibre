@@ -8,8 +8,12 @@
  * metres, and project back.
  */
 import jsts from "@turf/jsts";
+import type { Ellipsoid } from "@geolibre/core";
+import { contiguousCenterLongitude, splitPolygonalAtAntimeridian } from "@geolibre/core";
 import { projectBufferGeometry, type ProjectBufferOptions } from "@geolibre/core/geodesic";
-import type { Geometry, MultiPolygon, Polygon } from "geojson";
+import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
+import intersect from "@turf/intersect";
+import type { Geometry, MultiPolygon, Polygon, Position } from "geojson";
 
 const { BufferOp, GeoJSONReader, GeoJSONWriter } = jsts;
 const reader = new GeoJSONReader();
@@ -39,4 +43,30 @@ export function bufferGeometryEllipsoidalRaw(
   options?: ProjectBufferOptions,
 ): Polygon | MultiPolygon | null {
   return projectBufferGeometry(geometry, distanceMeters, jstsPlanarBuffer, options);
+}
+
+function turfIntersectPolygons(
+  subject: Position[][],
+  clipBox: Position[][],
+): Polygon | MultiPolygon | null | undefined {
+  return intersect(featureCollection([turfPolygon(subject), turfPolygon(clipBox)]))?.geometry;
+}
+
+/**
+ * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
+ * active celestial body), splitting rings that cross ±180° into RFC 7946 parts
+ * while leaving non-crossing outputs unchanged. Shared by derived geometry
+ * symbology and plugins.
+ */
+export function bufferGeometryEllipsoidal(
+  geometry: Geometry,
+  distanceMeters: number,
+  options?: { steps?: number; ellipsoid?: Ellipsoid },
+): Polygon | MultiPolygon | null {
+  const raw = bufferGeometryEllipsoidalRaw(geometry, distanceMeters, options);
+  if (!raw) return null;
+  const referenceLon = contiguousCenterLongitude(geometry) ?? 0;
+  const split = splitPolygonalAtAntimeridian(raw, referenceLon, turfIntersectPolygons);
+  if (split.type === "MultiPolygon" && split.coordinates.length === 0) return null;
+  return split;
 }

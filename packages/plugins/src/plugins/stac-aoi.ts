@@ -1,5 +1,5 @@
 import { featureSelectionId, useAppStore } from "@geolibre/core";
-import { bufferGeometryEllipsoidal } from "@geolibre/map/derived-geometry";
+import { bufferGeometryEllipsoidal } from "@geolibre/map/ellipsoidal-buffer";
 import union from "@turf/union";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 
