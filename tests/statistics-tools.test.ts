@@ -753,6 +753,10 @@ describe("kernel density grid", () => {
       const { results } = run(kernelDensityTool, layer, { bandwidth, cellSize: bandwidth / 10 });
       const held = pointsInSurface(results[0].geojson.features);
       assert.ok(Math.abs(held / coords.length - 1) < 0.02, `${held} of ${coords.length} points`);
+      for (const cell of results[0].geojson.features) {
+        const north = (cell.geometry as Polygon).coordinates[0][2][1];
+        assert.ok(north <= 90, `a cell up to latitude ${north}`);
+      }
     });
   }
 
