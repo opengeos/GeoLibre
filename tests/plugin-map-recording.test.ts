@@ -75,7 +75,7 @@ function activate(...ids: string[]) {
   const app = {
     startMapRecording: (
       options: GeoLibreMapRecordingOptions | undefined,
-      owner: { name: string; signal: AbortSignal },
+      owner: { id: string; name: string; signal: AbortSignal },
     ) => startPluginMapRecording(map, options, owner),
   } as unknown as GeoLibreAppAPI;
   const manager = new PluginManager();

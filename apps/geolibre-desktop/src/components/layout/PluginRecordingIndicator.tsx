@@ -2,6 +2,7 @@ import { Circle, Square } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useFullscreenElement } from "../../hooks/useFullscreenElement";
+import { pluginDisplayName } from "../../lib/plugin-display-name";
 import { usePluginRecordingStore } from "../../lib/plugin-map-recording";
 
 /**
@@ -15,7 +16,9 @@ export function PluginRecordingIndicator() {
   const recording = usePluginRecordingStore((state) => state.recording);
   const fullscreenEl = useFullscreenElement(recording !== null);
   const message = recording
-    ? t("recordVideo.pluginRecording", { plugin: recording.pluginName })
+    ? t("recordVideo.pluginRecording", {
+        plugin: pluginDisplayName(t, { id: recording.pluginId, name: recording.pluginName }),
+      })
     : "";
   const minutes = Math.floor((recording?.elapsed ?? 0) / 60);
   const seconds = String((recording?.elapsed ?? 0) % 60).padStart(2, "0");
@@ -29,7 +32,7 @@ export function PluginRecordingIndicator() {
     >
       <Circle
         aria-hidden="true"
-        className="h-2.5 w-2.5 shrink-0 animate-pulse fill-current text-red-500"
+        className="h-2.5 w-2.5 shrink-0 fill-current text-red-500 motion-safe:animate-pulse"
       />
       <span className="truncate">{message}</span>
       <span className="tabular-nums text-muted-foreground">{`${minutes}:${seconds}`}</span>

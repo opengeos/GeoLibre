@@ -13,6 +13,7 @@ export const MAX_PLUGIN_RECORDING_SECONDS = 120;
 
 /** The running plugin recording, as `PluginRecordingIndicator` shows it. */
 export interface PluginRecordingStatus {
+  pluginId: string;
   pluginName: string;
   elapsed: number;
   stop: () => void;
@@ -25,6 +26,7 @@ export const usePluginRecordingStore = create<{ recording: PluginRecordingStatus
 
 /** What the plugin manager's scope adds to a plugin's call. */
 export interface PluginRecordingOwner {
+  id: string;
   name: string;
   /** Aborted when the plugin stops being active. */
   signal: AbortSignal;
@@ -64,7 +66,7 @@ export async function startPluginMapRecording(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let shown: PluginRecordingStatus | null = null;
   const show = (elapsed: number) => {
-    shown = { pluginName: owner.name, elapsed, stop: abort };
+    shown = { pluginId: owner.id, pluginName: owner.name, elapsed, stop: abort };
     usePluginRecordingStore.setState({ recording: shown });
   };
   let markStarted = () => {};
@@ -82,8 +84,8 @@ export async function startPluginMapRecording(
       throw new Error("The map is not ready to be recorded.");
     }
     const text = {
-      title: String(options?.title ?? ""),
-      caption: String(options?.caption ?? ""),
+      title: typeof options?.title === "string" ? options.title : "",
+      caption: typeof options?.caption === "string" ? options.caption : "",
       position: recorder.DEFAULT_CAPTION_POSITION,
     };
     return recorder.recordMapCanvas({

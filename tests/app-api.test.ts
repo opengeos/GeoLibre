@@ -320,7 +320,7 @@ describe("plugin app API map recording", () => {
     const api = createAppAPI(engineRef({ getRenderSurface: () => surface as never }), host);
     const start = api.startMapRecording as unknown as (...args: unknown[]) => Promise<unknown>;
     const options = { fps: 24 };
-    const owner = { name: "A", signal: new AbortController().signal };
+    const owner = { id: "a", name: "A", signal: new AbortController().signal };
     assert.equal(await start(options, owner), "recording");
     assert.equal(calls.length, 1);
     assert.equal(calls[0]![0], surface);

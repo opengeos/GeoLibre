@@ -1625,7 +1625,7 @@ function scopeAppToPlugin(
     // plugin stops being active, also while it is still starting.
     const startWithOwner = app.startMapRecording as (
       options: GeoLibreMapRecordingOptions | undefined,
-      owner: { name: string; signal: AbortSignal },
+      owner: { id: string; name: string; signal: AbortSignal },
     ) => Promise<GeoLibreMapRecordingHandle>;
     scoped.startMapRecording = async (options) => {
       if (isLive?.() === false) {
@@ -1636,6 +1636,7 @@ function scopeAppToPlugin(
       ownedMapRecordings.set(controller, pluginId);
       try {
         const recording = await startWithOwner(options, {
+          id: pluginId,
           name: pluginName ?? pluginId,
           signal: controller.signal,
         });
