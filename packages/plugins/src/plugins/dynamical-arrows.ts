@@ -503,7 +503,9 @@ export class VectorField {
   }
 
   private cell(row: number, column: number): [number, number] | null {
-    const block = this.touch(this.key(row, column));
+    // Without marking the chunk as used, which can take longer than all the rest. Every read marks
+    // the chunks of its view.
+    const block = this.blocks.get(this.key(row, column));
     if (!block) return null;
     const firstColumn = Math.floor(column / this.chunk.columns) * this.chunk.columns;
     const columns = Math.min(this.chunk.columns, this.grid.x.length - firstColumn);
