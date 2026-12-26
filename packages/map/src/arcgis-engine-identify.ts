@@ -416,10 +416,8 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
       }
     }
     if (!hidden.size) return features;
-    return keepNearestHiddenPoints(
-      features,
-      { lng: lngLat[0], lat: lngLat[1] },
-      (feature) => (hidden.has(feature) ? feature.layerId : null),
+    return keepNearestHiddenPoints(features, { lng: lngLat[0], lat: lngLat[1] }, (feature) =>
+      hidden.has(feature) ? feature.layerId : null,
     );
   }
 
