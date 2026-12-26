@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createRequire, registerHooks } from "node:module";
-import { before, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import initSqlJs from "sql.js";
 import {
   createEmptyProject,
+  getHistoryCoalesceMs,
   setHistoryCoalesceMs,
   undo,
   useAppStore,
@@ -26,6 +27,14 @@ registerHooks({
 
 /** The files on disk, by the path a project names them with. */
 const files = new Map<string, Uint8Array>();
+const originalWindow = (globalThis as { window?: unknown }).window;
+const originalCoalesceMs = getHistoryCoalesceMs();
+
+after(() => {
+  setHistoryCoalesceMs(originalCoalesceMs);
+  if (originalWindow === undefined) delete (globalThis as { window?: unknown }).window;
+  else (globalThis as { window?: unknown }).window = originalWindow;
+});
 
 before(async () => {
   const street = {

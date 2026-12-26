@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
-import { createEmptyProject, setHistoryCoalesceMs, undo } from "@geolibre/core";
+import {
+  createEmptyProject,
+  getHistoryCoalesceMs,
+  setHistoryCoalesceMs,
+  undo,
+} from "@geolibre/core";
 import { act, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 import type { FeatureCollection } from "geojson";
 
 const originalFetch = globalThis.fetch;
+const originalCoalesceMs = getHistoryCoalesceMs();
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setHistoryCoalesceMs(originalCoalesceMs);
 });
 
 const { useLayerRefresh } =

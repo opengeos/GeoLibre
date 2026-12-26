@@ -111,6 +111,7 @@ export {
   clearHistory,
   runQuietly,
   withoutHistory,
+  type WithoutHistoryOptions,
   canRedoProjectRestore,
   canUndoProjectRestore,
   DEFAULT_COLLABORATION_STATE,

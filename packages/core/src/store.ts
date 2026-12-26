@@ -62,6 +62,7 @@ export {
   clearHistory,
   runQuietly,
   withoutHistory,
+  type WithoutHistoryOptions,
   notifyHistoryDelegateChanged,
   redo,
   setHistoryDelegate,

@@ -332,10 +332,14 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       };
       // A load that nobody asked for is no edit, unless it replaces features the layer has. That
       // takes an undo step, as only the history still holds the old ones.
-      const writeResult = (before: GeoLibreLayer, patch: Partial<GeoLibreLayer>) => {
+      const writeResult = (
+        before: GeoLibreLayer,
+        patch: Partial<GeoLibreLayer>,
+        replaceFetched = false,
+      ) => {
         const write = () => updateLayer(layer.id, patch);
         if (userAsked || (patch.geojson && hasLayerVectorData(before))) write();
-        else runQuietly(write);
+        else runQuietly(write, replaceFetched ? { replaceFetched: true } : undefined);
       };
       const snapshotSqlSources = (
         targetLayer: GeoLibreLayer,
@@ -702,21 +706,26 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
 
         // On opening, the project loads a linked file too. If that answered first, what counts is
         // whether the layer had features when this load started.
-        writeResult(isFetchedGeoJson(latest.geojson) ? layer : latest, {
-          geojson,
-          ...setLayerConnectionResult(latest, {
-            syncedAt: new Date().toISOString(),
-            error: null,
-          }),
-          metadata: {
-            ...latest.metadata,
-            featureCount,
-            // Source kinds whose refresh recomputes more than the count (an OGC
-            // API - Features layer's numberMatched/truncated, a delimited-text
-            // layer's columns) patch it here.
-            ...refreshedMetadata,
+        const replacingFetched = isFetchedGeoJson(latest.geojson);
+        writeResult(
+          replacingFetched ? layer : latest,
+          {
+            geojson,
+            ...setLayerConnectionResult(latest, {
+              syncedAt: new Date().toISOString(),
+              error: null,
+            }),
+            metadata: {
+              ...latest.metadata,
+              featureCount,
+              // Source kinds whose refresh recomputes more than the count (an OGC
+              // API - Features layer's numberMatched/truncated, a delimited-text
+              // layer's columns) patch it here.
+              ...refreshedMetadata,
+            },
           },
-        });
+          replacingFetched,
+        );
 
         setRefreshStatuses((current) => ({
           ...current,
@@ -749,14 +758,16 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             : error instanceof Error
               ? error.message
               : t("layers.refreshError");
+        const replacingFetched = isFetchedGeoJson(latest.geojson);
         writeResult(
-          latest,
+          replacingFetched ? layer : latest,
           getRefreshFailureLayerPatch(
             latest,
             message,
             mssqlRecoveryRefresh,
             isLayerRefreshBlockedByLiveEdits(latest),
           ),
+          replacingFetched,
         );
         setRefreshStatuses((current) => ({
           ...current,
