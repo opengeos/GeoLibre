@@ -58,6 +58,15 @@ describe("measurements on the Moon", () => {
     near(((east - west) / 2) * MOON_DEGREE, 1500);
     // 15% of the shorter side of the view.
     near(briefingRadiusForViewport([10, 0, 11, 1]), 0.15 * MOON_DEGREE);
-    near(briefingRadiusForViewport(null, 10) * 2 ** 13, 360 * MOON_DEGREE, 0.005);
+    near(briefingRadiusForViewport(null, 10), (360 * MOON_DEGREE) / 2 ** 13, 0.005);
   });
+});
+
+it("keeps the measurements on Earth", () => {
+  setActiveEllipsoidId("earth");
+  near(distanceMeters([10, 0], [10, 1]), 111_195);
+  near(computeApproximateCellAreaSqm([0, -0.5, 1, 0.5], 100, 100), 1_239_214);
+  assert.equal(briefingRadiusForViewport(null, 10), Math.round(40_000_000 / 2 ** 13));
+  const [, south, , north] = radiusToBounds([10, 0], 1500);
+  near(north - south, 3000 / 111_320);
 });
