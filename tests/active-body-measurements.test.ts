@@ -5,7 +5,7 @@ import {
   getActiveMeanRadiusMeters,
   setActiveEllipsoidId,
 } from "@geolibre/core";
-import { computeApproximateCellAreaSqm } from "../apps/geolibre-desktop/src/lib/change-detection-workflow";
+import { computeCellAreasSqm } from "../apps/geolibre-desktop/src/lib/change-detection-workflow";
 import { destinationPoint, distanceMeters } from "../apps/geolibre-desktop/src/lib/cogo";
 import { gcpResidualsMeters } from "../apps/geolibre-desktop/src/lib/georeference";
 import {
@@ -78,7 +78,7 @@ describe("measurements on the Moon", () => {
   });
 
   it("measures the cells of change detection", () => {
-    near(computeApproximateCellAreaSqm([0, -0.5, 1, 0.5], 100, 100), (0.01 * MOON_DEGREE) ** 2);
+    near(computeCellAreasSqm([0, -0.5, 1, 0.5], 100, 100)[50], (0.01 * MOON_DEGREE) ** 2);
   });
 
   it("searches the whole radius around an explained area", () => {
@@ -94,7 +94,7 @@ describe("measurements on the Moon", () => {
 it("keeps the measurements on Earth", () => {
   setActiveEllipsoidId("earth");
   near(distanceMeters([10, 0], [10, 1]), 111_195);
-  near(computeApproximateCellAreaSqm([0, -0.5, 1, 0.5], 100, 100), 1_239_214);
+  near(computeCellAreasSqm([0, -0.5, 1, 0.5], 100, 100)[50], 1_230_907);
   assert.equal(briefingRadiusForViewport(null, 10), Math.round(40_000_000 / 2 ** 13));
   const [, south, , north] = radiusToBounds([10, 0], 1500);
   near(north - south, 3000 / 111_320);

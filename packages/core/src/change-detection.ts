@@ -9,6 +9,26 @@
 
 import type { Feature, FeatureCollection, Polygon } from "geojson";
 
+/**
+ * Area of a cell in square metres: one for all cells, or one per row from the
+ * first (northern) row on. A grid in degrees needs the second, because its
+ * cells get smaller toward the poles.
+ */
+export type CellArea = number | ArrayLike<number>;
+
+/** Look up the area of the cell at an index of a grid with `cells` cells. */
+function cellAreaLookup(area: CellArea | undefined, cells: number): (index: number) => number {
+  if (typeof area !== "object") {
+    const uniform = Math.max(0, area ?? 100);
+    return () => uniform;
+  }
+  if (area.length === 0 || cells % area.length !== 0) {
+    throw new Error(`Cell area count mismatch: ${area.length} rows for ${cells} cells`);
+  }
+  const width = cells / area.length;
+  return (index) => Math.max(0, area[Math.floor(index / width)]);
+}
+
 /** Summary statistics from comparing two co-registered single-band raster arrays. */
 export interface SpectralChangeStats {
   readonly validPixels: number;
@@ -16,6 +36,7 @@ export interface SpectralChangeStats {
   readonly gainPixels: number;
   readonly lossPixels: number;
   readonly stablePixels: number;
+  /** Changed share of the valid area. */
   readonly percentChanged: number;
   readonly meanDelta: number;
   readonly stdDelta: number;
@@ -48,7 +69,7 @@ function isMasked(v: number, hasNodata: boolean, nodata: number, isFloat32: bool
 export function computeSpectralChangeStats(
   before: Float32Array | readonly number[],
   after: Float32Array | readonly number[],
-  options?: { threshold?: number; nodata?: number; cellAreaSqm?: number },
+  options?: { threshold?: number; nodata?: number; cellAreaSqm?: CellArea },
 ): SpectralChangeStats {
   if (before.length !== after.length) {
     throw new Error(`Raster length mismatch: ${before.length} vs ${after.length}`);
@@ -57,7 +78,7 @@ export function computeSpectralChangeStats(
   const threshold = Math.max(0, options?.threshold ?? 0.15);
   const hasNodata = typeof options?.nodata === "number" && Number.isFinite(options.nodata);
   const nodata = hasNodata ? (options!.nodata as number) : NaN;
-  const cellArea = Math.max(0, options?.cellAreaSqm ?? 100);
+  const cellArea = cellAreaLookup(options?.cellAreaSqm, n);
 
   const delta = new Float32Array(n);
   const mask = new Int8Array(n);
@@ -65,6 +86,10 @@ export function computeSpectralChangeStats(
   let validPixels = 0;
   let gainPixels = 0;
   let lossPixels = 0;
+  let validArea = 0;
+  let changedArea = 0;
+  let gainArea = 0;
+  let lossArea = 0;
   let sum = 0;
   let sumSq = 0;
   let minDelta = Infinity;
@@ -101,6 +126,11 @@ export function computeSpectralChangeStats(
       if (d > 0) gainPixels += 1;
       else lossPixels += 1;
     }
+    const area = cellArea(i);
+    validArea += area;
+    if (mask[i] !== 0) changedArea += area;
+    if (mask[i] > 0) gainArea += area;
+    else if (mask[i] < 0) lossArea += area;
   }
 
   const changedPixels = gainPixels + lossPixels;
@@ -114,17 +144,23 @@ export function computeSpectralChangeStats(
     gainPixels,
     lossPixels,
     stablePixels,
-    percentChanged: validPixels > 0 ? (changedPixels / validPixels) * 100 : 0,
+    percentChanged: areaShare(changedArea, validArea, changedPixels, validPixels) * 100,
     meanDelta,
     stdDelta: Math.sqrt(variance),
     minDelta: validPixels > 0 ? minDelta : 0,
     maxDelta: validPixels > 0 ? maxDelta : 0,
-    changedAreaSqm: changedPixels * cellArea,
-    gainAreaSqm: gainPixels * cellArea,
-    lossAreaSqm: lossPixels * cellArea,
+    changedAreaSqm: changedArea,
+    gainAreaSqm: gainArea,
+    lossAreaSqm: lossArea,
     delta,
     mask,
   };
+}
+
+/** Share of an area in the whole, or of the pixels when their area is given as 0. */
+function areaShare(area: number, whole: number, pixels: number, allPixels: number): number {
+  if (whole > 0) return area / whole;
+  return allPixels > 0 ? pixels / allPixels : 0;
 }
 
 /** One entry in a discrete land-cover transition matrix. */
@@ -135,6 +171,7 @@ export interface ClassTransitionEntry {
   readonly toLabel: string;
   readonly pixels: number;
   readonly areaSqm: number;
+  /** Share of the valid area. */
   readonly shareOfValid: number;
 }
 
@@ -142,6 +179,7 @@ export interface ClassTransitionEntry {
 export interface ClassTransitionMatrix {
   readonly validPixels: number;
   readonly changedPixels: number;
+  /** Changed share of the valid area. */
   readonly percentChanged: number;
   readonly classes: readonly number[];
   readonly transitions: readonly ClassTransitionEntry[];
@@ -156,7 +194,7 @@ export function computeClassTransitionMatrix(
   after: Int32Array | Uint16Array | Uint8Array | readonly number[],
   options?: {
     nodata?: number;
-    cellAreaSqm?: number;
+    cellAreaSqm?: CellArea;
     classLabels?: Readonly<Record<number, string>>;
   },
 ): ClassTransitionMatrix {
@@ -165,29 +203,37 @@ export function computeClassTransitionMatrix(
   }
   const hasNodata = typeof options?.nodata === "number" && Number.isFinite(options.nodata);
   const nodata = hasNodata ? (options!.nodata as number) : NaN;
-  const cellArea = Math.max(0, options?.cellAreaSqm ?? 100);
+  const cellArea = cellAreaLookup(options?.cellAreaSqm, before.length);
   const labels = options?.classLabels ?? {};
 
-  const counts = new Map<string, { from: number; to: number; count: number }>();
+  const counts = new Map<string, { from: number; to: number; count: number; area: number }>();
   const classSet = new Set<number>();
   let validPixels = 0;
   let changedPixels = 0;
+  let validArea = 0;
+  let changedArea = 0;
 
   for (let i = 0; i < before.length; i++) {
     const f = before[i];
     const t = after[i];
     if (!Number.isFinite(f) || !Number.isFinite(t)) continue;
     if (hasNodata && (f === nodata || t === nodata)) continue;
+    const area = cellArea(i);
     validPixels += 1;
-    if (f !== t) changedPixels += 1;
+    validArea += area;
+    if (f !== t) {
+      changedPixels += 1;
+      changedArea += area;
+    }
     classSet.add(f);
     classSet.add(t);
     const key = `${f}->${t}`;
     const slot = counts.get(key);
     if (slot) {
       slot.count += 1;
+      slot.area += area;
     } else {
-      counts.set(key, { from: f, to: t, count: 1 });
+      counts.set(key, { from: f, to: t, count: 1, area });
     }
   }
 
@@ -198,15 +244,15 @@ export function computeClassTransitionMatrix(
       fromLabel: labels[entry.from] ?? String(entry.from),
       toLabel: labels[entry.to] ?? String(entry.to),
       pixels: entry.count,
-      areaSqm: entry.count * cellArea,
-      shareOfValid: validPixels > 0 ? entry.count / validPixels : 0,
+      areaSqm: entry.area,
+      shareOfValid: areaShare(entry.area, validArea, entry.count, validPixels),
     }))
-    .sort((a, b) => b.pixels - a.pixels);
+    .sort((a, b) => b.shareOfValid - a.shareOfValid);
 
   return {
     validPixels,
     changedPixels,
-    percentChanged: validPixels > 0 ? (changedPixels / validPixels) * 100 : 0,
+    percentChanged: areaShare(changedArea, validArea, changedPixels, validPixels) * 100,
     classes: [...classSet].sort((a, b) => a - b),
     transitions,
   };
@@ -223,13 +269,13 @@ export function extractChangePolygons(
   width: number,
   height: number,
   bounds: readonly [west: number, south: number, east: number, north: number],
-  options?: { minClusterPixels?: number; cellAreaSqm?: number },
+  options?: { minClusterPixels?: number; cellAreaSqm?: CellArea },
 ): FeatureCollection<Polygon> {
   if (width <= 0 || height <= 0 || mask.length !== width * height) {
     return { type: "FeatureCollection", features: [] };
   }
   const minPixels = Math.max(1, Math.round(options?.minClusterPixels ?? 2));
-  const cellArea = Math.max(0, options?.cellAreaSqm ?? 100);
+  const cellArea = cellAreaLookup(options?.cellAreaSqm, mask.length);
   const [west, south, east, north] = bounds;
   const dx = (east - west) / width;
   const dy = (north - south) / height;
@@ -253,6 +299,7 @@ export function extractChangePolygons(
     let minRow = height;
     let maxRow = -1;
     let count = 0;
+    let area = 0;
     let deltaSum = 0;
 
     while (head < tail) {
@@ -264,6 +311,7 @@ export function extractChangePolygons(
       if (row < minRow) minRow = row;
       if (row > maxRow) maxRow = row;
       count += 1;
+      area += cellArea(idx);
       const d = delta[idx];
       if (Number.isFinite(d)) deltaSum += d;
 
@@ -324,7 +372,7 @@ export function extractChangePolygons(
       properties: {
         direction: sign > 0 ? "gain" : "loss",
         pixels: count,
-        areaSqm: count * cellArea,
+        areaSqm: area,
         meanDelta: deltaSum / count,
       },
     });

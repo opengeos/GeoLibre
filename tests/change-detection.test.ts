@@ -55,4 +55,45 @@ describe("change-detection", () => {
     assert.equal(forestToUrban.toLabel, "Urban");
     assert.equal(forestToUrban.areaSqm, 900);
   });
+
+  it("weighs each row by the area of its cells", () => {
+    // 2x2 grid whose southern cells are three times as large as the northern ones.
+    const cellAreaSqm = [100, 300];
+    const stats = computeSpectralChangeStats([0, 0, 0, 0], [1, 0, -1, 0], {
+      threshold: 0.5,
+      cellAreaSqm,
+    });
+    assert.deepEqual([stats.gainAreaSqm, stats.lossAreaSqm, stats.changedAreaSqm], [100, 300, 400]);
+    assert.equal(stats.percentChanged, 50);
+    const polys = extractChangePolygons(stats.mask, stats.delta, 2, 2, [0, 0, 2, 2], {
+      minClusterPixels: 1,
+      cellAreaSqm,
+    });
+    assert.deepEqual(
+      polys.features.map((f) => f.properties?.areaSqm),
+      [100, 300],
+    );
+
+    const matrix = computeClassTransitionMatrix([1, 1, 1, 1], [2, 2, 1, 3], { cellAreaSqm });
+    assert.equal(matrix.percentChanged, 62.5);
+    assert.deepEqual(
+      matrix.transitions.map((t) => [t.toClass, t.pixels, t.areaSqm, t.shareOfValid]),
+      [
+        [1, 1, 300, 0.375],
+        [3, 1, 300, 0.375],
+        [2, 2, 200, 0.25],
+      ],
+    );
+    assert.throws(
+      () => computeSpectralChangeStats([0, 0, 0], [0, 0, 0], { cellAreaSqm }),
+      /2 rows for 3 cells/,
+    );
+  });
+
+  it("gives the share of pixels when a cell has no area", () => {
+    assert.equal(
+      computeSpectralChangeStats([0, 0], [1, 0], { threshold: 0.5, cellAreaSqm: 0 }).percentChanged,
+      50,
+    );
+  });
 });
