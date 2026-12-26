@@ -123,6 +123,7 @@ import { EmptyCanvasLauncher } from "./EmptyCanvasLauncher";
 import { FloatingActionDock } from "./FloatingActionDock";
 import { DesktopShellDialogs } from "./desktop-shell/DesktopShellDialogs";
 import { serviceUrlParameter } from "../../lib/data-url";
+import { isStreamingLayer } from "../../lib/streaming-layer";
 import { chromeToggle } from "../../lib/layout-params";
 import { projectUrlFromLocation } from "../../lib/project-url";
 import { BottomPanels } from "./BottomPanels";
@@ -253,9 +254,7 @@ export function DesktopShell({
   }, []);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const layerCount = useAppStore((s) => s.layers.length);
-  const hasStreamingLayers = useAppStore((s) =>
-    s.layers.some((layer) => layer.type === "streaming" && layer.streaming !== undefined),
-  );
+  const hasStreamingLayers = useAppStore((s) => s.layers.some(isStreamingLayer));
   // Register the Browser as a movable/dockable right panel; its body is portaled
   // into a dedicated content host (below) that the dock slots adopt.
   useRegisterBrowserPanel();

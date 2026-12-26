@@ -5,6 +5,7 @@ import { getLayerTimeBinding } from "@geolibre/plugins/time-slider-state";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
+import { isStreamingLayer } from "../../lib/streaming-layer";
 import {
   clearStreamAutoConnectApprovals,
   isStreamAutoConnectApproved,
@@ -46,7 +47,7 @@ export function useStreamingLayers(): void {
   // so 4 Hz GeoJSON snapshot writes never re-trigger the reconcile effect.
   const streamingLayersKey = useAppStore((s) =>
     s.layers
-      .filter((layer) => layer.type === "streaming" && layer.streaming !== undefined)
+      .filter(isStreamingLayer)
       .map(
         (layer) =>
           `${layer.id}:${layer.visible ? "1" : "0"}:${streamingConfigSignature(layer.streaming!)}`,
@@ -105,9 +106,7 @@ export function useStreamingLayers(): void {
 
   useEffect(() => {
     const managed = controllersRef.current;
-    const streamingLayers = useAppStore
-      .getState()
-      .layers.filter((layer) => layer.type === "streaming" && layer.streaming !== undefined);
+    const streamingLayers = useAppStore.getState().layers.filter(isStreamingLayer);
     const activeIds = new Set(streamingLayers.map((layer) => layer.id));
 
     const startIfValid = (

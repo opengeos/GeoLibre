@@ -188,6 +188,7 @@ export function useProjectExports({
         defaultName = ensureHtmlFileName(chosen, slug);
       }
       const { buildProjectLightweightHtml } = await import("../../lib/lightweight-html-project");
+      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
       const { project, defaultProjectName } = await buildEmbeddedProject(projectName);
       if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
       const { html, skippedLayers, unclusteredLayers } = await buildProjectLightweightHtml(
