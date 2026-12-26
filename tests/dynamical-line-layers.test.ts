@@ -16,7 +16,6 @@ import {
 import { projectCamera } from "../node_modules/maplibre-gl/src/camera/project_camera.ts";
 import { LngLat } from "../node_modules/maplibre-gl/src/geo/lng_lat.ts";
 import { createCameraViewState } from "../node_modules/maplibre-gl/src/store/camera_view_state.ts";
-import Point from "../node_modules/maplibre-gl/node_modules/@mapbox/point-geometry/index.js";
 import { arrowAnimationLayerId, generatorArrowLayerId } from "../packages/map/src/style-layer-ids";
 import {
   arrowLayerStyle,
@@ -35,6 +34,8 @@ import {
   mercatorYAt,
 } from "../packages/plugins/src/plugins/dynamical-lines";
 import { seedRandom } from "./helpers/seeded-random";
+
+type ScreenPoint = Parameters<ReturnType<typeof getCameraMath>["screenPointToLocation"]>[2];
 
 const WIDTH = 1200;
 const HEIGHT = 800;
@@ -471,7 +472,7 @@ describe("moving lines on a map", () => {
         project,
         getCenter: () => state.center,
         unproject: ([x, y]: [number, number]) =>
-          math.screenPointToLocation(camera, helper, new Point(x, y)),
+          math.screenPointToLocation(camera, helper, { x, y } as ScreenPoint),
         projection: () => math.getProjectionDataForCustomLayer(camera, isGlobe),
       });
 
@@ -495,7 +496,7 @@ describe("moving lines on a map", () => {
       };
       const expectEven = () =>
         expectEvenLines([...places().values()], (x, y) =>
-          math.isPointOnMapSurface(camera, helper, new Point(x, y)),
+          math.isPointOnMapSurface(camera, helper, { x, y } as ScreenPoint),
         );
       // Without wind every line stays for the 1.5 seconds that one lasts at least. Were it taken to
       // be elsewhere on screen, it would make way for others there.
@@ -792,7 +793,7 @@ describe("moving lines on a map", () => {
     assert.equal(graphics.gl.alive, 0);
   });
 
-  it("falls back to arrows and stops repainting when shader linking fails", () => {
+  it("falls back to arrows and stops repainting when shader linking fails", async () => {
     const errors: unknown[] = [];
     mock.method(console, "error", (...args: unknown[]) => errors.push(args));
     const failingContext = new Proxy(graphics.context, {
@@ -814,6 +815,11 @@ describe("moving lines on a map", () => {
       shaderData: { variantName: "mercator", vertexShaderPrelude: PRELUDE, define: "" },
       defaultProjectionData: failingMap.projection(),
     } as unknown as maplibregl.CustomRenderMethodInput);
+    assert.ok(
+      failingMap.getLayer(arrowAnimationLayerId(id)),
+      "the map is still drawing its layers",
+    );
+    await null;
     assert.equal(failingMap.getLayer(arrowAnimationLayerId(id)), undefined);
     assert.equal(graphics.gl.alive, 0, "failed program, buffer, and VAO are released");
     assert.equal(errors.length, 1);

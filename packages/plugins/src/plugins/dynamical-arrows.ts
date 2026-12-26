@@ -692,14 +692,16 @@ export async function readArrows(
     const wider = widerArrowGrid(grid);
     const places = arrowPlaces(wider);
     const arrows = arrowFeatures(field, places, source.byOrigin);
-    // Keep the center of the view newest so eviction drops edge blocks before middle ones.
+    const isWiderRead = field.missing(places).length === 0;
+    // Keep the center of the view newest so eviction drops edge blocks before middle ones. Asking
+    // what is missing counts as a use as well, so this has to come after it.
     field.prioritize(viewChunks);
     if (retain && arrows.features.length > 0) {
       retain(field, [...viewChunks, ...field.chunksFor(places)]);
     }
     return {
       arrows,
-      grid: field.missing(places).length ? grid : wider,
+      grid: isWiderRead ? wider : grid,
       field,
     };
   } finally {

@@ -360,7 +360,8 @@ class LineLayer implements maplibregl.CustomLayerInterface {
           "[GeoLibre] Moving wind lines could not be drawn; falling back to arrows",
           error,
         );
-        setArrowAnimation(map, this.layerId, null);
+        // Not now, as the map is going through its layers and would leave out the next one.
+        queueMicrotask(() => setArrowAnimation(map, this.layerId, null));
         return;
       }
       this.programs.set(args.shaderData.variantName, program);

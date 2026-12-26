@@ -652,6 +652,38 @@ describe("readArrows", () => {
     assert.ok(field.missing(arrowPlaces(arrowGrid(at))).length >= reads.length - 1);
   });
 
+  it("keeps the middle of the view when it trims", async () => {
+    // Four chunks meet at 35° west and 25° north, and only one of 840 bytes fits at rest.
+    for (const center of [
+      [-45, 35],
+      [-25, 35],
+      [-45, 15],
+      [-25, 15],
+    ] as const) {
+      const x = axis(-180, 10, 36);
+      const y = axis(90, -10, 19);
+      let reads = 0;
+      const field = new VectorField(
+        { x, y, project: null, alongGrid: false },
+        { rows: 7, columns: 15 },
+        async (row, column) => {
+          reads += 1;
+          const count = Math.min(7, y.length - row * 7) * Math.min(15, x.length - column * 15);
+          return { u: new Float32Array(count).fill(3), v: new Float32Array(count).fill(4) };
+        },
+        900,
+      );
+      const source = { byOrigin: true, maxChunks: 10, field: () => field };
+      const at = view([...center], 4);
+      assert.ok(await readArrows(source, {}, at, () => true));
+      assert.equal(reads, 4);
+      const away = ({ lng, lat }: { lng: number; lat: number }) =>
+        Math.hypot(lng - center[0], lat - center[1]);
+      const [middle] = arrowPlaces(arrowGrid(at)).sort((a, b) => away(a) - away(b));
+      assert.deepEqual(field.missing([middle]), []);
+    }
+  });
+
   it("retains a bounded set of loaded blocks for moving lines until released", async () => {
     // Each 7x15 chunk is 840 bytes; cap at 900 bytes (1 chunk at rest), bounded line retention at
     // 1800 bytes (2 chunks).

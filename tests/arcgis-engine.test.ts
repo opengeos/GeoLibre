@@ -2212,6 +2212,80 @@ describe("ArcgisEngine 3D scenes", () => {
     );
   });
 
+  for (const [what, shown, labels] of [
+    ["labels without duplicates", [{ name: "A" }, { name: "B" }], { dedupe: "unique" }],
+    [
+      "text markers",
+      ["A", "B"].map((text) => ({ __gm_shape: "text_marker", __gm_text: text })),
+      { enabled: false },
+    ],
+  ] as const)
+    it(`keeps every point that ${what} show, and the nearest of the rest`, async () => {
+      const { engine, layers, rawView, setHitResults } = makeEngine();
+      rawView.scale = zoomToScale(1);
+      const all = [...shown, {}, {}].map((properties, index) => ({
+        type: "Feature" as const,
+        id: `point-${index}`,
+        properties,
+        geometry: { type: "Point" as const, coordinates: [index / 100, 0] },
+      }));
+      engine.syncLayers([
+        {
+          ...winds({
+            labels: {
+              ...DEFAULT_LAYER_STYLE.labels,
+              enabled: true,
+              field: "name",
+              ...labels,
+            },
+          }),
+          geojson: { type: "FeatureCollection", features: all },
+        },
+      ]);
+      const click = 0.028;
+      const ids = (found: { featureId: string | null }[]) => found.map((hit) => hit.featureId);
+      const expected = ["point-0", "point-1", "point-3"];
+      assert.deepEqual(ids(engine.identifyFeatures([click, 0])), expected);
+
+      const [native] = layers.items.filter(({ props }) => props.geometryType === "point");
+      setHitResults(
+        all.map(({ id }) => ({
+          type: "graphic",
+          graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer: native },
+        })),
+      );
+      assert.deepEqual(ids(await engine.identifyFeaturesAt({ x: click, y: 0 })), expected);
+    });
+
+  it("goes through the points of a layer once, not on every pointer move", () => {
+    const { engine, rawView } = makeEngine();
+    rawView.scale = zoomToScale(1);
+    const layer = winds({
+      vectorStyleMode: "categorized",
+      vectorStyleProperty: "speed",
+      vectorStyleStops: [
+        { value: 0, color: "#ff0000" },
+        { value: 1, color: "#00ff00" },
+      ],
+    });
+    engine.syncLayers([layer]);
+    const { plan } = (
+      engine as unknown as { natives: Map<string, { plan: { parts: { features?: unknown }[] } }> }
+    ).natives.get(layer.id)!;
+    let reads = 0;
+    for (const part of plan.parts) {
+      const { features } = part;
+      Object.defineProperty(part, "features", { get: () => ((reads += 1), features) });
+    }
+    assert.equal(engine.identifyFeatures([0.01, 0]).length, 1);
+    const once = reads;
+    assert.ok(once > 0);
+    assert.equal(engine.identifyFeatures([0.02, 0]).length, 1);
+    engine.syncLayers([{ ...layer, opacity: 0.5 }]);
+    assert.equal(engine.identifyFeatures([0.03, 0]).length, 1);
+    assert.equal(reads, once);
+  });
+
   it("finds the nearest point that draws nothing, which the scene's hit test passes over", async () => {
     const { engine, rawView, setHitResults } = makeSceneEngine();
     setHitResults([]);
