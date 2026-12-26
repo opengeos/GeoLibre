@@ -464,6 +464,42 @@ describe("followArrowLayers", () => {
       assert.deepEqual(asked.slice(1), [[id, null]]);
       assert.equal(listeners.size, 0);
     });
+
+    it("retains view blocks while moving lines are active and releases them when stopped", async () => {
+      let retainedCount = 0;
+      let releasedCount = 0;
+      const realField = new VectorField(
+        {
+          x: Float64Array.from([-180, -90, 0, 90, 180]),
+          y: Float64Array.from([90, 45, 0, -45, -90]),
+          project: null,
+          alongGrid: false,
+        },
+        { rows: 2, columns: 2 },
+        async () => ({ u: new Float32Array(4).fill(5), v: new Float32Array(4) }),
+      );
+      const origRetainWithin = realField.retainWithin.bind(realField);
+      realField.retainWithin = (chunks, maxBytes) => {
+        retainedCount += 1;
+        const release = origRetainWithin(chunks, maxBytes);
+        return () => {
+          releasedCount += 1;
+          release();
+        };
+      };
+      stop();
+      stop = followArrowLayers(
+        async () => ({ byOrigin: true, maxChunks: 20, field: () => realField }),
+        {},
+        lines,
+      );
+      const id = addArrows({ moving: true });
+      await settle();
+      assert.equal(retainedCount, 1);
+      assert.equal(releasedCount, 0);
+      store().removeLayer(id);
+      assert.equal(releasedCount, 1);
+    });
   });
 
   it("changes a wind's look with the way it is drawn, except for what was set by hand", () => {

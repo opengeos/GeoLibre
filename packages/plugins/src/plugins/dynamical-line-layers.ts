@@ -13,7 +13,7 @@ import {
   valueArrowSettings,
   type ValueArrowSettings,
 } from "@geolibre/core";
-import { setArrowAnimation } from "@geolibre/map/arrow-animation";
+import { placeArrowAnimation, setArrowAnimation } from "@geolibre/map/arrow-animation";
 import { arrowAnimationLayerId, generatorArrowLayerId } from "@geolibre/map/style-layer-ids";
 import type * as maplibregl from "maplibre-gl";
 import type { VectorField } from "./dynamical-arrows";
@@ -128,12 +128,16 @@ function lineProgram(
   { vertexShaderPrelude, define }: maplibregl.CustomRenderMethodInput["shaderData"],
 ): LineProgram {
   const program = gl.createProgram();
+  if (!program) throw new Error("The graphics card gave no program for the wind's lines");
   for (const [type, source] of [
     [gl.VERTEX_SHADER, vertexSource(vertexShaderPrelude, define)],
     [gl.FRAGMENT_SHADER, fragmentSource],
   ] as const) {
     const shader = gl.createShader(type);
-    if (!shader) throw new Error("The graphics card gave no shader for the wind's lines");
+    if (!shader) {
+      gl.deleteProgram(program);
+      throw new Error("The graphics card gave no shader for the wind's lines");
+    }
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     gl.attachShader(program, shader);
@@ -143,7 +147,9 @@ function lineProgram(
   gl.bindAttribLocation(program, 1, "a_to");
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-    throw new Error(`The wind's lines cannot be drawn: ${gl.getProgramInfoLog(program)}`);
+    const info = gl.getProgramInfoLog(program);
+    gl.deleteProgram(program);
+    throw new Error(`The wind's lines cannot be drawn: ${info}`);
   }
   const uniforms = new Map<string, WebGLUniformLocation | null>();
   for (let index = 0; index < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); index += 1) {
@@ -226,6 +232,7 @@ class LineLayer implements maplibregl.CustomLayerInterface {
   private readonly lines = new DriftingLines();
   private wind: WindSamples;
   private map: maplibregl.Map | null = null;
+  private gl: WebGL2RenderingContext | null = null;
   private programs = new Map<string, LineProgram>();
   private vertices: WebGLVertexArrayObject | null = null;
   private buffer: WebGLBuffer | null = null;
@@ -239,6 +246,10 @@ class LineLayer implements maplibregl.CustomLayerInterface {
   private nextFrame: ReturnType<typeof setTimeout> | undefined;
   private lastFrame = 0;
   private opacity: number | null = null;
+  private fadeFrom = 1;
+  private fadeTarget: number | null = null;
+  private fadeElapsed = 0;
+  private failed = false;
 
   constructor(
     private readonly layerId: string,
@@ -248,8 +259,19 @@ class LineLayer implements maplibregl.CustomLayerInterface {
     this.wind = new WindSamples(field);
   }
 
+  get hasFailed(): boolean {
+    return this.failed;
+  }
+
+  /** Stop requesting new frames, as when the WebGL context is lost. */
+  pause(): void {
+    clearTimeout(this.nextFrame);
+    this.nextFrame = undefined;
+  }
+
   /** Go on with another wind, or with more of the same. */
   follow(field: VectorField): void {
+    if (this.failed) return;
     if (field === this.field) this.wind.refresh();
     else this.wind = new WindSamples(field);
     this.field = field;
@@ -260,9 +282,14 @@ class LineLayer implements maplibregl.CustomLayerInterface {
   onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
     // A new basemap replaces the map's whole style. That takes the layer off without `onRemove`,
     // and then the same layer is added again.
-    this.release(gl);
+    this.pause();
+    if (this.gl === gl && !gl.isContextLost()) this.release(gl);
+    else this.dropResources();
+    this.gl = gl;
     this.map = map;
     this.origin = null;
+    this.uploaded = -1;
+    if (gl.isContextLost()) return;
     this.buffer = gl.createBuffer();
     this.vertices = gl.createVertexArray();
     gl.bindVertexArray(this.vertices);
@@ -276,9 +303,11 @@ class LineLayer implements maplibregl.CustomLayerInterface {
   }
 
   onRemove(_map: maplibregl.Map, gl: WebGL2RenderingContext): void {
-    clearTimeout(this.nextFrame);
+    this.pause();
     this.map = null;
-    this.release(gl);
+    if (this.gl === gl && !gl.isContextLost()) this.release(gl);
+    else this.dropResources();
+    this.gl = null;
   }
 
   /** Give back what the layer has on the graphics card. */
@@ -286,6 +315,11 @@ class LineLayer implements maplibregl.CustomLayerInterface {
     gl.deleteBuffer(this.buffer);
     gl.deleteVertexArray(this.vertices);
     for (const { program } of this.programs.values()) gl.deleteProgram(program);
+    this.dropResources();
+  }
+
+  /** Forget handles belonging to a lost or replaced graphics context. */
+  private dropResources(): void {
     this.buffer = null;
     this.vertices = null;
     this.programs.clear();
@@ -297,23 +331,47 @@ class LineLayer implements maplibregl.CustomLayerInterface {
     const layer = useAppStore.getState().layers.find(({ id }) => id === this.layerId);
     const settings = layer && valueArrowSettings(layer.style);
     // No frame is asked for either, so the lines rest until something on the map changes.
-    if (!map || !settings || !arrows || arrows.isHidden(map.getZoom())) return;
+    if (
+      !map ||
+      !settings ||
+      !arrows ||
+      arrows.isHidden(map.getZoom()) ||
+      this.failed ||
+      gl.isContextLost() ||
+      !this.buffer ||
+      !this.vertices
+    ) {
+      return;
+    }
     const now = performance.now();
-    const seconds = Math.min(LONGEST_FRAME, (now - this.lastFrame) / 1000);
+    const seconds = Math.max(0, Math.min(LONGEST_FRAME, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     if (!this.fade(map, arrows.id, seconds)) return;
+
+    let program = this.programs.get(args.shaderData.variantName);
+    if (!program) {
+      try {
+        program = lineProgram(gl, args.shaderData);
+      } catch (error) {
+        if (gl.isContextLost()) return;
+        this.failed = true;
+        this.pause();
+        console.error(
+          "[GeoLibre] Moving wind lines could not be drawn; falling back to arrows",
+          error,
+        );
+        setArrowAnimation(map, this.layerId, null);
+        return;
+      }
+      this.programs.set(args.shaderData.variantName, program);
+    }
+
     clearTimeout(this.nextFrame);
     this.nextFrame = setTimeout(() => map.triggerRepaint(), FRAME_PAUSE);
 
     const projection = args.defaultProjectionData;
     const view = lineView(map, projection);
     lines.move(seconds, view, this.wind, settings.maxValue, settings.maxLength / LINE_SECONDS);
-
-    let program = this.programs.get(args.shaderData.variantName);
-    if (!program) {
-      program = lineProgram(gl, args.shaderData);
-      this.programs.set(args.shaderData.variantName, program);
-    }
     const uniform = (name: string) => program.uniforms.get(name) ?? null;
     gl.useProgram(program.program);
     gl.bindVertexArray(this.vertices);
@@ -366,15 +424,27 @@ class LineLayer implements maplibregl.CustomLayerInterface {
    *   Whether there is anything to draw.
    */
   private fade(map: maplibregl.Map, arrowsId: string, seconds: number): boolean {
-    const opacity = Number(map.getPaintProperty(arrowsId, "icon-opacity") ?? 1);
+    const target = Number(map.getPaintProperty(arrowsId, "icon-opacity") ?? 1);
     const transition = map.getPaintProperty(arrowsId, "icon-opacity-transition") as
       | maplibregl.TransitionSpecification
       | undefined;
-    const milliseconds = transition?.duration ?? 300;
-    const before = this.opacity ?? opacity;
-    const most = milliseconds > 0 ? (seconds * 1000) / milliseconds : 1;
-    this.opacity = before + Math.max(-most, Math.min(most, opacity - before));
-    return this.opacity > 0 || opacity > 0;
+    const duration = transition?.duration ?? 300;
+    if (this.opacity === null || duration <= 0) {
+      this.opacity = target;
+      this.fadeFrom = target;
+      this.fadeTarget = target;
+      this.fadeElapsed = 0;
+    } else {
+      if (target !== this.fadeTarget) {
+        this.fadeFrom = this.opacity;
+        this.fadeTarget = target;
+        this.fadeElapsed = 0;
+      }
+      this.fadeElapsed += seconds * 1000;
+      const progress = Math.min(1, this.fadeElapsed / duration);
+      this.opacity = this.fadeFrom + (target - this.fadeFrom) * progress;
+    }
+    return this.opacity > 0 || target > 0;
   }
 
   /** Give the graphics card what it does not have yet of the lines. */
@@ -484,6 +554,49 @@ export interface MovingLines {
 /** The moving lines of a MapLibre map. */
 export function movingLines(map: maplibregl.Map): MovingLines {
   const layers = new Map<string, LineLayer>();
+  let watchingContext = false;
+  let waitingForStyle = false;
+
+  const restoreLayers = (): void => {
+    for (const [layerId, layer] of layers) {
+      if (!layer.hasFailed) placeArrowAnimation(map, layerId);
+    }
+  };
+  const onStyleLoad = (): void => {
+    waitingForStyle = false;
+    map.off("style.load", onStyleLoad);
+    restoreLayers();
+  };
+  const onContextLost = (): void => {
+    for (const layer of layers.values()) layer.pause();
+  };
+  const onContextRestored = (): void => {
+    restoreLayers();
+    const needsStyle = [...layers.entries()].some(
+      ([layerId, layer]) => !layer.hasFailed && !map.getLayer(arrowAnimationLayerId(layerId)),
+    );
+    if (needsStyle && !waitingForStyle) {
+      waitingForStyle = true;
+      map.on("style.load", onStyleLoad);
+    }
+  };
+  const watchContext = (): void => {
+    if (watchingContext) return;
+    watchingContext = true;
+    map.on("webglcontextlost", onContextLost);
+    map.on("webglcontextrestored", onContextRestored);
+  };
+  const unwatchContext = (): void => {
+    if (!watchingContext) return;
+    watchingContext = false;
+    map.off("webglcontextlost", onContextLost);
+    map.off("webglcontextrestored", onContextRestored);
+    if (waitingForStyle) {
+      waitingForStyle = false;
+      map.off("style.load", onStyleLoad);
+    }
+  };
+
   return {
     canMove: () => stillReason(map) === null,
     onChange: (listener) => watchStillReason(map, listener),
@@ -492,11 +605,13 @@ export function movingLines(map: maplibregl.Map): MovingLines {
       if (!field) {
         if (layer) setArrowAnimation(map, layerId, null);
         layers.delete(layerId);
+        if (layers.size === 0) unwatchContext();
       } else if (layer) {
         layer.follow(field);
       } else {
         const added = new LineLayer(layerId, field);
         layers.set(layerId, added);
+        watchContext();
         setArrowAnimation(map, layerId, added);
       }
     },

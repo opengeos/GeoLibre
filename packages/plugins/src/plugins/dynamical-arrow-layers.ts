@@ -195,6 +195,8 @@ export function followArrowLayers(
   const jobs = new Map<string, { view: ArrowView; info: ArrowLayerInfo }>();
   /** The wind that each layer's moving lines follow. */
   const moving = new Map<string, ArrowLayerInfo>();
+  /** Bounded block pins held for each layer's moving lines while active. */
+  const retained = new Map<string, () => void>();
   let guest = false;
   let view: ArrowView | null = null;
   let watchedView: unknown[] = [];
@@ -204,26 +206,42 @@ export function followArrowLayers(
   const moves = (info: ArrowLayerInfo | null): boolean =>
     Boolean(info?.moving && !guest && lines?.canMove());
 
+  const releaseRetained = (layerId: string): void => {
+    retained.get(layerId)?.();
+    retained.delete(layerId);
+  };
+
   const draw = async (layerId: string, job: { view: ArrowView; info: ArrowLayerInfo }) => {
     const { dataset, variable, slice } = job.info;
     const isCurrent = () => jobs.get(layerId) === job;
     try {
       const source = await open(dataset, variable);
       if (!isCurrent()) return;
-      const read = await readArrows(source, slice, job.view, isCurrent);
+      const read = await readArrows(source, slice, job.view, isCurrent, (field, chunks) => {
+        const layer = useAppStore.getState().layers.find(({ id }) => id === layerId);
+        if (!isCurrent() || !layer || !moves(arrowLayerInfo(layer))) return;
+        releaseRetained(layerId);
+        retained.set(layerId, field.retainWithin(chunks));
+      });
       if (!read || !isCurrent()) return;
       jobs.delete(layerId);
       const layer = useAppStore.getState().layers.find(({ id }) => id === layerId);
       if (layer && moves(arrowLayerInfo(layer))) {
         moving.set(layerId, job.info);
+        if (read.arrows.features.length === 0) releaseRetained(layerId);
         // Without an arrow in view, as beside a regional model, no line would find wind either.
         lines?.draw(layerId, read.arrows.features.length > 0 ? read.field : null);
+      } else {
+        releaseRetained(layerId);
       }
       updateQuietly(layerId, (layer) => ({
         geojson: read.arrows,
         metadata: {
           ...layer.metadata,
-          dynamicalArrows: { ...arrowLayerInfo(layer), drawn: { slice, grid: read.grid } },
+          dynamicalArrows: {
+            ...(arrowLayerInfo(layer) ?? job.info),
+            drawn: { slice, grid: read.grid },
+          },
         },
         ...withError(layer, null),
       }));
@@ -239,6 +257,7 @@ export function followArrowLayers(
     for (const layerId of moving.keys()) {
       if (!isDone(layerId)) continue;
       moving.delete(layerId);
+      releaseRetained(layerId);
       lines?.draw(layerId, null);
     }
   };
@@ -306,5 +325,7 @@ export function followArrowLayers(
     stopWatching?.();
     jobs.clear();
     stopMoving(() => true);
+    for (const release of retained.values()) release();
+    retained.clear();
   };
 }

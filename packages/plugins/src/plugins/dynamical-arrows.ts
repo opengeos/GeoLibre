@@ -436,6 +436,37 @@ export class VectorField {
   }
 
   /**
+   * Move loaded chunks to the back of the LRU list in reverse priority order so earlier chunks stay
+   * newest.
+   */
+  prioritize(chunks: readonly string[]): void {
+    for (let index = chunks.length - 1; index >= 0; index -= 1) {
+      this.touch(chunks[index]);
+    }
+  }
+
+  /**
+   * Pin loaded chunks up to a byte budget so eviction cannot discard them while moving lines sample
+   * them. Always keeps the first loaded chunk when any is present.
+   *
+   * Returns:
+   *   A release function that unpins the chunks and enforces {@link maxBytes}.
+   */
+  retainWithin(chunks: readonly string[], maxBytes = 2 * this.maxBytes): () => void {
+    const kept: string[] = [];
+    let bytes = 0;
+    for (const key of new Set(chunks)) {
+      const block = this.blocks.get(key);
+      if (!block) continue;
+      const size = block.u.byteLength + block.v.byteLength;
+      if (kept.length > 0 && bytes + size > maxBytes) continue;
+      kept.push(key);
+      bytes += size;
+    }
+    return this.retain(kept);
+  }
+
+  /**
    * Read chunks, a few at a time.
    *
    * Args:
@@ -644,6 +675,7 @@ export async function readArrows(
   slice: ArrowSlice,
   view: ArrowView,
   isCurrent: () => boolean,
+  retain?: (field: VectorField, chunks: readonly string[]) => void,
 ): Promise<{ arrows: FeatureCollection<Point>; grid: ArrowGrid; field: VectorField } | null> {
   const field = source.field(slice);
   const grid = arrowGrid(view);
@@ -652,14 +684,21 @@ export async function readArrows(
     return Math.hypot((turns - Math.round(turns)) * 360, lat - view.center[1]);
   };
   const nearest = arrowPlaces(grid).sort((a, b) => fromMiddle(a) - fromMiddle(b));
-  const release = field.retain(field.chunksFor(nearest));
+  const viewChunks = field.chunksFor(nearest);
+  const release = field.retain(viewChunks);
   try {
     await field.load(field.missing(nearest).slice(0, source.maxChunks), isCurrent);
     if (!isCurrent()) return null;
     const wider = widerArrowGrid(grid);
     const places = arrowPlaces(wider);
+    const arrows = arrowFeatures(field, places, source.byOrigin);
+    // Keep the center of the view newest so eviction drops edge blocks before middle ones.
+    field.prioritize(viewChunks);
+    if (retain && arrows.features.length > 0) {
+      retain(field, [...viewChunks, ...field.chunksFor(places)]);
+    }
     return {
-      arrows: arrowFeatures(field, places, source.byOrigin),
+      arrows,
       grid: field.missing(places).length ? grid : wider,
       field,
     };

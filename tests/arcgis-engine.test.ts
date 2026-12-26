@@ -2157,6 +2157,61 @@ describe("ArcgisEngine 3D scenes", () => {
     }
   });
 
+  it("preserves overlapping hidden-circle points when labels make them visible", async () => {
+    const { engine, layers, setHitResults } = makeEngine();
+    engine.syncLayers([
+      winds(
+        { labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "speed" } },
+        "labeled",
+      ),
+    ]);
+    const [native] = layers.items.filter(({ props }) => props.geometryType === "point");
+    assert.ok(native);
+    setHitResults(
+      ["wind-0", "wind-1"].map((id) => ({
+        type: "graphic",
+        graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer: native },
+      })),
+    );
+    const found = await engine.identifyFeaturesAt({ x: 0.6, y: 0 });
+    assert.deepEqual(
+      found.map(({ featureId }) => featureId),
+      ["wind-0", "wind-1"],
+    );
+  });
+
+  it("keeps the nearest hidden point on uncached synchronous identifyFeatures too", () => {
+    const { engine, rawView } = makeEngine();
+    rawView.scale = zoomToScale(1);
+    const closeWinds = geojsonLayer({
+      id: "winds",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          [0, 0],
+          [0.01, 0],
+        ].map((coordinates, index) => ({
+          type: "Feature",
+          id: `wind-${index}`,
+          properties: { speed: index },
+          geometry: { type: "Point", coordinates },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillOpacity: 0,
+        strokeWidth: 0,
+        circleRadius: 18,
+      },
+    });
+    engine.syncLayers([closeWinds]);
+    const found = engine.identifyFeatures([0.009, 0], "winds");
+    assert.deepEqual(
+      found.map(({ featureId }) => featureId),
+      ["wind-1"],
+    );
+  });
+
   it("finds the nearest point that draws nothing, which the scene's hit test passes over", async () => {
     const { engine, rawView, setHitResults } = makeSceneEngine();
     setHitResults([]);

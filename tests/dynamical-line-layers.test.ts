@@ -251,6 +251,10 @@ function makeMap(context: WebGL2RenderingContext, arrowsId: string) {
       for (const { id } of custom) layers.delete(id);
       for (const layer of custom) map.addLayer(layer);
     },
+    /** Restore the style's arrow layer after a simulated context-loss rebuild. */
+    restoreArrows() {
+      layers.set(arrows.id, arrows);
+    },
     moveLayer: () => {},
     setLayoutProperty: () => {},
     setGlobalStateProperty: () => {},
@@ -685,7 +689,7 @@ describe("moving lines on a map", () => {
     assert.equal(opacity(), 0.4);
     // MapLibre fades for 300 ms unless it is told otherwise.
     map.paint = { "icon-opacity": 0 };
-    assert.deepEqual([opacity(), opacity(), opacity()], [0.067, null, null]);
+    assert.deepEqual([opacity(), opacity(), opacity()], [0.267, 0.133, null]);
     map.paint = { "icon-opacity": 1, "icon-opacity-transition": { duration: 200 } };
     assert.deepEqual([opacity(), opacity(), opacity()], [0.5, 1, 1]);
   });
@@ -786,6 +790,60 @@ describe("moving lines on a map", () => {
     assert.ok(kept.length > 0.95 * before.size, `${kept.length} of ${before.size}`);
     lines.draw(id, null);
     assert.equal(graphics.gl.alive, 0);
+  });
+
+  it("falls back to arrows and stops repainting when shader linking fails", () => {
+    const errors: unknown[] = [];
+    mock.method(console, "error", (...args: unknown[]) => errors.push(args));
+    const failingContext = new Proxy(graphics.context, {
+      get(target, prop, receiver) {
+        if (prop === "getProgramParameter") {
+          return (_program: object, what: string) => (what === "LINK_STATUS" ? false : 0);
+        }
+        if (prop === "getProgramInfoLog") return () => "link failed";
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const failingMap = makeMap(failingContext, generatorArrowLayerId(id));
+    const failingLines = movingLines(failingMap as unknown as maplibregl.Map);
+    failingLines.draw(id, field(20));
+    const animation = failingMap.getLayer(arrowAnimationLayerId(id))?.implementation;
+    assert.ok(animation);
+    failingMap.repaints = 0;
+    animation.render(failingContext, {
+      shaderData: { variantName: "mercator", vertexShaderPrelude: PRELUDE, define: "" },
+      defaultProjectionData: failingMap.projection(),
+    } as unknown as maplibregl.CustomRenderMethodInput);
+    assert.equal(failingMap.getLayer(arrowAnimationLayerId(id)), undefined);
+    assert.equal(graphics.gl.alive, 0, "failed program, buffer, and VAO are released");
+    assert.equal(errors.length, 1);
+    mock.timers.tick(1000);
+    assert.equal(failingMap.repaints, 0);
+  });
+
+  it("pauses on webglcontextlost and restores the custom layer after webglcontextrestored", () => {
+    lines.draw(id, field(20));
+    frame();
+    map.repaints = 0;
+    for (const listener of map.listeners.get("webglcontextlost") ?? []) listener();
+    mock.timers.tick(1000);
+    assert.equal(map.repaints, 0, "pending frame timer is cancelled on context loss");
+    // MapLibre drops custom layers when rebuilding style on context loss.
+    const customId = arrowAnimationLayerId(id);
+    const arrowId = generatorArrowLayerId(id);
+    map.removeLayer(customId);
+    // Simulate async style restoration: arrows are absent until style.load fires.
+    map.removeLayer(arrowId);
+    for (const listener of map.listeners.get("webglcontextrestored") ?? []) listener();
+    assert.equal(map.getLayer(customId), undefined);
+    // Style finishes loading and arrows exist again.
+    map.restoreArrows();
+    for (const listener of map.listeners.get("style.load") ?? []) listener();
+    assert.ok(map.getLayer(customId), "custom layer is restored after style.load");
+    assert.ok(frame().length > 0, "lines resume rendering cleanly");
+    lines.draw(id, null);
+    assert.equal(map.listeners.get("webglcontextlost")?.size, 0);
+    assert.equal(map.listeners.get("webglcontextrestored")?.size, 0);
   });
 
   it("says when its map can draw them", () => {

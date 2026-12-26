@@ -651,4 +651,40 @@ describe("readArrows", () => {
     // After readArrows finishes, excess blocks were trimmed down to maxBytes.
     assert.ok(field.missing(arrowPlaces(arrowGrid(at))).length >= reads.length - 1);
   });
+
+  it("retains a bounded set of loaded blocks for moving lines until released", async () => {
+    // Each 7x15 chunk is 840 bytes; cap at 900 bytes (1 chunk at rest), bounded line retention at
+    // 1800 bytes (2 chunks).
+    const x = axis(-180, 10, 36);
+    const y = axis(90, -10, 19);
+    const field = new VectorField(
+      { x, y, project: null, alongGrid: false },
+      { rows: 7, columns: 15 },
+      async (row, column) => {
+        const count = Math.min(7, y.length - row * 7) * Math.min(15, x.length - column * 15);
+        return { u: new Float32Array(count).fill(3), v: new Float32Array(count).fill(4) };
+      },
+      900,
+    );
+    const at = view([-35, 25], 4);
+    const releases: Array<() => void> = [];
+    const read = await readArrows(
+      { byOrigin: true, maxChunks: 10, field: () => field },
+      {},
+      at,
+      () => true,
+      (loadedField, chunks) => {
+        releases.push(loadedField.retainWithin(chunks, 1800));
+      },
+    );
+    assert.ok(read);
+    assert.equal(releases.length, 1);
+    const places = arrowPlaces(arrowGrid(at));
+    const totalChunks = field.chunksFor(places).length;
+    // Two chunks fit in the 1800-byte line budget while retained.
+    assert.equal(totalChunks - field.missing(places).length, 2);
+    releases[0]();
+    // Releasing trims back down to the resting 900-byte cap (1 chunk).
+    assert.equal(totalChunks - field.missing(places).length, 1);
+  });
 });
