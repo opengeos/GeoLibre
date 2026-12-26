@@ -280,4 +280,41 @@ describe("useStreamingLayers", () => {
       wsMock.restore();
     }
   });
+
+  it("resets runtime state on unmount so a replacement project cannot inherit an earlier unpaused stream", () => {
+    const wsMock = installFakeWebSocket();
+    try {
+      const configA: StreamingLayerConfig = {
+        protocol: "websocket",
+        url: "wss://project-a.example.com/feed",
+      };
+      const configB: StreamingLayerConfig = {
+        protocol: "websocket",
+        url: "wss://project-b.example.com/feed",
+      };
+
+      useAppStore.getState().newProject({ name: "Project A" });
+      approveStreamAutoConnect("stream-shared", configA);
+      useAppStore.getState().addLayer(makeStreamingLayer("stream-shared", configA));
+
+      const view = render(createElement(StreamingHarness));
+      assert.equal(wsMock.sockets.length, 1);
+      assert.equal(useStreamingRuntimeStore.getState().layers["stream-shared"]?.paused, false);
+
+      // Simulate the map error boundary unmounting StreamingLayers, followed by opening
+      // another project that contains a streaming layer with the same ID.
+      view.unmount();
+      assert.equal(wsMock.sockets[0]?.closed, true);
+      assert.equal(useStreamingRuntimeStore.getState().layers["stream-shared"], undefined);
+
+      useAppStore.getState().newProject({ name: "Project B" });
+      useAppStore.getState().addLayer(makeStreamingLayer("stream-shared", configB));
+
+      render(createElement(StreamingHarness));
+      assert.equal(wsMock.sockets.length, 1);
+      assert.equal(useStreamingRuntimeStore.getState().layers["stream-shared"]?.paused, true);
+    } finally {
+      wsMock.restore();
+    }
+  });
 });

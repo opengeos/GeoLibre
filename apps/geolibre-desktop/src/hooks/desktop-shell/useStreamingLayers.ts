@@ -307,7 +307,9 @@ export function useStreamingLayers(): void {
     }
   }, [streamingLayersKey, pausedSignature, clearTrailSeq, t]);
 
-  // Clean up every stream on unmount.
+  // Clean up every stream and reset runtime state on unmount so a remount
+  // after an error-boundary reset never inherits an earlier project's
+  // unpaused state.
   useEffect(() => {
     const map = controllersRef.current;
     return () => {
@@ -315,6 +317,7 @@ export function useStreamingLayers(): void {
         entry.controller.stop();
       }
       map.clear();
+      useStreamingRuntimeStore.getState().reset();
     };
   }, []);
 }
