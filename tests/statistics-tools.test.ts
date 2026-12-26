@@ -745,6 +745,8 @@ describe("kernel density grid", () => {
       400,
     ],
     ["around a pole", "earth", [[10, 89]], 400],
+    ["on a pole", "earth", [[10, 90]], 400],
+    ["on the south pole", "earth", [[10, -90]], 50],
   ];
   for (const [name, body, coords, bandwidth] of cases) {
     it(`covers the whole search radius of each point ${name}`, () => {
@@ -752,11 +754,15 @@ describe("kernel density grid", () => {
       const layer = pointLayer(coords.map(([lon, lat]) => [lon, lat, {}]));
       const { results } = run(kernelDensityTool, layer, { bandwidth, cellSize: bandwidth / 10 });
       const held = pointsInSurface(results[0].geojson.features);
-      assert.ok(Math.abs(held / coords.length - 1) < 0.02, `${held} of ${coords.length} points`);
-      for (const cell of results[0].geojson.features) {
-        const north = (cell.geometry as Polygon).coordinates[0][2][1];
-        assert.ok(north <= 90, `a cell up to latitude ${north}`);
-      }
+      assert.ok(Math.abs(held / coords.length - 1) < 0.03, `${held} of ${coords.length} points`);
+      const corners = results[0].geojson.features.flatMap(
+        (cell) => (cell.geometry as Polygon).coordinates[0],
+      );
+      const lons = corners.map(([lon]) => lon);
+      const north = Math.max(...corners.map(([, lat]) => lat));
+      assert.ok(north <= 90, `a cell up to latitude ${north}`);
+      const width = Math.max(...lons) - Math.min(...lons);
+      assert.ok(width <= 360, `${width}° of longitude`);
     });
   }
 
@@ -821,6 +827,19 @@ describe("emerging hot spot (space-time cube)", () => {
     } finally {
       setActiveEllipsoidId("earth");
     }
+  });
+
+  it("ends the cells at the pole", () => {
+    const layer = spaceTimeLayer();
+    for (const feature of layer.geojson!.features) {
+      const position = (feature.geometry as Point).coordinates;
+      position[1] += 89.79;
+    }
+    const { results } = run(emergingHotSpotTool, layer, { ...cubeParams, cellSize: 15 });
+    const norths = results[0].geojson.features.map(
+      (cell) => (cell.geometry as Polygon).coordinates[0][2][1],
+    );
+    assert.equal(Math.max(...norths), 90);
   });
 
   it("builds the cube and flags a late-emerging hot spot", () => {

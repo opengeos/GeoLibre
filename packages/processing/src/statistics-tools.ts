@@ -1075,7 +1075,6 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     }
     const toRad = Math.PI / 180;
     const kmPerDegLat = kmPerDegreeLat();
-    const kmPerDegLon = kmPerDegLat * Math.cos(((south + north) / 2) * toRad) || 1e-6;
     const padLat = bandwidth / kmPerDegLat;
     // A circle spans the most degrees of longitude around the point nearest a
     // pole: asin(sin r / cos lat) to each side, or all of them once it holds the
@@ -1089,6 +1088,8 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     const maxLon = Math.min(east + padLon, minLon + 360);
     const minLat = Math.max(south - padLat, -90);
     const maxLat = Math.min(north + padLat, 90);
+    // At the middle of the grid, which is below 90° also for a point on a pole.
+    const kmPerDegLon = kmPerDegLat * Math.cos(((minLat + maxLat) / 2) * toRad);
     const cellLon = cellSize / kmPerDegLon;
     const cellLat = cellSize / kmPerDegLat;
     const cols = Math.max(1, Math.ceil((maxLon - minLon) / cellLon));
@@ -1113,7 +1114,8 @@ export const kernelDensityTool: ProcessingAlgorithm = {
       const centerLat = (cellSouth + cellNorth) / 2;
       for (let c = 0; c < cols; c++) {
         const cellWest = minLon + c * cellLon;
-        const cellEast = cellWest + cellLon;
+        // A grid around a pole ends where it began, not on top of its first column.
+        const cellEast = Math.min(cellWest + cellLon, minLon + 360);
         const centerLon = (cellWest + cellEast) / 2;
         let density = 0;
         for (const point of points) {
@@ -1689,7 +1691,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         const cellWest = minLon + col * cellLon;
         const cellEast = cellWest + cellLon;
         const cellSouth = minLat + row * cellLat;
-        const cellNorth = cellSouth + cellLat;
+        const cellNorth = Math.min(cellSouth + cellLat, 90);
         cells.push(
           turfPolygon(
             [
