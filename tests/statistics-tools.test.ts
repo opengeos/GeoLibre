@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
   geodesicDistance,
+  getActiveMeanRadiusMeters,
   setActiveEllipsoidId,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -28,7 +29,7 @@ import {
   spaceTimeCubeSteps,
   timestampResolutionMs,
 } from "../packages/processing/src/statistics-tools";
-import type { Feature, FeatureCollection, Point } from "geojson";
+import type { Feature, FeatureCollection, Point, Polygon } from "geojson";
 
 /** Build a point layer from [lon, lat, properties] tuples. */
 function pointLayer(
@@ -716,6 +717,69 @@ describe("kernel density", () => {
   });
 });
 
+describe("kernel density grid", () => {
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  /** Density summed over the area of the cells: how many points the surface holds. */
+  function pointsInSurface(cells: Feature[]): number {
+    const toRad = Math.PI / 180;
+    const radiusKm = getActiveMeanRadiusMeters() / 1000;
+    return cells.reduce((total, cell) => {
+      const [[west, south], , [east, north]] = (cell.geometry as Polygon).coordinates[0];
+      const zone = Math.sin(north * toRad) - Math.sin(south * toRad);
+      const area = radiusKm ** 2 * (east - west) * toRad * zone;
+      return total + area * (cell.properties?.["density"] as number);
+    }, 0);
+  }
+
+  const cases: Array<[string, string, Array<[number, number]>, number]> = [
+    ["on the Moon", "moon", [[10, 20]], 20],
+    ["on Mars", "mars", [[10, 20]], 20],
+    [
+      "at high and low latitudes",
+      "earth",
+      [
+        [10, 0],
+        [10, 70],
+      ],
+      400,
+    ],
+    ["around a pole", "earth", [[10, 89]], 400],
+    ["on a pole", "earth", [[10, 90]], 400],
+    ["on the south pole", "earth", [[10, -90]], 50],
+  ];
+  for (const [name, body, coords, bandwidth] of cases) {
+    it(`covers the whole search radius of each point ${name}`, () => {
+      setActiveEllipsoidId(body);
+      const layer = pointLayer(coords.map(([lon, lat]) => [lon, lat, {}]));
+      const { results } = run(kernelDensityTool, layer, { bandwidth, cellSize: bandwidth / 10 });
+      const held = pointsInSurface(results[0].geojson.features);
+      assert.ok(Math.abs(held / coords.length - 1) < 0.03, `${held} of ${coords.length} points`);
+      const corners = results[0].geojson.features.flatMap(
+        (cell) => (cell.geometry as Polygon).coordinates[0],
+      );
+      const lons = corners.map(([lon]) => lon);
+      const north = Math.max(...corners.map(([, lat]) => lat));
+      assert.ok(north <= 90, `a cell up to latitude ${north}`);
+      const width = Math.max(...lons) - Math.min(...lons);
+      assert.ok(width <= 360, `${width}° of longitude`);
+    });
+  }
+
+  it("is sized from the points it uses", () => {
+    const used: Array<[number, number, Record<string, unknown>]> = [
+      [10, 45, { w: 1 }],
+      [10.5, 45.2, { w: 2 }],
+    ];
+    const params = { bandwidth: 50, cellSize: 5, weightField: "w" };
+    const expected = run(kernelDensityTool, pointLayer(used), params);
+    assert.equal(expected.results.length, 1);
+    // A placeholder position, and a point without a weight on another continent.
+    const layer = pointLayer([...used, [9999, 9999, { w: 1 }], [-70, -30, { w: "n/a" }]]);
+    assert.deepEqual(run(kernelDensityTool, layer, params), expected);
+  });
+});
+
 describe("emerging hot spot (space-time cube)", () => {
   const DAY_MS = 86_400_000;
   const BASE = 1_600_000_000_000; // fixed epoch (ms) so the cube is deterministic
@@ -748,6 +812,62 @@ describe("emerging hot spot (space-time cube)", () => {
     timeStepUnit: "days",
     confidence: "95",
   };
+
+  it("sizes the cells on the active body", () => {
+    setActiveEllipsoidId("moon");
+    try {
+      const { results } = run(emergingHotSpotTool, spaceTimeLayer(), {
+        ...cubeParams,
+        cellSize: 2,
+      });
+      const [[west, south], , , [, north]] = (results[0].geojson.features[0].geometry as Polygon)
+        .coordinates[0];
+      const height = geodesicDistance([west, south], [west, north]);
+      assert.ok(Math.abs(height - 2000) < 1, `${height} m`);
+    } finally {
+      setActiveEllipsoidId("earth");
+    }
+  });
+
+  it("ends the cells at the pole", () => {
+    const layer = spaceTimeLayer();
+    for (const feature of layer.geojson!.features) {
+      const position = (feature.geometry as Point).coordinates;
+      position[1] += 89.79;
+    }
+    const { results } = run(emergingHotSpotTool, layer, { ...cubeParams, cellSize: 15 });
+    const norths = results[0].geojson.features.map(
+      (cell) => (cell.geometry as Polygon).coordinates[0][2][1],
+    );
+    assert.equal(Math.max(...norths), 90);
+  });
+
+  it("ends the cells within a full turn", () => {
+    const at = (cells: Array<[number, number]>) =>
+      pointLayer(cells.map(([lon, lat], day) => [lon, lat, { t: BASE + day * DAY_MS }]));
+    const spans = (layer: GeoLibreLayer, cellSize: number) =>
+      run(emergingHotSpotTool, layer, { ...cubeParams, cellSize }).results[0].geojson.features.map(
+        (cell) => {
+          const [[west], [east]] = (cell.geometry as Polygon).coordinates[0];
+          return [west, east];
+        },
+      );
+    const nearPole: Array<[number, number]> = [
+      [0, 89.99],
+      [0, 89.995],
+      [0, 89.9999],
+    ];
+    assert.deepEqual(spans(at(nearPole), 5), [[0, 360]]);
+    // Longitudes that go on past a full turn keep their events.
+    const unwrapped: Array<[number, number]> = [
+      [0, 0],
+      [400, 0],
+      [401, 0],
+    ];
+    const [first, last] = spans(at(unwrapped), 1000);
+    assert.ok(first[0] === 0 && first[1] < 10, `${first}`);
+    assert.ok(last[0] <= 400 && last[1] === 401, `${last}`);
+  });
 
   it("builds the cube and flags a late-emerging hot spot", () => {
     const { results } = run(emergingHotSpotTool, spaceTimeLayer(), cubeParams);
