@@ -291,6 +291,58 @@ describe("addZarrRasterLayer", () => {
     assert.ok(getExternalNativePaintBridge(id)?.setOpacity);
   });
 
+  it("goes beneath the layer it is given, or names a layer of the basemap for the map", async () => {
+    installStubModule();
+    const { addGeoJsonLayer } = useAppStore.getState();
+    const empty = { type: "FeatureCollection" as const, features: [] };
+    const roads = addGeoJsonLayer("Roads", empty);
+    const towns = addGeoJsonLayer("Towns", empty);
+
+    const colors = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "tmax",
+      beforeLayerId: towns,
+    });
+    const { layers } = useAppStore.getState();
+    assert.deepEqual(
+      layers.map((layer) => layer.id),
+      [roads, colors, towns],
+    );
+    assert.equal(layers[1].beforeId, undefined, "its place in the list says it all");
+
+    const below = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "tmin",
+      beforeLayerId: "basemap-labels",
+    });
+    const top = useAppStore.getState().layers.at(-1);
+    assert.equal(top?.id, below);
+    assert.equal(top?.beforeId, "basemap-labels");
+
+    // Inserting below a non-first member of a group keeps the new layer
+    // directly beneath it inside the same group rather than pushing it above.
+    const { addLayerGroup } = useAppStore.getState();
+    const groupedA = addGeoJsonLayer("Grouped A", empty);
+    const groupedB = addGeoJsonLayer("Grouped B", empty);
+    const groupId = addLayerGroup("Climate", [groupedA, groupedB]);
+
+    const insideGroup = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "precip",
+      beforeLayerId: groupedB,
+    });
+    const groupedLayers = useAppStore
+      .getState()
+      .layers.filter((layer) => layer.groupId === groupId);
+    assert.deepEqual(
+      groupedLayers.map((layer) => layer.id),
+      [groupedA, insideGroup, groupedB],
+    );
+    const inserted = groupedLayers.find((layer) => layer.id === insideGroup);
+    assert.equal(inserted?.groupId, groupId);
+    assert.equal(inserted?.beforeId, undefined);
+  });
+
   it("records a spatial reference the control resolved without being asked", async () => {
     // The panel's CRS fields and the store's own metadata both reach the layer
     // this way, so a caller that passes no CRS still gets the placement recorded.
