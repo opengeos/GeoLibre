@@ -70,11 +70,11 @@ function hiddenRadii(renderer: ArcgisRendererJson): Map<string, number> {
       type: string;
       color?: number[];
       outline?: { width?: unknown; color?: number[] } | null;
-      size?: string;
+      size?: string | number;
     };
     if (type !== "simple-marker" || color?.[3] !== 0) continue;
     if (outline && outline.width !== 0 && outline.color?.[3] !== 0) continue;
-    radii.set(value, Number.parseFloat(size ?? "0") / 2);
+    radii.set(value, Number.parseFloat(String(size ?? 0)) / 2);
   }
   return radii;
 }

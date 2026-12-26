@@ -187,6 +187,8 @@ interface LiveLayer {
   name: string;
   /** The slider positions it shows, by dimension name. */
   steps: Record<string, number>;
+  /** The coordinate values it shows along those dimensions. */
+  values: Record<string, number>;
 }
 
 /**
@@ -423,6 +425,11 @@ function readSliceAxes(
 /** The chosen step of each axis, by dimension name. */
 function stepsOf(axes: SliceAxis[], indices: Record<string, number>): Record<string, number> {
   return Object.fromEntries(axes.map((axis) => [axis.name, indices[axis.name] ?? 0]));
+}
+
+/** The chosen coordinate value of each axis, by dimension name. */
+function valuesOf(axes: SliceAxis[], indices: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(axes.map((axis) => [axis.name, axis.values[indices[axis.name] ?? 0]]));
 }
 
 /** A variable as the panel lists it. Arrows go by the name of the wind, not of one component. */
@@ -1593,7 +1600,9 @@ function buildPanel(container: HTMLElement): () => void {
     const dataset = currentDataset();
     if (!liveLayerExists(live) || !dataset || live.datasetId !== dataset.id) return;
     if (live.variable !== state.variable || !axesReady) return;
-    const steps = stepsOf(slidingAxes(axes, drawing), state.indices);
+    const activeAxes = slidingAxes(axes, drawing);
+    const steps = stepsOf(activeAxes, state.indices);
+    const values = valuesOf(activeAxes, state.indices);
     if (!(await reslice(dataset, drawing, live, steps)) || disposed) return;
     // The slice now shown is fine, whatever an earlier one reported.
     if (sliceErrorShown) {
@@ -1601,14 +1610,25 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(null);
     }
     // Arrows and the colors below them stay together: one follows the other's sliders as long as
-    // both showed the same steps.
+    // both showed the same coordinate values on their shared dimensions.
     const otherDrawing = drawing === "colors" ? "arrows" : "colors";
     const other = state.live[otherDrawing];
     if (!liveLayerExists(other) || other.datasetId !== dataset.id) return;
-    const shared = Object.keys(other.steps).filter((name) => name in live.steps);
-    if (shared.some((name) => other.steps[name] !== live.steps[name])) return;
-    if (shared.every((name) => steps[name] === live.steps[name])) return;
-    const together = Object.fromEntries(shared.map((name) => [name, steps[name]]));
+    const shared = Object.keys(other.values).filter((name) => name in live.values);
+    if (shared.some((name) => other.values[name] !== live.values[name])) return;
+    if (shared.every((name) => values[name] === live.values[name])) return;
+    const otherVariable = listedVariable(dataset, otherDrawing, other.variable);
+    if (!otherVariable) return;
+    const otherAxes = await readSliceAxes(dataset, otherVariable, await openRepository(dataset));
+    if (disposed || state.live[otherDrawing]?.id !== other.id) return;
+    const together: Record<string, number> = {};
+    for (const name of shared) {
+      if (values[name] === live.values[name]) continue;
+      const axis = otherAxes.find((entry) => entry.name === name);
+      const index = axis ? axis.values.indexOf(values[name]) : -1;
+      if (index >= 0) together[name] = index;
+    }
+    if (!Object.keys(together).length) return;
     await reslice(dataset, otherDrawing, other, { ...other.steps, ...together });
   };
 
@@ -1651,7 +1671,8 @@ function buildPanel(container: HTMLElement): () => void {
     }
     // A slider moved and moved back leaves nothing to undo.
     if (Object.keys(patch).length) updateLayer(live.id, patch);
-    state.live[drawing] = { ...current, steps, name: patch.name ?? current.name };
+    const values = valuesOf(slidingAxes(sliceAxes, drawing), indices);
+    state.live[drawing] = { ...current, steps, values, name: patch.name ?? current.name };
     return true;
   };
 
@@ -1707,7 +1728,14 @@ function buildPanel(container: HTMLElement): () => void {
     sliceAxes: SliceAxis[],
     indices: Record<string, number>,
   ): Promise<void> => {
+    const projectGeneration = useAppStore.getState().projectGeneration;
+    const sameProject = () =>
+      appRef === app && useAppStore.getState().projectGeneration === projectGeneration;
     const source = await openArrowSource(dataset.id, wind.name);
+    if (!sameProject()) {
+      if (!disposed) setStatus(null);
+      return;
+    }
     // The renderer can change during the reads above, to one that draws no arrows.
     if (globeBlock(dataset, "arrows")) {
       setStatus(null);
@@ -1720,7 +1748,11 @@ function buildPanel(container: HTMLElement): () => void {
       const slice = arrowSlice(sliceAxes, indices);
       // Where the jump went: the maps that draw arrows here report it before `jumpTo` returns.
       const view = currentArrowView(useAppStore.getState(), app);
-      const read = view && (await readArrows(source, slice, view, () => true));
+      const read = view && (await readArrows(source, slice, view, sameProject));
+      if (!sameProject()) {
+        if (!disposed) setStatus(null);
+        return;
+      }
       if (!read?.arrows.features.length) {
         throw new Error(
           tr(
@@ -1757,10 +1789,16 @@ function buildPanel(container: HTMLElement): () => void {
         // An arrow's id is its place in a grid, which says nothing.
         popup: { showFeatureId: false },
       });
-      const steps = stepsOf(slidingAxes(sliceAxes, "arrows"), indices);
-      state.live.arrows = { id, datasetId: dataset.id, variable: wind.name, name, steps };
+      const arrowAxes = slidingAxes(sliceAxes, "arrows");
+      const steps = stepsOf(arrowAxes, indices);
+      const values = valuesOf(arrowAxes, indices);
+      state.live.arrows = { id, datasetId: dataset.id, variable: wind.name, name, steps, values };
       showAdded(wind.longName, minZoom, Object.keys(steps).length);
     } catch (error) {
+      if (!sameProject()) {
+        if (!disposed) setStatus(null);
+        return;
+      }
       restoreCamera?.();
       throw error;
     }
@@ -1924,6 +1962,7 @@ function buildPanel(container: HTMLElement): () => void {
         variable: variable.name,
         name,
         steps: stepsOf(sliceAxes, indices),
+        values: valuesOf(sliceAxes, indices),
       };
       showAdded(variable.longName, minZoom, sliceAxes.length);
     } catch (error) {

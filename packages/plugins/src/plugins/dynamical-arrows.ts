@@ -342,11 +342,16 @@ export interface Vector {
   north: number;
 }
 
+/** Most decoded bytes kept in one field across pans; compressed bytes stay in `ByteCache`. */
+const MAX_FIELD_BYTES = 32 * 2 ** 20;
+
 /**
  * One slice of a pair, read a chunk at a time as places are asked for.
  */
 export class VectorField {
+  /** Oldest first. */
   private readonly blocks = new Map<string, VectorBlock>();
+  private blockBytes = 0;
   private readonly loading = new Map<string, Promise<void>>();
   /** Set when the first coordinate is a longitude, which repeats every 360 degrees. */
   private readonly period: number | null;
@@ -356,11 +361,13 @@ export class VectorField {
    *   grid: The grid's coordinates.
    *   chunk: Rows and columns of one chunk.
    *   read: Reads one chunk, given its place among the chunks.
+   *   maxBytes: Most decoded bytes to keep across pans before evicting the oldest blocks.
    */
   constructor(
     private readonly grid: VectorGrid,
     private readonly chunk: { rows: number; columns: number },
     private readonly read: (row: number, column: number) => Promise<VectorBlock>,
+    private readonly maxBytes = MAX_FIELD_BYTES,
   ) {
     this.period = grid.project ? null : 360;
   }
@@ -386,7 +393,11 @@ export class VectorField {
         for (const column of [cells.x.low, cells.x.high]) chunks.add(this.key(row, column));
       }
     }
-    return [...chunks].filter((key) => !this.blocks.has(key));
+    const needed: string[] = [];
+    for (const key of chunks) {
+      if (!this.touch(key)) needed.push(key);
+    }
+    return needed;
   }
 
   /**
@@ -398,9 +409,19 @@ export class VectorField {
    */
   async load(chunks: readonly string[], isCurrent: () => boolean): Promise<void> {
     const queue = [...chunks];
+    let failed = false;
     const worker = async () => {
-      for (let key = queue.shift(); key !== undefined && isCurrent(); key = queue.shift()) {
-        await this.loadBlock(key);
+      for (
+        let key = queue.shift();
+        key !== undefined && !failed && isCurrent();
+        key = queue.shift()
+      ) {
+        try {
+          await this.loadBlock(key);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
       }
     };
     await Promise.all(Array.from({ length: PARALLEL_READS }, worker));
@@ -411,15 +432,38 @@ export class VectorField {
     if (!pending) {
       const [row, column] = key.split(",").map(Number);
       pending = this.read(row, column)
-        .then((block) => void this.blocks.set(key, block))
+        .then((block) => this.storeBlock(key, block))
         .finally(() => this.loading.delete(key));
       this.loading.set(key, pending);
     }
     return pending;
   }
 
+  private touch(key: string): VectorBlock | undefined {
+    const block = this.blocks.get(key);
+    if (block) {
+      this.blocks.delete(key);
+      this.blocks.set(key, block);
+    }
+    return block;
+  }
+
+  private storeBlock(key: string, block: VectorBlock): void {
+    const previous = this.blocks.get(key);
+    if (previous) this.blockBytes -= previous.u.byteLength + previous.v.byteLength;
+    this.blocks.delete(key);
+    this.blocks.set(key, block);
+    this.blockBytes += block.u.byteLength + block.v.byteLength;
+    for (const oldest of this.blocks.keys()) {
+      if (this.blockBytes <= this.maxBytes || this.blocks.size <= 1) break;
+      const evicted = this.blocks.get(oldest);
+      if (evicted) this.blockBytes -= evicted.u.byteLength + evicted.v.byteLength;
+      this.blocks.delete(oldest);
+    }
+  }
+
   private cell(row: number, column: number): [number, number] | null {
-    const block = this.blocks.get(this.key(row, column));
+    const block = this.touch(this.key(row, column));
     if (!block) return null;
     const firstColumn = Math.floor(column / this.chunk.columns) * this.chunk.columns;
     const columns = Math.min(this.chunk.columns, this.grid.x.length - firstColumn);

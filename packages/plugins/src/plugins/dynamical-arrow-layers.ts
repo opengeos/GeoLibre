@@ -170,8 +170,9 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
     const isCurrent = () => jobs.get(layerId) === job;
     try {
       const source = await open(dataset, variable);
+      if (!isCurrent()) return;
       const read = await readArrows(source, slice, job.view, isCurrent);
-      if (!read) return;
+      if (!read || !isCurrent()) return;
       jobs.delete(layerId);
       updateQuietly(layerId, (layer) => ({
         geojson: read.arrows,

@@ -458,6 +458,47 @@ describe("VectorField", () => {
     await field.load(chunks.slice(0, 1), () => true);
     assert.ok(!field.missing(arrowPlaces(arrowGrid(view([0, 0], 1)))).includes(chunks[0]));
   });
+
+  it("evicts the least recently used decoded blocks once maxBytes is exceeded", async () => {
+    const reads: string[] = [];
+    // Each 2x2 block holds two 16-byte Float32Arrays (32 bytes); cap at 64 bytes (2 blocks).
+    const field = new VectorField(
+      { x: axis(0, 10, 6), y: axis(30, -10, 2), project: null, alongGrid: false },
+      { rows: 2, columns: 2 },
+      async (row, column) => {
+        reads.push(`${row},${column}`);
+        return { u: new Float32Array(4).fill(column + 1), v: new Float32Array(4) };
+      },
+      64,
+    );
+    await field.load(["0,0", "0,1"], () => true);
+    // Touch block 0,0 via missing so 0,1 becomes the oldest.
+    assert.deepEqual(field.missing([{ id: 0, lng: 5, lat: 25 }]), []);
+    await field.load(["0,2"], () => true);
+    // Block 0,1 was evicted while 0,0 and 0,2 remain cached.
+    assert.deepEqual(field.missing([{ id: 0, lng: 5, lat: 25 }]), []);
+    assert.deepEqual(field.missing([{ id: 1, lng: 45, lat: 25 }]), []);
+    assert.deepEqual(field.missing([{ id: 2, lng: 25, lat: 25 }]), ["0,1"]);
+    assert.deepEqual(reads, ["0,0", "0,1", "0,2"]);
+  });
+
+  it("stops queuing more chunks once one chunk read fails", async () => {
+    let reads = 0;
+    const field = new VectorField(
+      { x: axis(-180, 10, 36), y: axis(90, -10, 19), project: null, alongGrid: false },
+      { rows: 1, columns: 1 },
+      async () => {
+        reads += 1;
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        throw new Error("boom");
+      },
+    );
+    const chunks = Array.from({ length: 30 }, (_, i) => `0,${i}`);
+    await assert.rejects(field.load(chunks, () => true), /boom/);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    // Only the initial parallel batch should have started, not all 30 chunks.
+    assert.ok(reads <= 6, `expected at most 6 reads, got ${reads}`);
+  });
 });
 
 describe("arrowFeatures", () => {

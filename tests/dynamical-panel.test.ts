@@ -780,6 +780,62 @@ describe("Dynamical panel", () => {
       assert.deepEqual(arrowStep(arrows), [6, 6]);
     });
 
+    it("synchronizes paired layers by coordinate value rather than slider index", async () => {
+      // Surface wind has lead_time=[0, 21600]; grouped pressure_level/wind_u has [0, 10800].
+      const { arrows, colors } = await addBoth("pressure_level/wind_u");
+      const lead = (id: string) =>
+        (layer(id).source.selector as Record<string, { selected: number }>).lead_time.selected;
+      assert.equal(lead(colors), 0);
+      assert.deepEqual(arrowStep(arrows), [6, 0]);
+
+      // Advancing surface wind arrows to +6 h (21600 s) must not move
+      // pressure_level colors to +3 h (10800 s).
+      await choose("arrows:wind_u_10m");
+      await sliderText("Lead time", true);
+      await until(() => arrowStep(arrows)[1] === 6, "the arrows did not advance to +6 h");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(lead(colors), 0, "colors stayed at +0 h because +6 h is absent on its axis");
+
+      // Back at +0 h, changing Forecast run (which shares 0 and 21600 on both axes) still syncs.
+      await sliderText("Lead time", "back");
+      await until(() => arrowStep(arrows)[1] === 0, "the arrows did not return to +0 h");
+      await sliderText("Forecast run", "back");
+      await until(() => arrowStep(arrows)[0] === 0, "the arrows did not change run");
+      await until(() => run(colors) === 0, "colors did not follow the matching run coordinate");
+    });
+
+    it("cancels an in-flight arrow add and skips rollback on project change", async () => {
+      const files = await openDataset("arrows:wind_u_10m");
+      await sliderText("Lead time");
+      maps.current.jumpTo({ center: [100, 10], zoom: 6 });
+      let releaseRead = () => {};
+      let startedChunkRead = false;
+      const originalGet = files.get;
+      files.get = async (key: string) => {
+        if (key.includes("/wind_u_10m/c/")) {
+          startedChunkRead = true;
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return originalGet(key);
+      };
+
+      button("Add to map").click();
+      await until(() => startedChunkRead, "arrow chunk read never started");
+      // Switch to a new project and move its camera while the old read is still in flight.
+      useAppStore.getState().newProject();
+      maps.current.jumpTo({ center: [-40, 20], zoom: 4 });
+      releaseRead();
+      await until(() => !button("Add to map").disabled, "add button stayed disabled");
+      assert.equal(layers().length, 0, "arrow layer was not added to the new project");
+      assert.deepEqual(
+        maps.current.getCenter(),
+        { lng: -40, lat: 20 },
+        "new project camera was not rolled back",
+      );
+    });
+
     it("charts the speed of a wind", async () => {
       await openDataset("arrows:wind_u_10m");
       await chartAt(1, 0);
