@@ -75,6 +75,7 @@ import {
   subscribeAlongTrackProfile,
 } from "../../lib/along-track-profile-store";
 import { useCogoTool } from "../../lib/cogo-store";
+import { useNavigationTool } from "../../lib/navigation/store";
 import { hasElevationConsent } from "../../lib/elevation-consent";
 import { useLineOfSightTool } from "../../lib/line-of-sight-store";
 import { getNetcdfCubeState, subscribeNetcdfCube } from "../../lib/netcdf-cube-store";
@@ -88,13 +89,14 @@ import {
   CollaborateDialog,
   LazyDialogMount,
   LineOfSightPanel,
+  NavigationPanel,
   NetcdfCubeWindow,
   OfflineDataPackagePanel,
   RasterSubsetPanel,
+  StreamingLayers,
 } from "./toolbar/LazyDialogs";
 import { ensureOfflineDataPackageProtocol } from "../../lib/offline-data-package-protocol";
 import { TerrainSettingsDialog } from "./TerrainSettingsDialog";
-import { NavigationPanel } from "../navigation/NavigationPanel";
 import { MapContextMenu } from "./MapContextMenu";
 import { KnowledgeCardPanel } from "./KnowledgeCardPanel";
 import { KnowledgeCardConsentDialog } from "./KnowledgeCardConsentDialog";
@@ -121,6 +123,7 @@ import { EmptyCanvasLauncher } from "./EmptyCanvasLauncher";
 import { FloatingActionDock } from "./FloatingActionDock";
 import { DesktopShellDialogs } from "./desktop-shell/DesktopShellDialogs";
 import { serviceUrlParameter } from "../../lib/data-url";
+import { isStreamingLayer } from "../../lib/streaming-layer";
 import { chromeToggle } from "../../lib/layout-params";
 import { projectUrlFromLocation } from "../../lib/project-url";
 import { BottomPanels } from "./BottomPanels";
@@ -178,9 +181,7 @@ import { useTileProtocols } from "../../hooks/desktop-shell/useTileProtocols";
 import { useTranslatedPluginLabels } from "../../hooks/desktop-shell/useTranslatedPluginLabels";
 import { useViewerPluginGuard } from "../../hooks/desktop-shell/useViewerPluginGuard";
 import { useReactiveDataflow } from "../../hooks/desktop-shell/useReactiveDataflow";
-import { useStreamingLayers } from "../../hooks/desktop-shell/useStreamingLayers";
 import { useWarehousePushdown } from "../../hooks/desktop-shell/useWarehousePushdown";
-import { StreamingStatusOverlay } from "./StreamingStatusOverlay";
 
 interface DesktopShellProps {
   layoutOptions: LayoutOptions;
@@ -225,7 +226,6 @@ export function DesktopShell({
 
   useDataUrlFit(dataUrlLoadState, mapControllerRef);
   useReactiveDataflow(mapControllerRef);
-  useStreamingLayers();
 
   const projectHistory = useProjectHistory(mapControllerRef, {
     suppressRecoveryPrompt: layoutOptions.viewer,
@@ -254,6 +254,7 @@ export function DesktopShell({
   }, []);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const layerCount = useAppStore((s) => s.layers.length);
+  const hasStreamingLayers = useAppStore((s) => s.layers.some(isStreamingLayer));
   // Register the Browser as a movable/dockable right panel; its body is portaled
   // into a dedicated content host (below) that the dock slots adopt.
   useRegisterBrowserPanel();
@@ -387,6 +388,7 @@ export function DesktopShell({
   const { openMobileTab } = mobile;
   const lineOfSightOpen = useLineOfSightTool((s) => s.open);
   const cogoOpen = useCogoTool((s) => s.open);
+  const navigationOpen = useNavigationTool((s) => s.open);
   const netcdfCubeOpen = useSyncExternalStore(subscribeNetcdfCube, isNetcdfCubeRead);
   const alongTrackProfileOpen = useSyncExternalStore(
     subscribeAlongTrackProfile,
@@ -878,7 +880,9 @@ export function DesktopShell({
                   {/* Renderer-neutral: these use the store or `MapEngine`, so they
                   stay available on every renderer. */}
                   <MapModeBanner mapControllerRef={mapControllerRef} />
-                  <StreamingStatusOverlay />
+                  <LazyDialogMount open={hasStreamingLayers}>
+                    <StreamingLayers />
+                  </LazyDialogMount>
                   <PixelTimeSeriesControl
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
@@ -951,10 +955,12 @@ export function DesktopShell({
                       mapReadyGeneration={mapReadyGeneration}
                     />
                   </LazyDialogMount>
-                  <NavigationPanel
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
+                  <LazyDialogMount open={navigationOpen}>
+                    <NavigationPanel
+                      mapControllerRef={mapControllerRef}
+                      mapReadyGeneration={mapReadyGeneration}
+                    />
+                  </LazyDialogMount>
                   <KnowledgeCardPanel
                     place={knowledgePlace}
                     lang={wikipediaLang(i18n.language)}

@@ -8,7 +8,7 @@ import {
   isStrokeDashPattern,
 } from "@geolibre/core";
 import { XMLParser } from "fast-xml-parser";
-import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./sld-export";
+import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
 
 const MIN_LAYER_ZOOM = DEFAULT_LAYER_STYLE.minZoom;
 const MAX_LAYER_ZOOM = DEFAULT_LAYER_STYLE.maxZoom;

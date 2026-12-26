@@ -111,4 +111,22 @@ describe("external plugin loading closes credential reads", () => {
       "evaluate seal-second",
     ]);
   });
+
+  // Plugins call it synchronously, so it can't wait for the readers itself.
+  it("loads the style readers that importLayerStyle needs", async () => {
+    // Loading any plugin loads them, so this holds when the test runs alone too.
+    bundleIds = ["style-reader"];
+    await externalPlugins.loadExternalPlugins(new PluginManagerCtor(), [], [], { policy: null });
+    const { useAppStore } = await import("@geolibre/core");
+    const { createPluginLayerStyleActions } =
+      await import("../apps/geolibre-desktop/src/lib/plugin-layer-style");
+    const id = useAppStore
+      .getState()
+      .addGeoJsonLayer("Points", { type: "FeatureCollection", features: [] });
+    assert.deepEqual(createPluginLayerStyleActions().importLayerStyle(id, "not a style"), {
+      ok: false,
+      reason: "invalid",
+      warnings: [],
+    });
+  });
 });

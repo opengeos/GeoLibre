@@ -5,7 +5,7 @@ import {
   type GeoLibreLayer,
   type StacItem,
 } from "@geolibre/core";
-import { getLayerBounds } from "@geolibre/map/headless";
+import { getLayerBounds } from "@geolibre/map/geojson-loader";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { saveTextFileWithFallback } from "./tauri-io";
 import { resolveLayerGeojson, sanitizeExportFileName } from "./vector-export";

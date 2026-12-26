@@ -5,7 +5,7 @@ import {
   ProtocolImageryProvider,
   type DecodedTile,
 } from "./cesium-protocol-imagery";
-import { createLayerSync, type LayerSync } from "./headless";
+import { createLayerSync, type LayerSync } from "./headless-layer-sync";
 import { arcgisVectorStyle } from "./vector-style";
 
 // The MapLibre drape (issue #2284): tile-backed vector layers on the globe.

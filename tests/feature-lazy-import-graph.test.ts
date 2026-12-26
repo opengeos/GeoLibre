@@ -202,6 +202,12 @@ describe("first-view feature import graph", () => {
       wrapper: "LazyDialogMount",
     },
     {
+      implementation: "navigation/NavigationPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "NavigationPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
       implementation: "layout/CollaborateDialog.tsx",
       host: "layout/DesktopShell.tsx",
       component: "CollaborateDialog",
@@ -256,6 +262,12 @@ describe("first-view feature import graph", () => {
       wrapper: "LazyDialogMount",
     },
     {
+      implementation: "layout/StreamingLayers.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "StreamingLayers",
+      wrapper: "LazyDialogMount",
+    },
+    {
       implementation: "panels/AttributeTable.tsx",
       host: "layout/BottomPanels.tsx",
       component: "AttributeTable",
@@ -265,6 +277,18 @@ describe("first-view feature import graph", () => {
       implementation: "panels/BasemapPickerDialog.tsx",
       host: "panels/LayerPanel.tsx",
       component: "BasemapPickerDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/PasteStyleDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "PasteStyleDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/PasteStyleDialog.tsx",
+      host: "panels/style-panel/VectorStylePanel.tsx",
+      component: "PasteStyleDialog",
       wrapper: "LazyDialogMount",
     },
     {
@@ -286,7 +310,7 @@ describe("first-view feature import graph", () => {
       wrapper: "MountWhenOpened",
     },
   ]) {
-    it(`loads ${implementation} only when it opens`, () => {
+    it(`loads ${implementation} only when ${host} opens it`, () => {
       const file = path.join(root, "apps/geolibre-desktop/src/components", implementation);
       assert.ok(existsSync(file));
       assert.equal(firstViewGraph().includes(file), false);
@@ -332,6 +356,7 @@ describe("first-view feature import graph", () => {
     "maplibre-gl-time-slider",
     "@cesium/engine",
     "@strands-agents/sdk",
+    "fast-xml-parser",
     "zod",
   ]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
@@ -349,9 +374,14 @@ describe("first-view feature import graph", () => {
     assert.equal(firstViewGraph().includes(catalog), false);
   });
 
-  for (const file of ["edit-sync/register-backends.ts", "scripting/set-control-visible.ts"]) {
+  for (const file of [
+    "apps/geolibre-desktop/src/lib/edit-sync/register-backends.ts",
+    "apps/geolibre-desktop/src/lib/scripting/set-control-visible.ts",
+    "apps/geolibre-desktop/src/lib/lightweight-html-project.ts",
+    "apps/geolibre-desktop/src/lib/streaming-runtime.ts",
+  ]) {
     it(`keeps ${file} out of the first-view static import graph`, () => {
-      const module = path.join(root, "apps/geolibre-desktop/src/lib", file);
+      const module = path.join(root, file);
       assert.ok(existsSync(module));
       assert.equal(firstViewGraph().includes(module), false);
     });

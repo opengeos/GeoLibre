@@ -254,34 +254,13 @@ export {
   type PMTilesArchiveInfo,
   type PMTilesStoreLayerOptions,
 } from "./pmtiles-layer";
-export {
-  buildMapboxStyle,
-  mapboxStyleToJson,
-  type ExportableLayer,
-  type MapboxStyleExportOptions,
-  type MapboxStyleExportResult,
-} from "./mapbox-style-export";
-export { buildGeoLibreQueryStyle, geoLibreStyleSourceName } from "./query-param-style";
+export { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
+export { geoLibreStyleSourceName } from "./query-style-source-name";
 export {
   applyMapboxStyleImport,
   parseMapboxStyle,
   type MapboxStyleImportResult,
 } from "./mapbox-style-import";
-export {
-  buildSld,
-  OGC_SCALE_DENOMINATOR_AT_ZOOM_0,
-  type SldExportableLayer,
-  type SldExportOptions,
-  type SldExportResult,
-} from "./sld-export";
-export { applySldImport, parseSld, type SldImportResult } from "./sld-import";
-export {
-  buildQml,
-  type QmlExportableLayer,
-  type QmlExportOptions,
-  type QmlExportResult,
-} from "./qml-export";
-export { applyQmlImport, parseQml, type QmlImportResult } from "./qml-import";
 export { loadMarkerSvgImage, markerIconSizeValue, renderMarkerCanvas } from "./markers";
 export {
   isArcGISImageServiceLayer,

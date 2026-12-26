@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type LayerStyle } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
-import {
-  buildSld,
-  OGC_SCALE_DENOMINATOR_AT_ZOOM_0,
-  type SldExportableLayer,
-} from "../packages/map/src/sld-export";
+import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "../packages/map/src/scale-denominator";
+import { buildSld, type SldExportableLayer } from "../packages/map/src/sld-export";
 
 function style(patch: Partial<LayerStyle> = {}): LayerStyle {
   return { ...DEFAULT_LAYER_STYLE, ...patch };

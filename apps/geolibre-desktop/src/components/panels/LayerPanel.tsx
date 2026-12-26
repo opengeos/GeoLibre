@@ -63,12 +63,12 @@ import {
   Separator,
 } from "@geolibre/ui";
 import { Folder, FolderMinus, Layers, PanelLeftOpen, X } from "lucide-react";
-import { PasteStyleDialog } from "./PasteStyleDialog";
 import { participantCanEditLayer } from "../../lib/collab-protocol";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
 import {
   BasemapPickerDialog,
   LazyDialogMount,
+  PasteStyleDialog,
   WarehousePushdownDialog,
 } from "../layout/toolbar/LazyDialogs";
 import { LayerPanelPlaceSearch } from "./LayerPanelPlaceSearch";
@@ -1012,23 +1012,25 @@ export function LayerPanel({
         getMap={() => mapControllerRef.current?.getMap() ?? undefined}
       />
       <RemoveLayerDialog layer={layerPendingRemoval} onClose={() => setLayerPendingRemoval(null)} />
-      <PasteStyleDialog
-        open={pasteStyleLayerId !== null}
-        onOpenChange={(open) => {
-          if (!open) setPasteStyleLayerId(null);
-        }}
-        onApply={(imported) => {
-          if (!pasteStyleLayerId) return;
-          const latest = useAppStore
-            .getState()
-            .layers.find((candidate) => candidate.id === pasteStyleLayerId);
-          // Removed while the box was open — the dialog closes rather than styling a layer that is
-          // no longer there.
-          if (!latest) return;
-          updateLayer(pasteStyleLayerId, { style: imported.apply(latest.style) });
-          actions.noteImportedStyle(pasteStyleLayerId, imported.warnings);
-        }}
-      />
+      <LazyDialogMount open={pasteStyleLayerId !== null}>
+        <PasteStyleDialog
+          open={pasteStyleLayerId !== null}
+          onOpenChange={(open) => {
+            if (!open) setPasteStyleLayerId(null);
+          }}
+          onApply={(imported) => {
+            if (!pasteStyleLayerId) return;
+            const latest = useAppStore
+              .getState()
+              .layers.find((candidate) => candidate.id === pasteStyleLayerId);
+            // Removed while the box was open — the dialog closes rather than styling a layer that is
+            // no longer there.
+            if (!latest) return;
+            updateLayer(pasteStyleLayerId, { style: imported.apply(latest.style) });
+            actions.noteImportedStyle(pasteStyleLayerId, imported.warnings);
+          }}
+        />
+      </LazyDialogMount>
     </aside>
   );
 }

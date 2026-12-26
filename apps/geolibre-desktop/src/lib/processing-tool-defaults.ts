@@ -1,5 +1,5 @@
 import { geoArrowGeometryFamily, resolveLayerGeoArrow, type GeoLibreLayer } from "@geolibre/core";
-import { detectGeometryProfile } from "@geolibre/map/headless";
+import { detectGeometryProfile } from "@geolibre/map/geojson-loader";
 import type { AlgorithmParameter, GeometryFamily, ProcessingAlgorithm } from "@geolibre/processing";
 
 /**

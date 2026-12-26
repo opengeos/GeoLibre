@@ -21,16 +21,7 @@ import {
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
-import {
-  buildMapboxStyle,
-  buildGeoLibreQueryStyle,
-  buildQml,
-  buildSld,
-  mapboxStyleToJson,
-  geoLibreStyleSourceName,
-  type MapEngine,
-} from "@geolibre/map";
-import { importStyleText } from "@geolibre/map/style-import";
+import { geoLibreStyleSourceName, type MapEngine } from "@geolibre/map";
 import { commitPendingAttributeDrafts } from "../../../lib/attribute-draft-commit";
 import { writeLayerEditsToSource } from "../../../lib/batch-layer-save";
 import { isTauri } from "../../../lib/is-tauri";
@@ -482,6 +473,7 @@ export function useLayerActions({
       layer: GeoLibreLayer,
       build: (
         geojson: FeatureCollection | null,
+        exporters: typeof import("@geolibre/map/headless"),
       ) => { text: string; warnings: string[] } | { error: string },
       fileMeta: {
         defaultName: string;
@@ -499,7 +491,7 @@ export function useLayerActions({
           layer,
           mapControllerRef.current?.getMap() ?? undefined,
         );
-        const built = build(geojson ?? null);
+        const built = build(geojson ?? null, await import("@geolibre/map/headless"));
         if ("error" in built) {
           setRefreshStatuses((current) => ({
             ...current,
@@ -542,7 +534,7 @@ export function useLayerActions({
     (layer: GeoLibreLayer) =>
       exportLayerStyle(
         layer,
-        (geojson) => {
+        (geojson, exporters) => {
           if (!geojson) {
             // A source-backed (Add Vector Layer) layer whose features are not
             // readable yet is usually a not-yet-ready map source; the Mapbox
@@ -554,8 +546,8 @@ export function useLayerActions({
                   : t("layers.exportStyleNeedsFeatures"),
             };
           }
-          const result = buildMapboxStyle(layer, geojson);
-          return { text: mapboxStyleToJson(result), warnings: result.warnings };
+          const result = exporters.buildMapboxStyle(layer, geojson);
+          return { text: exporters.mapboxStyleToJson(result), warnings: result.warnings };
         },
         {
           defaultName: `${sanitizeExportFileName(layer.name)}.style.json`,
@@ -579,7 +571,7 @@ export function useLayerActions({
     (layer: GeoLibreLayer) =>
       exportLayerStyle(
         layer,
-        (geojson) => {
+        (geojson, exporters) => {
           if (!geojson) {
             return {
               error:
@@ -588,8 +580,8 @@ export function useLayerActions({
                   : t("layers.exportStyleNeedsFeatures"),
             };
           }
-          const result = buildGeoLibreQueryStyle(layer, geojson);
-          return { text: mapboxStyleToJson(result), warnings: result.warnings };
+          const result = exporters.buildGeoLibreQueryStyle(layer, geojson);
+          return { text: exporters.mapboxStyleToJson(result), warnings: result.warnings };
         },
         {
           defaultName: `${sanitizeExportFileName(
@@ -616,8 +608,8 @@ export function useLayerActions({
     (layer: GeoLibreLayer) =>
       exportLayerStyle(
         layer,
-        (geojson) => {
-          const result = buildSld(layer, geojson);
+        (geojson, exporters) => {
+          const result = exporters.buildSld(layer, geojson);
           return { text: result.sld, warnings: result.warnings };
         },
         {
@@ -642,8 +634,8 @@ export function useLayerActions({
     (layer: GeoLibreLayer) =>
       exportLayerStyle(
         layer,
-        (geojson) => {
-          const result = buildQml(layer, geojson);
+        (geojson, exporters) => {
+          const result = exporters.buildQml(layer, geojson);
           return { text: result.qml, warnings: result.warnings };
         },
         {
@@ -683,6 +675,7 @@ export function useLayerActions({
 
   const handleImportStyle = useCallback(
     async (layer: GeoLibreLayer) => {
+      const importProjectLoadCount = useAppStore.getState().projectLoadCount;
       clearRefreshStatusTimer(layer.id);
       const fail = (message: string) => {
         setRefreshStatuses((current) => ({
@@ -711,7 +704,10 @@ export function useLayerActions({
         // still parsed and surfaces an "invalid" error rather than a silent
         // no-op that looks like a cancel.
         if (!picked || picked.text === undefined) return;
+        if (useAppStore.getState().projectLoadCount !== importProjectLoadCount) return;
 
+        const { importStyleText } = await import("@geolibre/map/style-import");
+        if (useAppStore.getState().projectLoadCount !== importProjectLoadCount) return;
         const imported = importStyleText(picked.text);
         if (!imported.ok) {
           fail(importedStyleErrorMessage(t, imported));
@@ -729,6 +725,7 @@ export function useLayerActions({
         });
         noteImportedStyle(layer.id, imported.warnings);
       } catch (error) {
+        if (useAppStore.getState().projectLoadCount !== importProjectLoadCount) return;
         fail(error instanceof Error ? error.message : t("layers.importStyleError"));
       }
     },

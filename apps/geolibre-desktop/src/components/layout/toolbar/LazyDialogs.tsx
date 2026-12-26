@@ -141,6 +141,11 @@ export const ManagePluginsDialog = lazy(() =>
     import("../ManagePluginsDialog").then((m) => m.ManagePluginsDialog),
   ),
 );
+export const NavigationPanel = lazy(() =>
+  loadLazyDialog("NavigationPanel", () =>
+    import("../../navigation/NavigationPanel").then((m) => m.NavigationPanel),
+  ),
+);
 export const NetcdfCubeWindow = lazy(() =>
   loadLazyDialog("NetcdfCubeWindow", () =>
     import("../NetcdfCubeWindow").then((m) => m.NetcdfCubeWindow),
@@ -238,6 +243,16 @@ export const StoryMapPresenter = lazy(() =>
     "StoryMapPresenter",
     () => import("../../storymap/StoryMapPresenter").then((m) => m.StoryMapPresenter),
     EndPresentation,
+  ),
+);
+export const PasteStyleDialog = lazy(() =>
+  loadLazyDialog("PasteStyleDialog", () =>
+    import("../../panels/PasteStyleDialog").then((m) => m.PasteStyleDialog),
+  ),
+);
+export const StreamingLayers = lazy(() =>
+  loadLazyDialog("StreamingLayers", () =>
+    import("../StreamingLayers").then((m) => m.StreamingLayers),
   ),
 );
 export const WarehousePushdownDialog = lazy(() =>
