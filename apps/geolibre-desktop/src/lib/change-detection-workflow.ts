@@ -7,8 +7,8 @@
 import {
   computeClassTransitionMatrix,
   computeSpectralChangeStats,
-  earthAreaToBody,
   extractChangePolygons,
+  latLonBoxArea,
   type ClassTransitionMatrix,
   type SpectralChangeStats,
 } from "@geolibre/core";
@@ -22,7 +22,8 @@ export interface ContinuousChangeDetectionResult {
   readonly width: number;
   readonly height: number;
   readonly bounds: BoundsTuple;
-  readonly cellAreaSqm: number;
+  /** Area of a cell in each row, from the north. */
+  readonly cellAreasSqm: Float64Array;
 }
 
 export interface ClassTransitionWorkflowResult {
@@ -30,7 +31,8 @@ export interface ClassTransitionWorkflowResult {
   readonly width: number;
   readonly height: number;
   readonly bounds: BoundsTuple;
-  readonly cellAreaSqm: number;
+  /** Area of a cell in each row, from the north. */
+  readonly cellAreasSqm: Float64Array;
 }
 
 function walkPositions(geometry: Geometry | null, visit: (pos: Position) => void): void {
@@ -127,19 +129,18 @@ export function extractNumericFields(features: ReadonlyArray<Feature<Geometry | 
   return [...numeric].sort();
 }
 
-/** Approximate single-pixel area on the active body in square meters, at the bbox mid-latitude. */
-export function computeApproximateCellAreaSqm(
+/** Area of a grid cell in each row on the active body, in square meters, from the north. */
+export function computeCellAreasSqm(
   bounds: BoundsTuple,
   width: number,
   height: number,
-): number {
+): Float64Array {
   const [west, south, east, north] = bounds;
-  const midLatRad = (((south + north) / 2) * Math.PI) / 180;
-  const metersPerDegLat = 111_320;
-  const metersPerDegLng = Math.max(1, Math.cos(midLatRad) * 111_320);
-  const cellW = (Math.abs(east - west) / Math.max(1, width)) * metersPerDegLng;
-  const cellH = (Math.abs(north - south) / Math.max(1, height)) * metersPerDegLat;
-  return Math.max(1, earthAreaToBody(cellW * cellH));
+  const latAt = (row: number): number => north - (row / height) * (north - south);
+  return Float64Array.from(
+    { length: height },
+    (_, row) => latLonBoxArea(west, latAt(row + 1), east, latAt(row)) / width,
+  );
 }
 
 const MAX_RASTERIZE_CELL_CHECKS = 2_000_000;
@@ -434,17 +435,17 @@ export function runContinuousChangeDetection(options: {
     bounds,
     "continuous",
   );
-  const cellAreaSqm = computeApproximateCellAreaSqm(bounds, size, size);
+  const cellAreasSqm = computeCellAreasSqm(bounds, size, size);
   const stats = computeSpectralChangeStats(beforeGrid, afterGrid, {
     threshold: options.threshold,
     nodata: options.nodata,
-    cellAreaSqm,
+    cellAreaSqm: cellAreasSqm,
   });
   const polygons = extractChangePolygons(stats.mask, stats.delta, size, size, bounds, {
     minClusterPixels: options.minClusterPixels ?? 1,
-    cellAreaSqm,
+    cellAreaSqm: cellAreasSqm,
   });
-  return { stats, polygons, width: size, height: size, bounds, cellAreaSqm };
+  return { stats, polygons, width: size, height: size, bounds, cellAreasSqm };
 }
 
 /**
@@ -481,13 +482,13 @@ export function runClassTransitionAnalysis(options: {
     bounds,
     "discrete",
   );
-  const cellAreaSqm = computeApproximateCellAreaSqm(bounds, size, size);
+  const cellAreasSqm = computeCellAreasSqm(bounds, size, size);
   const beforeNums: number[] = Array.from(beforeGrid);
   const afterNums: number[] = Array.from(afterGrid);
   const matrix = computeClassTransitionMatrix(beforeNums, afterNums, {
     nodata: options.nodata,
-    cellAreaSqm,
+    cellAreaSqm: cellAreasSqm,
     classLabels: options.classLabels,
   });
-  return { matrix, width: size, height: size, bounds, cellAreaSqm };
+  return { matrix, width: size, height: size, bounds, cellAreasSqm };
 }
