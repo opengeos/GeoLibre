@@ -1,4 +1,5 @@
 import {
+  earthAreaToBody,
   type GeoLibreLayer,
   getVectorColorRamp,
   interpolateColors,
@@ -265,15 +266,16 @@ const GT_MODEL_TYPE_PROJECTED = 1;
 const GT_MODEL_TYPE_GEOGRAPHIC = 2;
 const LINEAR_UNIT_METER = 9001;
 
-/** Meters per degree of latitude / of longitude at the equator (WGS84 mean). */
+/** Meters on Earth per degree of latitude / of longitude at the equator (WGS84 mean). */
 const METERS_PER_DEG_LAT = 111132;
 const METERS_PER_DEG_LON = 111320;
 
 /**
  * Approximate area of one pixel in square meters, from the raster's
  * georeferencing. Projected rasters in meters use the resolution directly;
- * geographic rasters scale degrees by the raster's center latitude. Other or
- * unknown units return null (the table then shows counts without areas).
+ * geographic rasters scale degrees by the raster's center latitude, on the
+ * active body. Other or unknown units return null (the table then shows counts
+ * without areas).
  *
  * @param info - The raster's resolution, origin Y, height, GeoKeys and south-up
  *   flag (the fields `readRasterData` provides): `resY` is positive, `originY`
@@ -300,7 +302,7 @@ export function pixelAreaSquareMeters(info: {
     const centerLat = info.flipY ? info.originY + halfSpan : info.originY - halfSpan;
     if (!Number.isFinite(centerLat) || Math.abs(centerLat) > 90) return null;
     const metersPerDegLon = METERS_PER_DEG_LON * Math.cos((centerLat * Math.PI) / 180);
-    return Math.abs(info.resX * metersPerDegLon * info.resY * METERS_PER_DEG_LAT);
+    return earthAreaToBody(Math.abs(info.resX * metersPerDegLon * info.resY * METERS_PER_DEG_LAT));
   }
   return null;
 }

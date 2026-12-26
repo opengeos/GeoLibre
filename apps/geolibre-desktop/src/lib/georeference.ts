@@ -12,6 +12,8 @@
  * (which need true raster resampling) are a rasterio-sidecar follow-up.
  */
 
+import { getActiveMeanRadiusMeters } from "@geolibre/core";
+
 /** A ground control point: image pixel (px, py) ↔ map coordinate (lng, lat). */
 export interface GCP {
   px: number;
@@ -162,9 +164,9 @@ export function imageCornersToMap(
   };
 }
 
-/** Great-circle distance between two lng/lat points, in metres. */
+/** Great-circle distance between two lng/lat points, in metres on the active body. */
 export function haversineMeters(a: LngLat, b: LngLat): number {
-  const R = 6371008.8; // mean Earth radius (metres)
+  const R = getActiveMeanRadiusMeters();
   const toRad = Math.PI / 180;
   const dLat = (b[1] - a[1]) * toRad;
   const dLng = (b[0] - a[0]) * toRad;
