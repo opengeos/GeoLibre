@@ -22,7 +22,6 @@ import {
   isExportDataAllowed,
 } from "../../lib/geojson-zip-export";
 import { buildProjectHtml, viewerChromeParams } from "../../lib/html-export";
-import { buildProjectLightweightHtml } from "../../lib/lightweight-html-project";
 import { isLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { pickLayerStylesFile } from "../../lib/layer-style-files";
 import { notify } from "../../lib/notify";
@@ -188,6 +187,7 @@ export function useProjectExports({
         if (chosen === null) return false;
         defaultName = ensureHtmlFileName(chosen, slug);
       }
+      const { buildProjectLightweightHtml } = await import("../../lib/lightweight-html-project");
       const { project, defaultProjectName } = await buildEmbeddedProject(projectName);
       if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
       const { html, skippedLayers, unclusteredLayers } = await buildProjectLightweightHtml(

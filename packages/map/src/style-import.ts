@@ -21,7 +21,10 @@ import { applySldImport, parseSld } from "./sld-import";
 import { applyQmlImport, parseQml } from "./qml-import";
 import { applyLyrxImport, isLyrxDocument, parseLyrx } from "./lyrx-import";
 
-export { qgisLengthToPixels } from "./qml-import";
+// Exported here and not from the index, whose first-view importers would load
+// `fast-xml-parser` with them.
+export { applyQmlImport, parseQml, qgisLengthToPixels } from "./qml-import";
+export { applySldImport, parseSld } from "./sld-import";
 export {
   cimColor,
   cimSymbolLayerEnabled,

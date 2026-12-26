@@ -50,7 +50,6 @@ import { createAppAPI } from "../../hooks/usePlugins";
 import { buildModelToolCatalog } from "../model-tool-catalog";
 import { buildProjectSnapshot } from "../build-project-snapshot";
 import { withIdentifyTarget } from "../lightweight-html-export";
-import { buildProjectLightweightHtml } from "../lightweight-html-project";
 import { buildSelfContainedLayers } from "../self-contained-layers";
 import { setControlVisible } from "./set-control-visible";
 import { getScriptIdentify, setScriptIdentify } from "./ui-controls";
@@ -951,6 +950,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
     // The lightweight HTML page of the current project (Project > Export >
     // Export as lightweight HTML), for Python's `to_html(mode="maplibre")`.
     toLightweightHtml: async (params) => {
+      const { buildProjectLightweightHtml } = await import("../lightweight-html-project");
       // The same self-contained layers the menu exports: a plain snapshot
       // leaves out fetched URL GeoJSON and desktop file references, as a save
       // does, and the page would then skip layers the map shows.

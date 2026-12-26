@@ -1,6 +1,22 @@
 import { isStyleLibraryTargetLayer, useAppStore } from "@geolibre/core";
-import { importStyleText } from "@geolibre/map/style-import";
 import type { GeoLibreImportLayerStyleResult } from "@geolibre/plugins";
+
+type StyleReader = typeof import("@geolibre/map/style-import");
+
+let importStyleText: StyleReader["importStyleText"] | null = null;
+
+/**
+ * Loads the style readers `importLayerStyle` needs, which only an external
+ * plugin uses. A failure is left for that call to report: the plugin may never
+ * import a style, so it is no reason to refuse the plugin.
+ */
+export async function loadPluginStyleReader(): Promise<void> {
+  try {
+    importStyleText ??= (await import("@geolibre/map/style-import")).importStyleText;
+  } catch (error) {
+    console.error("Failed to load the layer style readers", error);
+  }
+}
 
 /**
  * The layer-style half of the external plugin API: dress a layer with a style
@@ -12,7 +28,7 @@ import type { GeoLibreImportLayerStyleResult } from "@geolibre/plugins";
  * the entire built-in plugin registry, so a unit test reaching this through
  * `createAppAPI` would have to stub `maplibre-gl`, `window`, and
  * `localStorage`. This needs only the store and the pure style readers of
- * `@geolibre/map/style-import`.
+ * `@geolibre/map/style-import`, once {@link loadPluginStyleReader} has loaded them.
  */
 export function createPluginLayerStyleActions() {
   return {
@@ -25,6 +41,7 @@ export function createPluginLayerStyleActions() {
       if (!isStyleLibraryTargetLayer(layer.type)) {
         return { ok: false, reason: "unsupported-layer", warnings: [] };
       }
+      if (!importStyleText) throw new Error("The layer style readers could not be loaded");
       const imported = importStyleText(text);
       if (!imported.ok) return { ok: false, reason: imported.reason, warnings: imported.warnings };
       // Merged onto the layer's current style, as the Layers panel import does,
