@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { useAppStore } from "@geolibre/core";
 import { StreamingLayerController } from "../packages/map/src/streaming-controller";
 import {
   approveStreamAutoConnect,
@@ -259,6 +260,19 @@ describe("streaming-runtime", () => {
       false,
     );
     clearStreamAutoConnectApprovals();
+    assert.equal(isStreamAutoConnectApproved("layer-1", config), false);
+  });
+
+  it("invalidates stream auto-connect approvals when switching projects", () => {
+    const config = {
+      protocol: "websocket" as const,
+      url: "wss://stream.example.com/live",
+    };
+    useAppStore.getState().newProject({ name: "Project A" });
+    approveStreamAutoConnect("layer-1", config);
+    assert.equal(isStreamAutoConnectApproved("layer-1", config), true);
+
+    useAppStore.getState().newProject({ name: "Project B" });
     assert.equal(isStreamAutoConnectApproved("layer-1", config), false);
   });
 

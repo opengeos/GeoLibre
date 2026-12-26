@@ -675,6 +675,7 @@ export function useLayerActions({
 
   const handleImportStyle = useCallback(
     async (layer: GeoLibreLayer) => {
+      const importProjectGeneration = useAppStore.getState().projectGeneration;
       clearRefreshStatusTimer(layer.id);
       const fail = (message: string) => {
         setRefreshStatuses((current) => ({
@@ -703,8 +704,10 @@ export function useLayerActions({
         // still parsed and surfaces an "invalid" error rather than a silent
         // no-op that looks like a cancel.
         if (!picked || picked.text === undefined) return;
+        if (useAppStore.getState().projectGeneration !== importProjectGeneration) return;
 
         const { importStyleText } = await import("@geolibre/map/style-import");
+        if (useAppStore.getState().projectGeneration !== importProjectGeneration) return;
         const imported = importStyleText(picked.text);
         if (!imported.ok) {
           fail(importedStyleErrorMessage(t, imported));
@@ -722,6 +725,7 @@ export function useLayerActions({
         });
         noteImportedStyle(layer.id, imported.warnings);
       } catch (error) {
+        if (useAppStore.getState().projectGeneration !== importProjectGeneration) return;
         fail(error instanceof Error ? error.message : t("layers.importStyleError"));
       }
     },
