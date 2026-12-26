@@ -8,14 +8,22 @@ export function useEditOutboxRunner(): void {
   useEffect(() => {
     let stop: (() => void) | null = null;
     let cancelled = false;
-    void Promise.all([
-      import("../lib/edit-sync/register-backends"),
-      import("../lib/edit-sync/edit-outbox-runner"),
-    ]).then(([backends, runner]) => {
-      if (cancelled) return;
-      backends.ensureEditSyncBackends();
-      stop = runner.startEditOutboxRunner();
-    });
+    // Load independently so a failed backend chunk does not stop the outbox
+    // runner itself from starting (#3530, #4110).
+    void import("../lib/edit-sync/register-backends")
+      .then((backends) => {
+        if (!cancelled) backends.ensureEditSyncBackends();
+      })
+      .catch((error) => {
+        console.warn("[GeoLibre] could not load the edit sync backends", error);
+      });
+    void import("../lib/edit-sync/edit-outbox-runner")
+      .then((runner) => {
+        if (!cancelled) stop = runner.startEditOutboxRunner();
+      })
+      .catch((error) => {
+        console.warn("[GeoLibre] could not start the edit outbox runner", error);
+      });
     return () => {
       cancelled = true;
       stop?.();

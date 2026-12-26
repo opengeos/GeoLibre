@@ -69,24 +69,31 @@ import { QuickAnalysisBanner } from "./QuickAnalysisBanner";
 import { PixelTimeSeriesControl } from "./PixelTimeSeriesControl";
 import { NetcdfSampleMarkers } from "./NetcdfSampleMarkers";
 import { NetcdfCubeSetupDialog } from "./NetcdfCubeSetupDialog";
-import { NetcdfCubeWindow } from "./NetcdfCubeWindow";
 import { NetcdfProfileWindow } from "./NetcdfProfileWindow";
-import { AlongTrackProfileWindow } from "./AlongTrackProfileWindow";
+import {
+  getAlongTrackProfileLayerId,
+  subscribeAlongTrackProfile,
+} from "../../lib/along-track-profile-store";
+import { useCogoTool } from "../../lib/cogo-store";
 import { hasElevationConsent } from "../../lib/elevation-consent";
+import { useLineOfSightTool } from "../../lib/line-of-sight-store";
+import { getNetcdfCubeState, subscribeNetcdfCube } from "../../lib/netcdf-cube-store";
 import { FloorPickerPanel } from "../floor-picker/FloorPickerPanel";
 import { MapLegendPanel } from "../legend/MapLegendPanel";
 import { OverviewMapPanel } from "./OverviewMapPanel";
 import {
+  AlongTrackProfileWindow,
   BasemapExtractPanel,
+  CogoTracePanel,
   CollaborateDialog,
   LazyDialogMount,
+  LineOfSightPanel,
+  NetcdfCubeWindow,
   OfflineDataPackagePanel,
   RasterSubsetPanel,
 } from "./toolbar/LazyDialogs";
 import { ensureOfflineDataPackageProtocol } from "../../lib/offline-data-package-protocol";
 import { TerrainSettingsDialog } from "./TerrainSettingsDialog";
-import { LineOfSightPanel } from "./LineOfSightPanel";
-import { CogoTracePanel } from "./CogoTracePanel";
 import { NavigationPanel } from "../navigation/NavigationPanel";
 import { MapContextMenu } from "./MapContextMenu";
 import { KnowledgeCardPanel } from "./KnowledgeCardPanel";
@@ -186,6 +193,15 @@ interface DesktopShellProps {
   onToggleThemeMode: () => void;
   onMapReady?: (app: ReturnType<typeof createAppAPI>) => void;
 }
+
+/** Whether the NetCDF cube window has a cube to read or show. */
+const isNetcdfCubeRead = () => {
+  const { layerId, readToken } = getNetcdfCubeState();
+  return layerId !== null && readToken !== 0;
+};
+
+/** Whether a footprint layer is charted. */
+const isAlongTrackProfileOpen = () => getAlongTrackProfileLayerId() !== null;
 
 export function DesktopShell({
   layoutOptions,
@@ -369,6 +385,13 @@ export function DesktopShell({
   );
   const mobile = useMobileShellState(mobileShell);
   const { openMobileTab } = mobile;
+  const lineOfSightOpen = useLineOfSightTool((s) => s.open);
+  const cogoOpen = useCogoTool((s) => s.open);
+  const netcdfCubeOpen = useSyncExternalStore(subscribeNetcdfCube, isNetcdfCubeRead);
+  const alongTrackProfileOpen = useSyncExternalStore(
+    subscribeAlongTrackProfile,
+    isAlongTrackProfileOpen,
+  );
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
 
@@ -869,7 +892,9 @@ export function DesktopShell({
                   gives it no context. Sharing the map's boundary would turn a
                   failure to draw one panel into the loss of the whole map. */}
                   <SilentErrorBoundary label="NetCDF 3D cube">
-                    <NetcdfCubeWindow mapControllerRef={mapControllerRef} />
+                    <LazyDialogMount open={netcdfCubeOpen}>
+                      <NetcdfCubeWindow mapControllerRef={mapControllerRef} />
+                    </LazyDialogMount>
                   </SilentErrorBoundary>
                   <NetcdfCubeSetupDialog mapControllerRef={mapControllerRef} />
                   <RemoteCursorsOverlay
@@ -914,14 +939,18 @@ export function DesktopShell({
                     mapReadyGeneration={mapReadyGeneration}
                     onExplorePlace={handleExplorePlace}
                   />
-                  <LineOfSightPanel
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
-                  <CogoTracePanel
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
+                  <LazyDialogMount open={lineOfSightOpen}>
+                    <LineOfSightPanel
+                      mapControllerRef={mapControllerRef}
+                      mapReadyGeneration={mapReadyGeneration}
+                    />
+                  </LazyDialogMount>
+                  <LazyDialogMount open={cogoOpen}>
+                    <CogoTracePanel
+                      mapControllerRef={mapControllerRef}
+                      mapReadyGeneration={mapReadyGeneration}
+                    />
+                  </LazyDialogMount>
                   <NavigationPanel
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
@@ -1036,7 +1065,9 @@ export function DesktopShell({
                   />
                   <QuickAnalysisBanner />
                   <NetcdfProfileWindow />
-                  <AlongTrackProfileWindow mapControllerRef={mapControllerRef} />
+                  <LazyDialogMount open={alongTrackProfileOpen}>
+                    <AlongTrackProfileWindow mapControllerRef={mapControllerRef} />
+                  </LazyDialogMount>
                   <MountWhenOpened isOpen={(ui) => ui.styleManagerOpen}>
                     <Suspense fallback={null}>
                       <StyleManagerPanel />
