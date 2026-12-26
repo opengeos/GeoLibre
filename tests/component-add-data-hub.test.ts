@@ -200,6 +200,34 @@ describe("AddDataHubDialog", () => {
     });
   });
 
+  it("opens the delimited text form on a pasted Google Sheets link", () => {
+    const forms: unknown[] = [];
+    const onOpenAddData = (event: Event) => {
+      const { kind, url } = (event as CustomEvent<OpenAddDataDetail>).detail;
+      forms.push({ kind, url });
+    };
+    window.addEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
+    try {
+      renderHub();
+      const pasted = "https://docs.google.com/spreadsheets/d/1ExampleSheet_id/edit?gid=42#gid=42";
+      openHub(pasted);
+      assert.ok(screen.getByText(en.addDataHub.reason.googleSheets));
+      // The link people know, not the CSV address behind it.
+      assert.ok(screen.getByText(pasted));
+      fireEvent.click(openButton());
+      // So does a plain CSV link, which the form used to open without.
+      const csv = "https://data.example.com/stations.csv";
+      openHub(csv);
+      fireEvent.click(openButton());
+      assert.deepEqual(forms, [
+        { kind: "delimited-text", url: pasted },
+        { kind: "delimited-text", url: csv },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
+    }
+  });
+
   it("hands the other choices the URL as pasted, token included", () => {
     const forms: unknown[] = [];
     const onOpenAddData = (event: Event) => {

@@ -166,35 +166,59 @@ export function startupLayerIds(project: GeoLibreProject): Set<string> {
   return new Set(project.layers.map((layer) => layer.id).filter((id) => ids.has(id)));
 }
 
+/** Result returned by a startup layer feature fetcher. */
+export type StartupLayerFetchResult =
+  | GeoLibreLayer["geojson"]
+  | {
+      geojson: GeoLibreLayer["geojson"];
+      featureCount?: number;
+      metadata?: Record<string, unknown>;
+    };
+
 /**
  * Fetch the features of the layers a layers file added without them (GeoJSON
  * layers loaded from a URL). Each result lands only while the same workspace is
- * open, a workspace that was clean stays clean, and the fetch records no undo
- * step: the user did not edit it.
+ * open and the layer still needs its initial fetch, a workspace that was clean
+ * stays clean, and the fetch records no undo step: the user did not edit it.
  *
  * @param needsFetch - Whether a store layer is one to fetch.
- * @param fetchFeatures - Fetches a layer's features.
+ * @param fetchFeatures - Fetches a layer's features (and optional updated metadata).
  * @returns Resolves once every fetch has settled.
  */
 export async function fetchStartupLayerFeatures(
   needsFetch: (layer: GeoLibreLayer) => boolean,
-  fetchFeatures: (layer: GeoLibreLayer) => Promise<GeoLibreLayer["geojson"]>,
+  fetchFeatures: (layer: GeoLibreLayer) => Promise<StartupLayerFetchResult>,
 ): Promise<void> {
   const generation = useAppStore.getState().projectGeneration;
   const pending = useAppStore.getState().layers.filter(needsFetch);
   await Promise.all(
     pending.map(async (layer) => {
       try {
-        const geojson = await fetchFeatures(layer);
+        const fetched = await fetchFeatures(layer);
         const state = useAppStore.getState();
         if (state.projectGeneration !== generation) return;
-        if (!state.layers.some((entry) => entry.id === layer.id)) return;
+        const latest = state.layers.find((entry) => entry.id === layer.id);
+        // Decline to write if a newer refresh already populated the layer.
+        if (!latest || !needsFetch(latest)) return;
+        const patch: Partial<GeoLibreLayer> =
+          fetched && typeof fetched === "object" && "geojson" in fetched
+            ? {
+                geojson: fetched.geojson,
+                metadata: {
+                  ...latest.metadata,
+                  ...(fetched.featureCount !== undefined
+                    ? { featureCount: fetched.featureCount }
+                    : {}),
+                  ...fetched.metadata,
+                },
+              }
+            : { geojson: fetched };
         const wasDirty = state.isDirty;
         // Not an undo step: undo must not take the fetched features back out.
         // The dirty flag is put back in the same synchronous turn, before any
         // render or debounced subscriber (autosave) reads it.
         withoutHistory(() => {
-          state.updateLayer(layer.id, { geojson });
+          state.updateLayer(layer.id, patch);
           if (!wasDirty) useAppStore.setState({ isDirty: false });
         });
       } catch (error) {
@@ -237,6 +261,6 @@ function needsStartupFetch(layer: GeoLibreLayer): boolean {
 export function fetchStartupLayerData(layerIds: ReadonlySet<string>): Promise<void> {
   return fetchStartupLayerFeatures(
     (layer) => layerIds.has(layer.id) && needsStartupFetch(layer),
-    async (layer) => (await refreshGeoJsonLayer(layer)).geojson,
+    (layer) => refreshGeoJsonLayer(layer),
   );
 }

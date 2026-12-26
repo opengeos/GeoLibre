@@ -11,6 +11,7 @@ import {
   withoutUrlTokenParams,
 } from "@geolibre/core";
 import type { AddDataKind } from "../components/layout/add-data/types";
+import { googleSheetsCsvUrl } from "./google-sheets";
 
 /**
  * An Add Data source kind, or the id of an Add Data menu entry that opens its
@@ -70,6 +71,7 @@ export interface SniffedUrlMatch {
     | "streamingSensorThings"
     | "vectorFile"
     | "delimitedText"
+    | "googleSheets"
     | "gpx"
     | "video"
     | "pointCloud"
@@ -362,6 +364,18 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       normalizedUrl: trimmed,
       reasonKey: "csw",
       alternatives: ["stac"],
+    };
+  }
+
+  // 3b. Google Sheets, whose rows are read as CSV whichever page of the sheet
+  // the link opens. The form gets the link as pasted and finds the CSV itself.
+  if (googleSheetsCsvUrl(trimmed)) {
+    return {
+      kind: "delimited-text",
+      confidence: "high",
+      normalizedUrl: trimmed,
+      reasonKey: "googleSheets",
+      alternatives: [],
     };
   }
 

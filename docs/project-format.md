@@ -524,9 +524,9 @@ authentication, and use database roles/grants whenever a user holds a direct
 libpq DSN (the sidecar accepts the connection string from the client and holds
 no database credentials of its own).
 
-For WFS GetFeature and GeoJSON URL layers, `metadata.refresh` can persist an
-optional auto-refresh interval. `intervalMs` can be any positive interval in
-milliseconds:
+For WFS GetFeature, GeoJSON URL, and delimited text URL layers,
+`metadata.refresh` can persist an optional auto-refresh interval. `intervalMs`
+can be any positive interval in milliseconds:
 
 ```json
 {

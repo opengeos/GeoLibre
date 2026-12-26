@@ -74,13 +74,7 @@ import type { AddLayerHandlers } from "./toolbar/constants";
 type CatalogOnlyTarget = "geoparquet" | "flatgeobuf" | "spaceborne-lidar" | "duckdb";
 
 /** Add Data dialog forms that open empty, with no way to hand them a URL. */
-const FORMS_OPEN_EMPTY: readonly AddDataKind[] = [
-  "gpx",
-  "georss",
-  "delimited-text",
-  "video",
-  "cityjson",
-];
+const FORMS_OPEN_EMPTY: readonly AddDataKind[] = ["gpx", "georss", "video", "cityjson"];
 
 export type AddLocalFilePathHandler = (
   path: string,
@@ -513,7 +507,7 @@ export function AddDataHubDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="relative">
             <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
