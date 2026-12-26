@@ -1,3 +1,4 @@
+import { getActiveEllipsoid, latLonBoxArea, type Ellipsoid } from "@geolibre/core/worker-safe";
 import type { RasterData } from "./raster-client";
 import { assertSameGrid } from "./raster-change";
 import { rasterEpsg, toNorthUp } from "./raster-geo";
@@ -14,21 +15,18 @@ import { rasterEpsg, toNorthUp } from "./raster-geo";
  * reference is higher and the hole must be **filled**. Volumes are the depths
  * times each cell's ground area, summed separately for cut and fill.
  *
- * Cell areas are ground areas. A projected raster's cell size is converted
- * from its linear unit to metres and then corrected by the projection's own
- * area distortion, measured through its inverse projection on the WGS84
- * ellipsoid ({@link projectedAreaScale}); that covers UTM's 0.1%, Mercator's
- * `sec²φ`, false origins and scale factors alike. A geographic (degree)
- * raster gets a per-row spherical area, since a degree of longitude shrinks
- * toward the poles. Elevations can be metres or feet; volumes are always
- * reported in cubic metres.
+ * Cell areas are ground areas on the active body. A projected raster's cell
+ * size is converted from its linear unit to metres and then corrected by the
+ * projection's own area distortion, measured through its inverse projection on
+ * the body's ellipsoid ({@link projectedAreaScale}); that covers UTM's 0.1%,
+ * Mercator's `sec²φ`, false origins and scale factors alike. A geographic
+ * (degree) raster gets the ellipsoid's area for each row, since a degree of
+ * longitude shrinks toward the poles. Elevations can be metres or feet; volumes
+ * are always reported in cubic metres.
  */
 
 /** NoData written to the difference raster. */
 export const CUT_FILL_NODATA = Number.NaN;
-
-/** Authalic (equal-area) radius of the WGS84 ellipsoid, in metres. */
-export const AUTHALIC_EARTH_RADIUS_METERS = 6_371_007.181;
 
 /** Metres per elevation unit, keyed by the `z_units` parameter. */
 export const ELEVATION_UNIT_METERS: Record<string, number> = {
@@ -127,10 +125,6 @@ const WEB_MERCATOR_EPSG = new Set([3857, 3785, 900913, 102100, 102113]);
 /** Sphere radius Web Mercator projects onto, in metres. */
 const WEB_MERCATOR_RADIUS = 6_378_137;
 
-/** WGS84 semi-major axis and first eccentricity squared. */
-const WGS84_A = 6_378_137;
-const WGS84_E2 = 0.00669437999014;
-
 /** An inverse projection: map coordinates to `[lon, lat]` in degrees. */
 export type InverseProjection = (coord: [number, number]) => [number, number];
 
@@ -142,13 +136,19 @@ export type InverseProjection = (coord: [number, number]) => [number, number];
  * conformal grids by a few percent away from their standard parallels, and
  * Mercator by `sec²φ`. Rather than special-case each, a cell-sized step is
  * inverse-projected at the nodes of a coarse lattice (at most 65 x 65) and its
- * ground area measured on the WGS84 ellipsoid (meridional radius `M` and prime
- * vertical radius `N`). Cells take the bilinear blend of the surrounding
+ * ground area measured on the active body's ellipsoid (meridional radius `M`
+ * and prime vertical radius `N`). Cells take the bilinear blend of the surrounding
  * nodes; the ratio varies smoothly, so the blend is far finer than a cell.
+ *
+ * Measuring on the active project body (rather than the raster's GeoKeys) is
+ * intentional: planetary rasters are often tagged as EPSG:4326 or EPSG:3857, so
+ * their own GeoKeys name Earth while the project selects the Moon or Mars.
+ * Rasters in a planetary map projection expect the project body to match.
  *
  * @param raster - A north-up projected raster.
  * @param inverse - Map coordinates (CRS units) to `[lon, lat]` degrees.
  * @param metersPerUnit - Metres per horizontal unit.
+ * @param ellipsoid - Body ellipsoid to measure on (defaults to the active body).
  * @returns `scaleAt(row, col)`, the ground-to-map area ratio for that cell,
  *   and `failedNodes`, how many lattice nodes could not be inverse-projected
  *   (their neighbourhood falls back to no correction).
@@ -157,6 +157,7 @@ export function projectedAreaScale(
   raster: RasterData,
   inverse: InverseProjection,
   metersPerUnit: number,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
 ): { scaleAt: (row: number, col: number) => number; failedNodes: number } {
   const nodesX = Math.min(65, raster.width + 1);
   const nodesY = Math.min(65, raster.height + 1);
@@ -165,6 +166,9 @@ export function projectedAreaScale(
   const dy = raster.resY;
   const mapArea = dx * metersPerUnit * dy * metersPerUnit;
   const rad = Math.PI / 180;
+  const { semiMajorAxisMeters: a, inverseFlattening } = ellipsoid;
+  const f = inverseFlattening ? 1 / inverseFlattening : 0;
+  const e2 = f * (2 - f);
   // proj4 normalises longitudes, so a step across the antimeridian would read
   // as ±360°; wrap each difference back into [-180, 180).
   const wrapLon = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
@@ -181,9 +185,9 @@ export function projectedAreaScale(
         const [lon1, lat1] = inverse([x + dx / 2, y - dy / 2]);
         const [lon2, lat2] = inverse([x - dx / 2, y + dy / 2]);
         const phi = ((lat0 + lat1 + lat2) / 3) * rad;
-        const w = 1 - WGS84_E2 * Math.sin(phi) ** 2;
-        const m = (WGS84_A * (1 - WGS84_E2)) / w ** 1.5;
-        const n = WGS84_A / Math.sqrt(w);
+        const w = 1 - e2 * Math.sin(phi) ** 2;
+        const m = (a * (1 - e2)) / w ** 1.5;
+        const n = a / Math.sqrt(w);
         // Edge vectors in local metres (east, north); the cell is their parallelogram.
         const ex = wrapLon(lon1 - lon0) * rad * n * Math.cos(phi);
         const ey = (lat1 - lat0) * rad * m;
@@ -226,7 +230,11 @@ export function projectedAreaScale(
  *   (ignored for a geographic one).
  * @returns One area per row; constant for an ordinary projected raster.
  */
-export function cellAreasByRow(raster: RasterData, metersPerUnit: number): Float64Array {
+export function cellAreasByRow(
+  raster: RasterData,
+  metersPerUnit: number,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): Float64Array {
   const areas = new Float64Array(raster.height);
   if (!isGeographicRaster(raster)) {
     const mapArea = raster.resX * metersPerUnit * raster.resY * metersPerUnit;
@@ -236,10 +244,12 @@ export function cellAreasByRow(raster: RasterData, metersPerUnit: number): Float
       areas.fill(mapArea);
       return areas;
     }
+    // Web Mercator's metres are the Earth's, whatever body the raster shows.
+    const bodyArea = mapArea * (ellipsoid.semiMajorAxisMeters / radius) ** 2;
     for (let row = 0; row < raster.height; row += 1) {
       const y = (raster.originY - (row + 0.5) * raster.resY) * metersPerUnit;
       const lat = Math.atan(Math.sinh(y / radius));
-      areas[row] = mapArea * Math.cos(lat) ** 2;
+      areas[row] = bodyArea * Math.cos(lat) ** 2;
     }
     return areas;
   }
@@ -249,17 +259,10 @@ export function cellAreasByRow(raster: RasterData, metersPerUnit: number): Float
       `Unsupported geographic angular unit (GeogAngularUnitsGeoKey ${String(unit)}); reproject the raster first.`,
     );
   }
-  // A spherical zone between two parallels has area R² · Δλ · (sin φn − sin φs).
-  const r2 = AUTHALIC_EARTH_RADIUS_METERS * AUTHALIC_EARTH_RADIUS_METERS;
-  const dLambda = (raster.resX * Math.PI) / 180;
-  const clampLat = (lat: number) => Math.max(-90, Math.min(90, lat));
   for (let row = 0; row < raster.height; row += 1) {
-    const north = clampLat(raster.originY - row * raster.resY);
-    const south = clampLat(raster.originY - (row + 1) * raster.resY);
-    areas[row] =
-      r2 *
-      dLambda *
-      Math.abs(Math.sin((north * Math.PI) / 180) - Math.sin((south * Math.PI) / 180));
+    const north = raster.originY - row * raster.resY;
+    const south = raster.originY - (row + 1) * raster.resY;
+    areas[row] = latLonBoxArea(0, south, raster.resX, north, ellipsoid);
   }
   return areas;
 }
@@ -313,6 +316,7 @@ export function cutFill(
   params: CutFillParams,
   metersPerUnit = 1,
   areaScale: ((row: number, col: number) => number) | null = null,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
 ): { raster: RasterData; summary: CutFillSummary; messages: string[] } {
   const existing = toNorthUp(existingInput);
   const usePlane = (params.reference ?? "plane") !== "surface";
@@ -342,7 +346,7 @@ export function cutFill(
     throw new Error(`Unknown elevation unit "${zUnits}" (use m, ft or us-ft).`);
   }
   const zToMeters = ELEVATION_UNIT_METERS[zUnits];
-  const areas = cellAreasByRow(existing, metersPerUnit);
+  const areas = cellAreasByRow(existing, metersPerUnit, ellipsoid);
   const projectedScale = areaScale && !isGeographicRaster(existing) ? areaScale : null;
   const mapArea = existing.resX * metersPerUnit * existing.resY * metersPerUnit;
 
