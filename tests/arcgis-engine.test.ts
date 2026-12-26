@@ -2105,31 +2105,188 @@ describe("ArcgisEngine 3D scenes", () => {
     ]);
   });
 
+  /** Points that draw nothing, like those that wind arrows are clicked through. */
+  const winds = (style: Partial<typeof DEFAULT_LAYER_STYLE> = {}, id = "winds") =>
+    geojsonLayer({
+      id,
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          [0, 0],
+          [1, 0],
+          [179.8, 0],
+        ].map((coordinates, index) => ({
+          type: "Feature",
+          id: `wind-${index}`,
+          properties: { speed: index },
+          geometry: { type: "Point", coordinates },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillOpacity: 0,
+        strokeWidth: 0,
+        circleRadius: 18,
+        ...style,
+      },
+    });
+
+  it("keeps the nearest of the points that draw nothing, and every one that shows", async () => {
+    const { engine, layers, setHitResults } = makeEngine();
+    engine.syncLayers([winds(), winds({ fillOpacity: 1 }, "stations")]);
+    const natives = layers.items.filter(({ props }) => props.geometryType === "point");
+    assert.equal(natives.length, 2);
+    const hits = (order: string[]) =>
+      natives.flatMap((layer) =>
+        order.map((id) => ({
+          type: "graphic",
+          graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer },
+        })),
+      );
+    for (const order of [
+      ["wind-0", "wind-1"],
+      ["wind-1", "wind-0"],
+    ]) {
+      setHitResults(hits(order));
+      const found = await engine.identifyFeaturesAt({ x: 0.6, y: 0 });
+      const ids = (layerId: string) =>
+        found.filter((hit) => hit.layerId === layerId).map(({ featureId }) => featureId);
+      assert.deepEqual(ids("winds"), ["wind-1"]);
+      assert.deepEqual(ids("stations"), order);
+      assert.deepEqual(engine.identifyFeatures([0.6, 0], "winds").length, 1);
+    }
+  });
+
+  it("preserves overlapping hidden-circle points when labels make them visible", async () => {
+    const { engine, layers, setHitResults } = makeEngine();
+    engine.syncLayers([
+      winds(
+        { labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "speed" } },
+        "labeled",
+      ),
+    ]);
+    const [native] = layers.items.filter(({ props }) => props.geometryType === "point");
+    assert.ok(native);
+    setHitResults(
+      ["wind-0", "wind-1"].map((id) => ({
+        type: "graphic",
+        graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer: native },
+      })),
+    );
+    const found = await engine.identifyFeaturesAt({ x: 0.6, y: 0 });
+    assert.deepEqual(
+      found.map(({ featureId }) => featureId),
+      ["wind-0", "wind-1"],
+    );
+  });
+
+  it("keeps the nearest hidden point on uncached synchronous identifyFeatures too", () => {
+    const { engine, rawView } = makeEngine();
+    rawView.scale = zoomToScale(1);
+    const closeWinds = geojsonLayer({
+      id: "winds",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          [0, 0],
+          [0.01, 0],
+        ].map((coordinates, index) => ({
+          type: "Feature",
+          id: `wind-${index}`,
+          properties: { speed: index },
+          geometry: { type: "Point", coordinates },
+        })),
+      },
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillOpacity: 0,
+        strokeWidth: 0,
+        circleRadius: 18,
+      },
+    });
+    engine.syncLayers([closeWinds]);
+    const found = engine.identifyFeatures([0.009, 0], "winds");
+    assert.deepEqual(
+      found.map(({ featureId }) => featureId),
+      ["wind-1"],
+    );
+  });
+
+  for (const [what, shown, labels] of [
+    ["labels without duplicates", [{ name: "A" }, { name: "B" }], { dedupe: "unique" }],
+    [
+      "text markers",
+      ["A", "B"].map((text) => ({ __gm_shape: "text_marker", __gm_text: text })),
+      { enabled: false },
+    ],
+  ] as const)
+    it(`keeps every point that ${what} show, and the nearest of the rest`, async () => {
+      const { engine, layers, rawView, setHitResults } = makeEngine();
+      rawView.scale = zoomToScale(1);
+      const all = [...shown, {}, {}].map((properties, index) => ({
+        type: "Feature" as const,
+        id: `point-${index}`,
+        properties,
+        geometry: { type: "Point" as const, coordinates: [index / 100, 0] },
+      }));
+      engine.syncLayers([
+        {
+          ...winds({
+            labels: {
+              ...DEFAULT_LAYER_STYLE.labels,
+              enabled: true,
+              field: "name",
+              ...labels,
+            },
+          }),
+          geojson: { type: "FeatureCollection", features: all },
+        },
+      ]);
+      const click = 0.028;
+      const ids = (found: { featureId: string | null }[]) => found.map((hit) => hit.featureId);
+      const expected = ["point-0", "point-1", "point-3"];
+      assert.deepEqual(ids(engine.identifyFeatures([click, 0])), expected);
+
+      const [native] = layers.items.filter(({ props }) => props.geometryType === "point");
+      setHitResults(
+        all.map(({ id }) => ({
+          type: "graphic",
+          graphic: { attributes: { [ARCGIS_ID_FIELD]: id, gl__sym: "s0" }, layer: native },
+        })),
+      );
+      assert.deepEqual(ids(await engine.identifyFeaturesAt({ x: click, y: 0 })), expected);
+    });
+
+  it("goes through the points of a layer once, not on every pointer move", () => {
+    const { engine, rawView } = makeEngine();
+    rawView.scale = zoomToScale(1);
+    const layer = winds({
+      vectorStyleMode: "categorized",
+      vectorStyleProperty: "speed",
+      vectorStyleStops: [
+        { value: 0, color: "#ff0000" },
+        { value: 1, color: "#00ff00" },
+      ],
+    });
+    engine.syncLayers([layer]);
+    const { plan } = (
+      engine as unknown as { natives: Map<string, { plan: { parts: { features?: unknown }[] } }> }
+    ).natives.get(layer.id)!;
+    let reads = 0;
+    for (const part of plan.parts) {
+      const { features } = part;
+      Object.defineProperty(part, "features", { get: () => ((reads += 1), features) });
+    }
+    assert.equal(engine.identifyFeatures([0.01, 0]).length, 1);
+    const once = reads;
+    assert.ok(once > 0);
+    assert.equal(engine.identifyFeatures([0.02, 0]).length, 1);
+    engine.syncLayers([{ ...layer, opacity: 0.5 }]);
+    assert.equal(engine.identifyFeatures([0.03, 0]).length, 1);
+    assert.equal(reads, once);
+  });
+
   it("finds the nearest point that draws nothing, which the scene's hit test passes over", async () => {
-    const winds = (style: Partial<typeof DEFAULT_LAYER_STYLE> = {}) =>
-      geojsonLayer({
-        id: "winds",
-        geojson: {
-          type: "FeatureCollection",
-          features: [
-            [0, 0],
-            [1, 0],
-            [179.8, 0],
-          ].map((coordinates, index) => ({
-            type: "Feature",
-            id: `wind-${index}`,
-            properties: { speed: index },
-            geometry: { type: "Point", coordinates },
-          })),
-        },
-        style: {
-          ...DEFAULT_LAYER_STYLE,
-          fillOpacity: 0,
-          strokeWidth: 0,
-          circleRadius: 18,
-          ...style,
-        },
-      });
     const { engine, rawView, setHitResults } = makeSceneEngine();
     setHitResults([]);
     rawView.scale = zoomToScale(5);

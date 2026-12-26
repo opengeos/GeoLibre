@@ -49,6 +49,7 @@ import {
   publishLayerLabels,
   styleLayerLabel,
 } from "./layer-labels";
+import { keepNearestHiddenPoints } from "./hidden-points";
 import { mapboxSourceId } from "./style-layer-ids";
 import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { ensureGeneratedImageHandler } from "./generated-images";
@@ -1561,7 +1562,11 @@ export class MapboxEngine implements MapEngine {
     const queryIds = ids.map((s) => s.id).filter((id) => map.getLayer(id));
     if (!queryIds.length) return [];
     const seen = new Set<string>();
-    return map.queryRenderedFeatures(map.project(lngLat), { layers: queryIds }).flatMap((f) => {
+    const found = keepNearestHiddenPoints(
+      map.queryRenderedFeatures(map.project(lngLat), { layers: queryIds }),
+      { lng: lngLat[0], lat: lngLat[1] },
+    );
+    return found.flatMap((f) => {
       const id = byId.get(f.layer?.id ?? "");
       if (!id) return [];
       const featureId = this.featureIdForLayer(id, f);
@@ -1590,15 +1595,16 @@ export class MapboxEngine implements MapEngine {
       : [];
     if (!queryIds.length) return null;
     const queryable = new Set(queryIds);
-    const feature = map
-      .queryRenderedFeatures(
-        [
-          [point.x - 4, point.y - 4],
-          [point.x + 4, point.y + 4],
-        ],
-        { layers: queryIds },
-      )
-      .find((candidate) => queryable.has(candidate.layer?.id ?? ""));
+    const found = map.queryRenderedFeatures(
+      [
+        [point.x - 4, point.y - 4],
+        [point.x + 4, point.y + 4],
+      ],
+      { layers: queryIds },
+    );
+    const feature = keepNearestHiddenPoints(found, map.unproject([point.x, point.y])).find(
+      (candidate) => queryable.has(candidate.layer?.id ?? ""),
+    );
     return feature ? this.featureIdForLayer(layerId, feature) : null;
   }
   /**

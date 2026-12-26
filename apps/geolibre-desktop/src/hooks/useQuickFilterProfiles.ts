@@ -29,6 +29,7 @@ import {
 import {
   isVectorTileLayer,
   loadedVectorTileFeatures,
+  onTilesSettled,
   vectorTileMap,
 } from "./useVectorTileGeometryBackfill";
 
@@ -146,7 +147,7 @@ export function useQuickFilterProfiles(
 
   const [tileRecords, setTileRecords] = useState<Record<string, unknown>[]>([]);
   // The sampled records are compared by a cheap signature (count plus field
-  // names) so re-sampling on every `idle` does not rebuild the profiles — and
+  // names) so re-sampling as the map settles does not rebuild the profiles — and
   // so does not reset a half-made selection — while the tiles are unchanged.
   const tileSignature = useRef("");
 
@@ -184,10 +185,7 @@ export function useQuickFilterProfiles(
     };
 
     sample();
-    map.on("idle", sample);
-    return () => {
-      map.off("idle", sample);
-    };
+    return onTilesSettled(map, sample);
   }, [layerId, mapControllerRef, mapReadyGeneration, tileBacked]);
 
   // A field the layer hides from its attribute table has been declared

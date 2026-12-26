@@ -4,10 +4,12 @@ import { clearHistory, type GeoLibreLayer, useAppStore } from "@geolibre/core";
 import { LocalizedError } from "../packages/plugins/src/localized-error";
 import {
   arrowLayerInfo,
+  drawWindAs,
   followArrowLayers,
   type OpenArrowSource,
 } from "../packages/plugins/src/plugins/dynamical-arrow-layers";
-import { VectorField } from "../packages/plugins/src/plugins/dynamical-arrows";
+import { arrowLayerStyle, VectorField } from "../packages/plugins/src/plugins/dynamical-arrows";
+import type { MovingLines } from "../packages/plugins/src/plugins/dynamical-line-layers";
 
 const store = () => useAppStore.getState();
 
@@ -36,16 +38,20 @@ describe("followArrowLayers", () => {
   let arcgisScale: number | null;
   let stop: () => void;
 
-  /** A grid of one degree in chunks of 30 by 60: winds from the west, faster at a later step. */
+  /**
+   * A grid of one degree in chunks of 30 by 60: winds from the west, faster at a later step. The
+   * dataset "regional" ends at 120 degrees west.
+   */
   const open: OpenArrowSource = async (dataset, variable) => {
     opened.push(`${dataset}/${variable}`);
+    const length = dataset === "regional" ? 60 : 360;
     return {
       byOrigin: true,
       maxChunks: 100,
       field: ({ time }) =>
         new VectorField(
           {
-            x: Float64Array.from({ length: 360 }, (_, column) => column - 180),
+            x: Float64Array.from({ length }, (_, column) => column - 180),
             y: Float64Array.from({ length: 181 }, (_, row) => 90 - row),
             project: null,
             alongGrid: false,
@@ -311,6 +317,218 @@ describe("followArrowLayers", () => {
     assert.equal(layer(id).geojson?.features.length, 0);
   });
 
+  describe("with moving lines", () => {
+    /** What was asked for: each layer with the speed of its wind, or null for no lines. */
+    let asked: [string, number | null][];
+    let canMove: boolean;
+    let listeners: Set<() => void>;
+
+    const lines: MovingLines = {
+      canMove: () => canMove,
+      onChange(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      draw(layerId, field) {
+        const { center } = store().mapView;
+        asked.push([layerId, field && (field.at(center[0], center[1])?.east ?? NaN)]);
+      },
+    };
+    const change = (can: boolean) => {
+      canMove = can;
+      for (const listener of listeners) listener();
+    };
+    const drawAs = (id: string, moving: boolean) => {
+      const info = arrowLayerInfo(layer(id));
+      assert.ok(info);
+      store().updateLayer(id, drawWindAs(layer(id), info, moving));
+    };
+
+    beforeEach(() => {
+      stop();
+      asked = [];
+      canMove = true;
+      listeners = new Set();
+      stop = followArrowLayers(open, {}, lines);
+    });
+
+    it("draws a wind that is to move from what its arrows are read from", async () => {
+      const still = addArrows();
+      const id = addArrows({ moving: true });
+      await settle();
+      assert.deepEqual(asked, [[id, 5]]);
+      // The layer has its arrows all the same, for clicks and for maps without the lines.
+      assert.ok(reaches(id, -30, 45) && reaches(still, -30, 45));
+      assert.equal(arrowLayerInfo(layer(id))?.moving, true);
+
+      // Among the arrows there are, nothing has to be read, and the lines find their own way.
+      moveTo(-27, 46);
+      await settle();
+      assert.equal(asked.length, 1);
+      moveTo(60, 45);
+      await settle();
+      assert.deepEqual(asked.slice(1), [[id, 5]]);
+      show(id, { time: 9 });
+      await settle();
+      assert.deepEqual(asked.slice(2), [[id, 9]]);
+    });
+
+    it("goes back with an undone step, whose arrows are there already", async () => {
+      const id = addArrows({ moving: true });
+      await settle();
+      const { geojson, metadata } = layer(id);
+      show(id, { time: 9 });
+      await settle();
+      store().updateLayer(id, { geojson, metadata });
+      await settle();
+      assert.deepEqual(asked, [
+        [id, 5],
+        [id, 9],
+        [id, 5],
+      ]);
+    });
+
+    it("changes between arrows and lines when the layer does", async () => {
+      const id = addArrows();
+      await settle();
+      drawAs(id, true);
+      await settle();
+      assert.deepEqual(asked, [[id, 5]]);
+      drawAs(id, false);
+      await settle();
+      assert.deepEqual(asked.slice(1), [[id, null]]);
+      const tries = opened.length;
+      store().updateLayer(id, { name: "Wind" });
+      await settle();
+      assert.equal(asked.length, 2);
+      assert.equal(opened.length, tries, "the arrows are still there");
+    });
+
+    it("draws arrows while the map cannot draw lines", async () => {
+      canMove = false;
+      const id = addArrows({ moving: true });
+      await settle();
+      assert.deepEqual(asked, []);
+      change(true);
+      await settle();
+      assert.deepEqual(asked, [[id, 5]]);
+      change(false);
+      assert.deepEqual(asked.slice(1), [[id, null]]);
+      assert.equal(arrowLayerInfo(layer(id))?.moving, true, "the choice stays");
+    });
+
+    it("draws arrows for the guests of a shared session, who read no wind", async () => {
+      const id = addArrows({ moving: true });
+      await settle();
+      store().setCollaboration({ isActive: true, role: "guest" });
+      await settle();
+      assert.deepEqual(asked, [
+        [id, 5],
+        [id, null],
+      ]);
+      store().setCollaboration({ role: "host" });
+      await settle();
+      assert.deepEqual(asked.slice(2), [[id, 5]]);
+    });
+
+    it("leaves a hidden layer's lines to follow its arrows, and reads nothing for it", async () => {
+      const id = addArrows({ moving: true });
+      await settle();
+      store().setLayerVisibility(id, false);
+      await settle();
+      show(id, { time: 9 });
+      await settle();
+      assert.equal(asked.length, 1);
+      store().setLayerVisibility(id, true);
+      await settle();
+      assert.deepEqual(asked.slice(1), [[id, 9]]);
+    });
+
+    it("draws no lines in a view without wind, beside a regional model", async () => {
+      const id = addArrows({ dataset: "regional", moving: true });
+      await settle();
+      assert.deepEqual(asked, [[id, null]]);
+      moveTo(-140, 45);
+      await settle();
+      assert.deepEqual(asked.slice(1), [[id, 5]]);
+    });
+
+    it("ends the lines of a layer that is removed, and all when it is stopped", async () => {
+      const gone = addArrows({ moving: true });
+      const id = addArrows({ moving: true });
+      await settle();
+      asked = [];
+      store().removeLayer(gone);
+      assert.deepEqual(asked, [[gone, null]]);
+      stop();
+      assert.deepEqual(asked.slice(1), [[id, null]]);
+      assert.equal(listeners.size, 0);
+    });
+
+    it("retains view blocks while moving lines are active and releases them when stopped", async () => {
+      let retainedCount = 0;
+      let releasedCount = 0;
+      const realField = new VectorField(
+        {
+          x: Float64Array.from([-180, -90, 0, 90, 180]),
+          y: Float64Array.from([90, 45, 0, -45, -90]),
+          project: null,
+          alongGrid: false,
+        },
+        { rows: 2, columns: 2 },
+        async () => ({ u: new Float32Array(4).fill(5), v: new Float32Array(4) }),
+      );
+      const origRetainWithin = realField.retainWithin.bind(realField);
+      realField.retainWithin = (chunks, maxBytes) => {
+        retainedCount += 1;
+        const release = origRetainWithin(chunks, maxBytes);
+        return () => {
+          releasedCount += 1;
+          release();
+        };
+      };
+      stop();
+      stop = followArrowLayers(
+        async () => ({ byOrigin: true, maxChunks: 20, field: () => realField }),
+        {},
+        lines,
+      );
+      const id = addArrows({ moving: true });
+      await settle();
+      assert.equal(retainedCount, 1);
+      assert.equal(releasedCount, 0);
+      store().removeLayer(id);
+      assert.equal(releasedCount, 1);
+    });
+  });
+
+  it("changes a wind's look with the way it is drawn, except for what was set by hand", () => {
+    const id = addArrows();
+    store().setLayerStyle(id, arrowLayerStyle(20, true));
+    const look = () => {
+      const { geometryGeneratorArrowMaxLength, geometryGeneratorArrowWidth, circleRadius } =
+        layer(id).style;
+      return [geometryGeneratorArrowMaxLength, geometryGeneratorArrowWidth, circleRadius];
+    };
+    const drawAs = (moving: boolean) => {
+      const info = arrowLayerInfo(layer(id));
+      assert.ok(info);
+      store().updateLayer(id, drawWindAs(layer(id), info, moving));
+    };
+    const arrows = look();
+    drawAs(true);
+    const moving = look();
+    assert.ok(moving.every((value, index) => value !== arrows[index]));
+    assert.equal(layer(id).metadata.attribution, "NOAA");
+    drawAs(false);
+    assert.deepEqual(look(), arrows);
+    assert.equal(arrowLayerInfo(layer(id))?.moving, undefined);
+
+    store().setLayerStyle(id, { geometryGeneratorArrowMaxLength: 50 });
+    drawAs(true);
+    assert.deepEqual(look(), [50, moving[1], moving[2]]);
+  });
+
   it("takes from a project file only what has the right form", async () => {
     const info = (dynamicalArrows: unknown, type = "geojson") =>
       arrowLayerInfo({ type, metadata: { dynamicalArrows } } as unknown as GeoLibreLayer);
@@ -326,6 +544,10 @@ describe("followArrowLayers", () => {
     };
     const drawn = { slice: { time: 5 }, grid };
     assert.deepEqual(info({ ...wind, drawn, more: 1 }), { ...wind, drawn });
+    assert.deepEqual(info({ ...wind, moving: true }), { ...wind, moving: true });
+    for (const broken of [false, "yes", 1, null]) {
+      assert.deepEqual(info({ ...wind, moving: broken }), wind, `moving: ${broken}`);
+    }
     for (const broken of [
       undefined,
       null,

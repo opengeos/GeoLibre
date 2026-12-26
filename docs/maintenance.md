@@ -154,6 +154,14 @@ together.
   upgrades. A pole projected inside the viewport can still be occluded;
   capture metadata requires an unprojection round trip and records image pixels
   so layout crops can exclude the pole correctly.
+- **Moving wind lines** (`packages/plugins/src/plugins/dynamical-line-layers.ts`)
+  work out where each line is on screen from the matrices and the clipping plane
+  that MapLibre gives a custom layer, the way its shaders do; asking
+  `map.project` for every line in every frame takes many times longer.
+  `tests/dynamical-line-layers.test.ts` compares the outcome with the installed
+  engine's own cameras (private modules in `src/camera/*`), on a flat map and a
+  globe that are turned and tilted. If a bump moves those files, the test fails
+  at its imports.
 - **`{quadkey}` tile templates** (`apps/geolibre-desktop/src/lib/xyz-url.ts`)
   keep the placeholder for each engine to fill in. `tests/xyz-quadkey.test.ts`
   checks MapLibre's part against the installed package's private

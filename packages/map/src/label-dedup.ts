@@ -24,6 +24,11 @@ function pointCoordinates(geometry: GeoJSON.Geometry | null): [number, number] |
   return null;
 }
 
+/** What the points that share a label have in common: their place, to about a centimeter. */
+export function labelPlaceKey([lng, lat]: readonly number[]): string {
+  return `${lng.toFixed(7)},${lat.toFixed(7)}`;
+}
+
 /**
  * Build a point FeatureCollection carrying one aggregated `__geolibre_label` per location
  * for the unique/concatenate label modes (see {@link LabelDedupe}).
@@ -57,7 +62,7 @@ export function buildDedupedLabelFeatures(
     if (!point) continue;
     const raw = feature.properties?.[field];
     const value = raw == null ? "" : (format?.(raw) ?? String(raw));
-    const key = `${point[0].toFixed(7)},${point[1].toFixed(7)}`;
+    const key = labelPlaceKey(point);
     let group = groups.get(key);
     if (!group) {
       group = { coordinates: point, values: new Set() };

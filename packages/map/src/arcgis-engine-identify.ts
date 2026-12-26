@@ -11,9 +11,12 @@ import {
   ARCGIS_SYMBOL_FIELD,
   featurePassesFilters,
   geometryContainsPoint,
+  type ArcgisGeoJsonPart,
   type ArcgisRendererJson,
 } from "./arcgis-layers";
 import { featurePickIndex } from "./feature-pick-index";
+import { keepNearestHiddenPoints } from "./hidden-points";
+import { labelPlaceKey } from "./label-dedup";
 import type {
   ArcgisGeometryJson,
   ArcgisGraphic,
@@ -56,10 +59,17 @@ export function geojsonToArcgisGeometry(geometry: Geometry): ArcgisGeometryJson 
   }
 }
 
+const hiddenRadiiCache = new WeakMap<ArcgisRendererJson, Map<string, number>>();
+
 /** The radius in pixels of each circle that draws nothing, by the symbol id its points carry. */
 function hiddenRadii(renderer: ArcgisRendererJson): Map<string, number> {
+  const cached = hiddenRadiiCache.get(renderer);
+  if (cached) return cached;
   const radii = new Map<string, number>();
-  if (renderer.type === "heatmap") return radii;
+  if (renderer.type === "heatmap") {
+    hiddenRadiiCache.set(renderer, radii);
+    return radii;
+  }
   // The points of a layer with a single symbol carry the first id.
   const infos =
     renderer.type === "simple"
@@ -76,7 +86,44 @@ function hiddenRadii(renderer: ArcgisRendererJson): Map<string, number> {
     if (outline && outline.width !== 0 && outline.color?.[3] !== 0) continue;
     radii.set(value, Number.parseFloat(String(size ?? 0)) / 2);
   }
+  hiddenRadiiCache.set(renderer, radii);
   return radii;
+}
+
+const hiddenPointIdsCache = new WeakMap<readonly ArcgisGeoJsonPart[], ReadonlySet<string>>();
+
+/**
+ * The ids of a layer's points that show nothing, neither a circle nor a label.
+ *
+ * They are looked for once in each compiled layer, since hover tips ask on every pointer move.
+ */
+function hiddenPointIds(parts: readonly ArcgisGeoJsonPart[]): ReadonlySet<string> {
+  const cached = hiddenPointIdsCache.get(parts);
+  if (cached) return cached;
+  const ids = new Set<string>();
+  hiddenPointIdsCache.set(parts, ids);
+  const pointParts = parts.filter((part) => part.geometryType === "point");
+  const withHidden = pointParts.filter(
+    (part) => !part.labelingInfo && hiddenRadii(part.renderer).size > 0,
+  );
+  if (!withHidden.length) return ids;
+  // Labels without duplicates are a part of their own, with a point at each place that has one.
+  const labeled = new Set<string>();
+  for (const part of pointParts) {
+    if (!part.labelingInfo || part.interactive !== false) continue;
+    for (const { geometry } of part.features?.features ?? [])
+      if (geometry.type === "Point") labeled.add(labelPlaceKey(geometry.coordinates));
+  }
+  for (const part of withHidden) {
+    const radii = hiddenRadii(part.renderer);
+    for (const { geometry, properties } of part.features?.features ?? []) {
+      if (geometry.type !== "Point") continue;
+      if (!radii.has(String(properties?.[ARCGIS_SYMBOL_FIELD]))) continue;
+      if (labeled.size && labeled.has(labelPlaceKey(geometry.coordinates))) continue;
+      ids.add(String(properties?.[ARCGIS_ID_FIELD]));
+    }
+  }
+  return ids;
 }
 
 /** Drop the compiler's synthetic attributes from a hit graphic's attributes. */
@@ -186,13 +233,15 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
     if (this.view !== view) return external;
     const seen = new Set<string>();
     const features: IdentifiedFeature[] = [...external];
+    /** Those of them that draw nothing. */
+    const hidden = new Set<IdentifiedFeature>();
     for (const result of [...hit.results, ...this.hiddenPointHits(view, screenPoint, include)]) {
       if (result.type !== "graphic" || !result.graphic) continue;
       // A cluster is a summary graphic whose object id names no feature.
       if (result.graphic.isAggregate) continue;
       const native = result.graphic.layer ?? result.layer ?? null;
       const storeId = native ? this.storeIdFor(native) : undefined;
-      if (!storeId) continue;
+      if (!native || !storeId) continue;
       const attributes = result.graphic.attributes ?? {};
       const storeLayer = this.layers.find((l) => l.id === storeId);
       const rawId = attributes[ARCGIS_ID_FIELD];
@@ -220,26 +269,40 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
         if (this.serviceGeometries.size > 500)
           this.serviceGeometries.delete(this.serviceGeometries.keys().next().value!);
       }
-      features.push({
+      const identified: IdentifiedFeature = {
         layerId: storeId,
         featureId,
         properties: feature?.properties ?? stripSyntheticFields(attributes),
         // The store's geometry when the feature is there; otherwise the one
         // the hit test found (a service layer's), converted from the view.
         geometry: hitGeometry,
-      });
+      };
+      features.push(identified);
+      const plan = this.natives.get(storeId)?.plan;
+      if (
+        plan?.kind === "geojson" &&
+        featureId !== null &&
+        hiddenPointIds(plan.parts).has(featureId)
+      )
+        hidden.add(identified);
     }
-    // A layer sync during the hit test (a layer hidden, features edited)
-    // makes this answer stale for later synchronous lookups.
-    if (generation !== this.hitGeneration) return features;
+    let lngLat: [number, number] | null = null;
     try {
-      const lngLat = this.lngLatOf(view.toMap(screenPoint));
-      if (lngLat) this.lastHit = { lngLat, layerId, features };
+      lngLat = this.lngLatOf(view.toMap(screenPoint));
     } catch {
       // A view torn down between the hit test and the conversion has no
       // location to remember; the features are still the answer.
     }
-    return features;
+    if (!lngLat) return features;
+    const found = keepNearestHiddenPoints(
+      features,
+      { lng: lngLat[0], lat: lngLat[1] },
+      (feature) => (hidden.has(feature) ? feature.layerId : null),
+    );
+    // A layer sync during the hit test (a layer hidden, features edited)
+    // makes this answer stale for later synchronous lookups.
+    if (generation === this.hitGeneration) this.lastHit = { lngLat, layerId, features: found };
+    return found;
   }
 
   /**
@@ -338,10 +401,13 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
     const tolerance = this.degreesPerPixel(lngLat[1]) * HIT_TOLERANCE_PX;
     const zoom = this.compiledZoom;
     const features: IdentifiedFeature[] = [];
+    const hidden = new Set<IdentifiedFeature>();
     // A click reports the topmost layer first; store order is bottom to top.
     for (const layer of [...this.layers].reverse()) {
       if (layerId && layer.id !== layerId) continue;
       if (!layer.visible || !layer.geojson || !this.natives.has(layer.id)) continue;
+      const plan = this.natives.get(layer.id)?.plan;
+      const hiddenIds = plan?.kind === "geojson" ? hiddenPointIds(plan.parts) : null;
       // The pick runs per pointer frame for hover tips, so only the features
       // whose bounds are near the point get the exact geometry test (#2629).
       const collection = layer.geojson;
@@ -350,15 +416,21 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
         if (!feature.geometry || !geometryContainsPoint(feature.geometry, lngLat, tolerance))
           continue;
         if (!featurePassesFilters(layer, feature, zoom)) continue;
-        features.push({
+        const featureId = String(feature.id ?? index);
+        const identified: IdentifiedFeature = {
           layerId: layer.id,
-          featureId: String(feature.id ?? index),
+          featureId,
           properties: feature.properties ?? {},
           geometry: feature.geometry,
-        });
+        };
+        features.push(identified);
+        if (hiddenIds?.has(featureId)) hidden.add(identified);
       }
     }
-    return features;
+    if (!hidden.size) return features;
+    return keepNearestHiddenPoints(features, { lng: lngLat[0], lat: lngLat[1] }, (feature) =>
+      hidden.has(feature) ? feature.layerId : null,
+    );
   }
 
   /** An SDK geometry (in the view's spatial reference) as WGS84 GeoJSON, or null. */

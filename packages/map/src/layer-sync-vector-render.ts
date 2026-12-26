@@ -18,6 +18,7 @@ import { flatExtrusionCutoff, hasTextMarkerFeatures } from "./symbology-shared";
 import { authoredClusterInput, resolveVectorRenderMode } from "./cluster-input";
 import type * as maplibregl from "maplibre-gl";
 import type { DataDrivenPropertyValueSpecification, PropertyValueSpecification } from "maplibre-gl";
+import { placeArrowAnimation } from "./arrow-animation";
 import {
   ensureGeoJsonVtProtocol,
   geojsonVtTileUrl,
@@ -1003,6 +1004,7 @@ function applyGeometryGeneratorLayers(
     removeIfExists(map, generatorLineLayerId(layer.id));
     removeIfExists(map, generatorCircleLayerId(layer.id));
     removeIfExists(map, generatorArrowLayerId(layer.id));
+    placeArrowAnimation(map, layer.id);
     removeSourceIfExists(map, generatorSourceId(layer.id));
     return;
   }
@@ -1083,6 +1085,7 @@ function applyGeometryGeneratorLayers(
   } else {
     removeIfExists(map, generatorArrowLayerId(layer.id));
   }
+  placeArrowAnimation(map, layer.id);
 
   if (kinds.hasPoint && !arrows) {
     ensureLayer(

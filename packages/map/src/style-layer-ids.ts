@@ -120,6 +120,11 @@ export function generatorArrowLayerId(layerId: string): string {
   return `layer-${layerId}-generator-arrow`;
 }
 
+/** Custom layer that draws the `"arrow"` generator's arrows in motion. */
+export function arrowAnimationLayerId(layerId: string): string {
+  return `layer-${layerId}-generator-arrow-animation`;
+}
+
 export function highlightSourceId(): string {
   return "geolibre-highlight-source";
 }

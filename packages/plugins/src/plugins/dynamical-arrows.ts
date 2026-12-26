@@ -1,4 +1,4 @@
-import type { LayerStyle } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type LayerStyle, styleValue } from "@geolibre/core";
 import type { Feature, FeatureCollection, Point } from "geojson";
 import {
   chunkBytes,
@@ -436,6 +436,37 @@ export class VectorField {
   }
 
   /**
+   * Move loaded chunks to the back of the LRU list in reverse priority order so earlier chunks stay
+   * newest.
+   */
+  prioritize(chunks: readonly string[]): void {
+    for (let index = chunks.length - 1; index >= 0; index -= 1) {
+      this.touch(chunks[index]);
+    }
+  }
+
+  /**
+   * Pin loaded chunks up to a byte budget so eviction cannot discard them while moving lines sample
+   * them. Always keeps the first loaded chunk when any is present.
+   *
+   * Returns:
+   *   A release function that unpins the chunks and enforces {@link maxBytes}.
+   */
+  retainWithin(chunks: readonly string[], maxBytes = 2 * this.maxBytes): () => void {
+    const kept: string[] = [];
+    let bytes = 0;
+    for (const key of new Set(chunks)) {
+      const block = this.blocks.get(key);
+      if (!block) continue;
+      const size = block.u.byteLength + block.v.byteLength;
+      if (kept.length > 0 && bytes + size > maxBytes) continue;
+      kept.push(key);
+      bytes += size;
+    }
+    return this.retain(kept);
+  }
+
+  /**
    * Read chunks, a few at a time.
    *
    * Args:
@@ -503,7 +534,9 @@ export class VectorField {
   }
 
   private cell(row: number, column: number): [number, number] | null {
-    const block = this.touch(this.key(row, column));
+    // Without marking the chunk as used, which can take longer than all the rest. Every read marks
+    // the chunks of its view.
+    const block = this.blocks.get(this.key(row, column));
     if (!block) return null;
     const firstColumn = Math.floor(column / this.chunk.columns) * this.chunk.columns;
     const columns = Math.min(this.chunk.columns, this.grid.x.length - firstColumn);
@@ -634,14 +667,16 @@ export interface ArrowSource {
  *   isCurrent: False once the arrows are for another view or step, which leaves the rest unread.
  *
  * Returns:
- *   The arrows and the part of the map they cover, or null when they are no longer wanted.
+ *   The arrows, the part of the map they cover and the field they are from, or null when they are
+ *   no longer wanted.
  */
 export async function readArrows(
   source: ArrowSource,
   slice: ArrowSlice,
   view: ArrowView,
   isCurrent: () => boolean,
-): Promise<{ arrows: FeatureCollection<Point>; grid: ArrowGrid } | null> {
+  retain?: (field: VectorField, chunks: readonly string[]) => void,
+): Promise<{ arrows: FeatureCollection<Point>; grid: ArrowGrid; field: VectorField } | null> {
   const field = source.field(slice);
   const grid = arrowGrid(view);
   const fromMiddle = ({ lng, lat }: ArrowPlace) => {
@@ -649,15 +684,25 @@ export async function readArrows(
     return Math.hypot((turns - Math.round(turns)) * 360, lat - view.center[1]);
   };
   const nearest = arrowPlaces(grid).sort((a, b) => fromMiddle(a) - fromMiddle(b));
-  const release = field.retain(field.chunksFor(nearest));
+  const viewChunks = field.chunksFor(nearest);
+  const release = field.retain(viewChunks);
   try {
     await field.load(field.missing(nearest).slice(0, source.maxChunks), isCurrent);
     if (!isCurrent()) return null;
     const wider = widerArrowGrid(grid);
     const places = arrowPlaces(wider);
+    const arrows = arrowFeatures(field, places, source.byOrigin);
+    const isWiderRead = field.missing(places).length === 0;
+    // Keep the center of the view newest so eviction drops edge blocks before middle ones. Asking
+    // what is missing counts as a use as well, so this has to come after it.
+    field.prioritize(viewChunks);
+    if (retain && arrows.features.length > 0) {
+      retain(field, [...viewChunks, ...field.chunksFor(places)]);
+    }
     return {
-      arrows: arrowFeatures(field, places, source.byOrigin),
-      grid: field.missing(places).length ? grid : wider,
+      arrows,
+      grid: isWiderRead ? wider : grid,
+      field,
     };
   } finally {
     release();
@@ -686,25 +731,54 @@ export function arrowScale(arrows: FeatureCollection): number {
 /** Dark, to read with the arrows' light edge over the colors of a weather layer below. */
 const ARROW_COLOR = "#1e293b";
 
-/** Pixels. About the least distance between two arrows, so that they seldom touch. */
-const LONGEST_ARROW = 36;
+/** What goes by how a wind is drawn: how long and wide, and how near to a point a click finds it. */
+const ARROW_LOOK = {
+  // Pixels. About the least distance between two arrows, so that they seldom touch.
+  geometryGeneratorArrowMaxLength: 36,
+  geometryGeneratorArrowWidth: DEFAULT_LAYER_STYLE.geometryGeneratorArrowWidth,
+  // Half of the longest arrow.
+  circleRadius: 18,
+};
+const LINE_LOOK: typeof ARROW_LOOK = {
+  // Long and thin enough to show the flow, and still readable as arrows on maps that show those.
+  geometryGeneratorArrowMaxLength: 96,
+  geometryGeneratorArrowWidth: 1.5,
+  // Lines run everywhere between the points, so a click there has to find one too, also at the
+  // edge of the globe, where a circle reaches less far. Where circles overlap, the nearest counts.
+  circleRadius: 50,
+};
+
+/**
+ * What to change in the style of a wind that is to be drawn as moving lines, or as arrows again:
+ * the length, the width and the reach of clicks, each only if it was not set by hand.
+ */
+export function windLookChange(style: LayerStyle, moving: boolean): Partial<LayerStyle> {
+  const [from, to] = moving ? [ARROW_LOOK, LINE_LOOK] : [LINE_LOOK, ARROW_LOOK];
+  const keys = Object.keys(to) as (keyof typeof ARROW_LOOK)[];
+  return Object.fromEntries(
+    keys.filter((key) => styleValue(style, key) === from[key]).map((key) => [key, to[key]]),
+  );
+}
 
 /** The style of a layer of {@link arrowFeatures}. */
-export function arrowLayerStyle(scale: number, byOrigin: boolean): Partial<LayerStyle> {
+export function arrowLayerStyle(
+  scale: number,
+  byOrigin: boolean,
+  moving = false,
+): Partial<LayerStyle> {
   return {
+    ...(moving ? LINE_LOOK : ARROW_LOOK),
     geometryGenerator: "arrow",
     geometryGeneratorArrowProperty: SPEED_FIELD,
     geometryGeneratorArrowMaxValue: scale,
-    geometryGeneratorArrowMaxLength: LONGEST_ARROW,
     geometryGeneratorArrowDirection: "bearing",
     geometryGeneratorArrowBearingProperty: "direction",
     geometryGeneratorArrowBearingFrom: byOrigin,
     geometryGeneratorArrowPositiveColor: ARROW_COLOR,
-    // Only the arrows show. The points they start from stay for clicks to find, on up to half of
-    // the longest arrow, and give the layer its symbol in the lists of layers.
+    // Only the arrows show. The points they start from stay for clicks to find, and give the layer
+    // its symbol in the lists of layers.
     fillOpacity: 0,
     strokeWidth: 0,
-    circleRadius: LONGEST_ARROW / 2,
     fillColor: ARROW_COLOR,
   };
 }

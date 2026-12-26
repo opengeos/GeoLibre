@@ -618,7 +618,9 @@ component. `slice` has the step along each dimension besides the two of the map,
 as the archive's own value: milliseconds since 1970 for a time, seconds for a lead
 time. As the map moves, GeoLibre replaces the layer's `geojson` with the arrows of
 the new view and records which ones it has under `drawn`; leave that key out when
-writing a project by hand. Without `dynamicalArrows` it is a plain point layer.
+writing a project by hand. `"moving": true` beside `dataset` asks for moving lines
+in place of the arrows, on maps that can draw them. Without `dynamicalArrows` it is
+a plain point layer.
 
 A layer may carry persistent attribute joins (Layer properties → Joins): live
 left joins that materialize columns from another layer's attribute table —

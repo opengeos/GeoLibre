@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 import { renderHook } from "@testing-library/react";
 import type { GeoLibreLayer } from "@geolibre/core";
+import type { MapControllerRef } from "../apps/geolibre-desktop/src/components/layout/toolbar/constants";
 import {
   clearDiagnostics,
   getDiagnosticsSnapshot,
@@ -302,6 +303,50 @@ describe("wind arrows", () => {
     unmount();
     await moveTo(120);
     assert.equal(reads, 4);
+    logged.mock.restore();
+  });
+
+  it("draws winds as moving lines on the map there is now, if its renderer can", async () => {
+    mockFetch(async () => new Response("", { status: 503 }));
+    const logged = mock.method(console, "error", () => {});
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+    /** A map that knows who waits for its terrain to change, as moving lines do. */
+    const newMap = () => {
+      const waiting = new Set<unknown>();
+      return {
+        waiting,
+        getTerrain: () => null,
+        on: (_event: string, listener: unknown) => waiting.add(listener),
+        off: (_event: string, listener: unknown) => waiting.delete(listener),
+      };
+    };
+    let map = newMap();
+    const engine = { getMap: () => map };
+    const controllerRef = { current: engine } as unknown as MapControllerRef;
+    const store = useAppStore.getState();
+    act(() => {
+      store.setPrimaryRenderer("maplibre");
+      const dynamicalArrows = { dataset: "gfs", variable: "wind_u_10m", slice: {}, moving: true };
+      const none = { type: "FeatureCollection" as const, features: [] };
+      store.addGeoJsonLayer("Wind", none, undefined, null, { metadata: { dynamicalArrows } });
+    });
+    const { rerender, unmount } = renderHook(
+      ({ generation }) => useDynamicalArrows(controllerRef, generation),
+      { initialProps: { generation: 1 } },
+    );
+    await waitFor(() => assert.equal(map.waiting.size, 1));
+
+    const before = map;
+    map = newMap();
+    rerender({ generation: 2 });
+    await waitFor(() => assert.equal(map.waiting.size, 1));
+    assert.equal(before.waiting.size, 0);
+
+    // Mapbox has arrows too, but its custom layers are not MapLibre's.
+    act(() => store.setPrimaryRenderer("mapbox"));
+    await settled();
+    assert.equal(map.waiting.size, 0);
+    unmount();
     logged.mock.restore();
   });
 });

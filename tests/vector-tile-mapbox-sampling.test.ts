@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
-import { loadedVectorTileFeatures } from "../apps/geolibre-desktop/src/hooks/useVectorTileGeometryBackfill";
+import {
+  loadedVectorTileFeatures,
+  onTilesSettled,
+} from "../apps/geolibre-desktop/src/hooks/useVectorTileGeometryBackfill";
 import { createPMTilesStoreLayer } from "../packages/map/src/pmtiles-layer";
 import { mapboxSourceId } from "../packages/map/src/style-layer-ids";
 
@@ -116,4 +119,35 @@ it("keeps the compiled Mapbox source when the named one is not on the map", () =
   };
   loadedVectorTileFeatures(map, layer, "mapbox");
   assert.deepEqual(queried, [mapboxSourceId(layer.id)]);
+});
+
+it("looks at the tiles again once they may be others, not after every frame", () => {
+  const listeners = new Map<string, Set<() => void>>();
+  const map = {
+    on: (event: string, listener: () => void) =>
+      listeners.set(event, (listeners.get(event) ?? new Set()).add(listener)),
+    off: (event: string, listener: () => void) => listeners.get(event)?.delete(listener),
+  };
+  const fire = (...events: string[]) => {
+    for (const event of events) for (const listener of listeners.get(event) ?? []) listener();
+  };
+  let looks = 0;
+  const stop = onTilesSettled(map, () => {
+    looks += 1;
+  });
+  // A map with an animated layer settles after each of its frames.
+  fire("idle", "idle", "idle");
+  assert.equal(looks, 0);
+  fire("sourcedata", "sourcedata");
+  assert.equal(looks, 0, "more may be on their way");
+  fire("idle", "idle");
+  assert.equal(looks, 1);
+  // Tiles loaded before come into view without any new data.
+  fire("moveend", "idle", "idle");
+  assert.equal(looks, 2);
+
+  stop();
+  fire("sourcedata", "moveend", "idle");
+  assert.equal(looks, 2);
+  assert.ok([...listeners.values()].every(({ size }) => size === 0));
 });

@@ -25,7 +25,9 @@ import {
   coversArrowGrid,
   readArrows,
   shrinkLevels,
+  windLookChange,
 } from "./dynamical-arrows";
+import type { MovingLines } from "./dynamical-line-layers";
 
 /** What a layer's `metadata.dynamicalArrows` holds. */
 export interface ArrowLayerInfo {
@@ -35,6 +37,8 @@ export interface ArrowLayerInfo {
   variable: string;
   /** The step to show. */
   slice: ArrowSlice;
+  /** Whether a map that can is to draw the wind as moving lines instead of arrows. */
+  moving?: boolean;
   /** What the layer's arrows show now, if it has any. */
   drawn?: { slice: ArrowSlice; grid: ArrowGrid };
 }
@@ -65,17 +69,40 @@ function isGrid(value: unknown): value is ArrowGrid {
 export function arrowLayerInfo(layer: GeoLibreLayer): ArrowLayerInfo | null {
   const info = layer.metadata.dynamicalArrows;
   if (layer.type !== "geojson" || !isRecord(info) || !isSlice(info.slice)) return null;
-  const { dataset, variable, slice, drawn } = info;
+  const { dataset, variable, slice, moving, drawn } = info;
   if (typeof dataset !== "string" || typeof variable !== "string") return null;
-  return isRecord(drawn) && isSlice(drawn.slice) && isGrid(drawn.grid)
-    ? { dataset, variable, slice, drawn: { slice: drawn.slice, grid: drawn.grid } }
-    : { dataset, variable, slice };
+  return {
+    dataset,
+    variable,
+    slice,
+    ...(moving === true ? { moving } : {}),
+    ...(isRecord(drawn) && isSlice(drawn.slice) && isGrid(drawn.grid)
+      ? { drawn: { slice: drawn.slice, grid: drawn.grid } }
+      : {}),
+  };
+}
+
+/** The change to a layer that has its wind drawn as moving lines, or as arrows again. */
+export function drawWindAs(
+  layer: GeoLibreLayer,
+  info: ArrowLayerInfo,
+  moving: boolean,
+): Partial<GeoLibreLayer> {
+  return {
+    style: { ...layer.style, ...windLookChange(layer.style, moving) },
+    metadata: { ...layer.metadata, dynamicalArrows: { ...info, moving } },
+  };
 }
 
 /** Whether two slices are the same step. */
 export function sameSlice(a: ArrowSlice, b: ArrowSlice): boolean {
   const names = Object.keys(a);
   return names.length === Object.keys(b).length && names.every((name) => a[name] === b[name]);
+}
+
+/** Whether two layers show the same wind at the same step. */
+function sameWind(a: ArrowLayerInfo, b: ArrowLayerInfo): boolean {
+  return a.dataset === b.dataset && a.variable === b.variable && sameSlice(a.slice, b.slice);
 }
 
 /** The scale of zoom 0 at the equator, as ArcGIS states one: on a screen of 96 dots per inch. */
@@ -152,16 +179,35 @@ export type OpenArrowSource = (dataset: string, variable: string) => Promise<Arr
  * Args:
  *   open: Opens a wind's archive.
  *   app: The host's API.
+ *   lines: Draws the winds that are to move, on a map that can.
  *
  * Returns:
  *   A function that stops it.
  */
-export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource): () => void {
+export function followArrowLayers(
+  open: OpenArrowSource,
+  app: ArcgisViewSource,
+  lines: MovingLines | null = null,
+): () => void {
   /** What each layer's arrows are being read for, or could not be read for. */
   const jobs = new Map<string, { view: ArrowView; info: ArrowLayerInfo }>();
+  /** The wind that each layer's moving lines follow. */
+  const moving = new Map<string, ArrowLayerInfo>();
+  /** Bounded block pins held for each layer's moving lines while active. */
+  const retained = new Map<string, () => void>();
+  let guest = false;
   let view: ArrowView | null = null;
   let watchedView: unknown[] = [];
   let watchedLayers: unknown[] = [];
+
+  /** Whether a layer's wind moves on this map now. */
+  const moves = (info: ArrowLayerInfo | null): boolean =>
+    Boolean(info?.moving && !guest && lines?.canMove());
+
+  const releaseRetained = (layerId: string): void => {
+    retained.get(layerId)?.();
+    retained.delete(layerId);
+  };
 
   const draw = async (layerId: string, job: { view: ArrowView; info: ArrowLayerInfo }) => {
     const { dataset, variable, slice } = job.info;
@@ -169,14 +215,31 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
     try {
       const source = await open(dataset, variable);
       if (!isCurrent()) return;
-      const read = await readArrows(source, slice, job.view, isCurrent);
+      const read = await readArrows(source, slice, job.view, isCurrent, (field, chunks) => {
+        const layer = useAppStore.getState().layers.find(({ id }) => id === layerId);
+        if (!isCurrent() || !layer || !moves(arrowLayerInfo(layer))) return;
+        releaseRetained(layerId);
+        retained.set(layerId, field.retainWithin(chunks));
+      });
       if (!read || !isCurrent()) return;
       jobs.delete(layerId);
+      const layer = useAppStore.getState().layers.find(({ id }) => id === layerId);
+      if (layer && moves(arrowLayerInfo(layer))) {
+        moving.set(layerId, job.info);
+        if (read.arrows.features.length === 0) releaseRetained(layerId);
+        // Without an arrow in view, as beside a regional model, no line would find wind either.
+        lines?.draw(layerId, read.arrows.features.length > 0 ? read.field : null);
+      } else {
+        releaseRetained(layerId);
+      }
       updateQuietly(layerId, (layer) => ({
         geojson: read.arrows,
         metadata: {
           ...layer.metadata,
-          dynamicalArrows: { dataset, variable, slice, drawn: { slice, grid: read.grid } },
+          dynamicalArrows: {
+            ...(arrowLayerInfo(layer) ?? job.info),
+            drawn: { slice, grid: read.grid },
+          },
         },
         ...withError(layer, null),
       }));
@@ -184,6 +247,16 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
       // The job stays, so that the same read is not tried over and over: only the next view, step
       // or showing of the layer starts another.
       if (isCurrent()) updateQuietly(layerId, (layer) => withError(layer, errorText(error)));
+    }
+  };
+
+  /** Draw the arrows of some layers again. */
+  const stopMoving = (isDone: (layerId: string) => boolean): void => {
+    for (const layerId of moving.keys()) {
+      if (!isDone(layerId)) continue;
+      moving.delete(layerId);
+      releaseRetained(layerId);
+      lines?.draw(layerId, null);
     }
   };
 
@@ -198,24 +271,30 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
       collaboration.isActive,
       collaboration.role,
     ];
-    const nowLayers = [layers, layerGroups];
+    const nowLayers = [layers, layerGroups, lines?.canMove()];
     const moved = changed(watchedView, nowView);
     if (!moved && !changed(watchedLayers, nowLayers)) return;
     watchedView = nowView;
     watchedLayers = nowLayers;
     // The same object until something about the view changes, which tells whether a job is for it.
     if (moved) {
-      const guest = collaboration.isActive && collaboration.role !== "host";
+      guest = collaboration.isActive && collaboration.role !== "host";
       view = guest ? null : currentArrowView(state, app);
     }
 
     const shown = new Set<string>();
+    const moveNow = new Set<string>();
     for (const layer of layers) {
       const info = arrowLayerInfo(layer);
+      if (moves(info)) moveNow.add(layer.id);
       if (!view || !info || !effectiveLayerRenderState(layer, layerGroups).visible) continue;
       if (mapView.zoom < layer.style.minZoom || mapView.zoom > layer.style.maxZoom) continue;
       shown.add(layer.id);
+      const followed = moving.get(layer.id);
+      const linesAreRight =
+        !moveNow.has(layer.id) || (followed !== undefined && sameWind(followed, info));
       if (
+        linesAreRight &&
         info.drawn &&
         !layer.connection?.lastError &&
         sameSlice(info.drawn.slice, info.slice) &&
@@ -225,12 +304,7 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
         continue;
       }
       const current = jobs.get(layer.id);
-      if (
-        current?.view === view &&
-        current.info.dataset === info.dataset &&
-        current.info.variable === info.variable &&
-        sameSlice(current.info.slice, info.slice)
-      ) {
+      if (current?.view === view && sameWind(current.info, info)) {
         continue;
       }
       const job = { view, info };
@@ -238,12 +312,18 @@ export function followArrowLayers(open: OpenArrowSource, app: ArcgisViewSource):
       void draw(layer.id, job);
     }
     for (const layerId of jobs.keys()) if (!shown.has(layerId)) jobs.delete(layerId);
+    stopMoving((layerId) => !moveNow.has(layerId));
   };
 
   const unsubscribe = useAppStore.subscribe(follow);
+  const stopWatching = lines?.onChange(follow);
   follow();
   return () => {
     unsubscribe();
+    stopWatching?.();
     jobs.clear();
+    stopMoving(() => true);
+    for (const release of retained.values()) release();
+    retained.clear();
   };
 }
