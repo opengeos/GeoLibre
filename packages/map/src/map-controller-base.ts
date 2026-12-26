@@ -292,7 +292,7 @@ export class MapControllerBase {
     const suffixes = new Map(
       [
         ...this.getCandidateStyleLayers(layer),
-        ...pmtilesDrawnLayerIds(layer).map((id) => ({ id, suffix: nativeLayerSuffix(id) })),
+        ...pmtilesDrawnLayerIds(layer).map((id) => ({ id, suffix: id.split("-").pop() })),
         ...this.getCompanionStyleLayers(map, layer),
       ]
         .filter(({ id }) => map.getLayer(id))
@@ -316,26 +316,55 @@ export class MapControllerBase {
     map: maplibregl.Map,
     layer: GeoLibreLayer,
   ): Array<{ id: string; suffix?: string }> {
-    return [
-      { id: invertedFillLayerId(layer.id), suffix: "inverted-fill" },
-      ...[lineDecorationLayerId(layer.id), ...pmtilesLineDecorationLayerIds(layer)].map((id) => ({
-        id,
-        suffix: "line-decoration",
-      })),
-      { id: generatorFillLayerId(layer.id), suffix: "generator-fill" },
-      { id: generatorLineLayerId(layer.id), suffix: "generator-line" },
-      { id: generatorCircleLayerId(layer.id), suffix: "generator-circle" },
-      { id: generatorArrowLayerId(layer.id), suffix: "generator-arrow" },
-      ...getExternalNativeLayerIds(layer).map((id) => ({
-        id: externalExtrusionLayerId(id),
-        suffix: "extrusion",
-      })),
-      // `<layer id>__stack_<position>_<kind>`: casing, stroke, glow, fill or hatch.
-      ...[...(getRegisteredSymbolStackIds(map, layer.id) ?? [])].map((id) => ({
+    const companions: Array<{ id: string; suffix?: string }> = [];
+    const isGeoJsonLike =
+      (layer.type === "geojson" || layer.type === "streaming") &&
+      layer.metadata.externalNativeLayer !== true &&
+      !(Array.isArray(layer.metadata.nativeLayerIds) && layer.metadata.nativeLayerIds.length > 0);
+    const hasLineDecoration =
+      Boolean(layer.style.lineDecoration) && layer.style.lineDecoration !== "none";
+
+    if (isGeoJsonLike && !layer.style.extrusionEnabled) {
+      if (layer.style.invertedFillEnabled) {
+        companions.push({ id: invertedFillLayerId(layer.id), suffix: "fill-inverted" });
+      }
+      if (hasLineDecoration) {
+        companions.push({ id: lineDecorationLayerId(layer.id), suffix: "line-decoration" });
+      }
+      if (layer.style.geometryGenerator && layer.style.geometryGenerator !== "none") {
+        companions.push(
+          { id: generatorFillLayerId(layer.id), suffix: "generator-fill" },
+          { id: generatorLineLayerId(layer.id), suffix: "generator-line" },
+          { id: generatorCircleLayerId(layer.id), suffix: "generator-circle" },
+          { id: generatorArrowLayerId(layer.id), suffix: "generator-arrow" },
+        );
+      }
+    }
+
+    if (layer.type === "pmtiles" && hasLineDecoration && !layer.style.extrusionEnabled) {
+      for (const id of pmtilesLineDecorationLayerIds(layer)) {
+        companions.push({ id, suffix: "line-decoration" });
+      }
+    }
+
+    if (layer.style.extrusionEnabled) {
+      for (const id of new Set([
+        ...getExternalNativeLayerIds(layer),
+        ...pmtilesDrawnLayerIds(layer),
+      ])) {
+        companions.push({ id: externalExtrusionLayerId(id), suffix: "extrusion" });
+      }
+    }
+
+    // `<layer id>__stack_<position>_<kind>`: casing, stroke, glow, fill or hatch.
+    for (const id of getRegisteredSymbolStackIds(map, layer.id) ?? []) {
+      companions.push({
         id,
         suffix: nativeLayerSuffix(id.slice(id.lastIndexOf("_") + 1)),
-      })),
-    ];
+      });
+    }
+
+    return companions;
   }
 
   protected getExternalBeforeStyleLayerId(layer: GeoLibreLayer | undefined): string | undefined {

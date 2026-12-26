@@ -41,8 +41,7 @@ const SUFFIX_LABELS: Record<string, string> = {
   text: "Text",
   raster: "Raster",
   // The layers a style option adds beside a layer's own, in the Style panel's
-  // words. Their ids end in two words, and the engines order one pair differently.
-  "inverted-fill": "Inverted fill",
+  // words.
   "fill-inverted": "Inverted fill",
   "line-decoration": "Line decorations",
   "generator-fill": "Derived polygons",

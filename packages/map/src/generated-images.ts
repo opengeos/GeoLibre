@@ -166,7 +166,7 @@ export function registerGeneratedImage(id: string, factory: GeneratedImageFactor
   if (isPlaceholder) {
     for (const ref of [...activeMaps]) {
       const map = ref.deref();
-      if (!map) {
+      if (!map || !wiredMaps.has(map)) {
         activeMaps.delete(ref);
         continue;
       }
@@ -240,7 +240,16 @@ export function ensureGeneratedImageHandler(map: maplibregl.Map): void {
   // Guard against stub maps (unit tests) that do not implement the event API.
   if (typeof map.on !== "function") return;
   wiredMaps.add(map);
-  activeMaps.add(new WeakRef(map));
+  const ref = new WeakRef(map);
+  activeMaps.add(ref);
+  // An image can finish loading after its map was removed. Dropping the map
+  // from both sets keeps late promises and placeholder replacements from
+  // calling into a removed map (on mapbox-gl, `addImage` would allocate a new
+  // style that nothing ever releases).
+  map.on("remove", () => {
+    wiredMaps.delete(map);
+    activeMaps.delete(ref);
+  });
   if (typeof map.setMissingStyleImageResolver === "function") {
     // MapLibre 6 fires styleimagemissing after collecting a tile's images.
     // Resolve beforehand, awaiting SVG rasterization as well as built-in tiles.
@@ -256,9 +265,6 @@ export function ensureGeneratedImageHandler(map: maplibregl.Map): void {
       generatedImageFactory(id) ? addGeneratedImage(map, id) : fallback?.(id),
     );
   } else {
-    // An image can finish loading after its map was removed. mapbox-gl would give
-    // that map a new style to hold it, and nothing would ever release that style.
-    map.on("remove", () => wiredMaps.delete(map));
     // Mapbox GL and older MapLibre versions still request images by event.
     map.on("styleimagemissing", (event) => {
       void addGeneratedImage(map, event.id);

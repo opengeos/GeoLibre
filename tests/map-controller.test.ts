@@ -2668,11 +2668,28 @@ describe("MapController style layer names", () => {
     // What `pmtiles_layer` writes for a vector archive: the source id alone.
     rivers.metadata.nativeLayerIds = ["rivers"];
     assert.deepEqual(drawnNames(rivers), {
-      "rivers-main-fill": "Rivers Fill",
-      "rivers-main-line": "Rivers Line",
-      "rivers-main-circle": "Rivers Circle",
+      "rivers-main-fill": "Rivers Polygons",
+      "rivers-main-line": "Rivers Lines",
+      "rivers-main-circle": "Rivers Points",
       "layer-rivers-line-decoration-main": "Rivers Line decorations",
     });
+  });
+
+  it("does not claim another layer's style layers when ids share a companion prefix", () => {
+    const generatorNamed = pointLayer("foo-generator", {
+      name: "Generator Layer",
+      geojson: square,
+    });
+    const rasterSibling: GeoLibreLayer = {
+      ...pointLayer("foo", { name: "Foo Raster" }),
+      type: "raster",
+      source: { type: "raster", tiles: ["https://tiles.test/{z}/{x}/{y}.png"] },
+      geojson: undefined,
+    };
+    const names = drawnNames(generatorNamed, rasterSibling);
+    assert.equal(names["layer-foo-generator-fill"], "Generator Layer Polygons");
+    assert.equal(names["layer-foo-generator-line"], "Generator Layer Lines");
+    assert.equal(names["layer-foo-raster"], "Foo Raster");
   });
 });
 
