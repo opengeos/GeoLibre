@@ -1,4 +1,5 @@
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
+import { getActiveMeanRadiusMeters } from "@geolibre/core";
 
 /**
  * Geometry for precision digitizing (#3530): COGO traverses (vertices placed
@@ -9,9 +10,6 @@ import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
  * Everything here is pure: screen projection is passed in, so the functions
  * are testable without a map.
  */
-
-/** Earth radius in metres, the WGS84 mean radius Turf uses. */
-const EARTH_RADIUS_M = 6371008.8;
 
 /** Distance units a COGO leg can be entered in, as metres per unit. */
 export const COGO_DISTANCE_UNITS = {
@@ -106,7 +104,7 @@ export function formatQuadrantBearing(azimuth: number): string {
  *
  * @param from - Start `[lng, lat]`.
  * @param azimuth - Degrees clockwise from north.
- * @param distance - Metres.
+ * @param distance - Metres on the active body.
  * @returns The destination `[lng, lat]`.
  */
 export function destinationPoint(from: Position, azimuth: number, distance: number): Position {
@@ -114,7 +112,7 @@ export function destinationPoint(from: Position, azimuth: number, distance: numb
   const lat1 = from[1] * toRad;
   const lng1 = from[0] * toRad;
   const theta = azimuth * toRad;
-  const delta = distance / EARTH_RADIUS_M;
+  const delta = distance / getActiveMeanRadiusMeters();
   const lat2 = Math.asin(
     Math.sin(lat1) * Math.cos(delta) + Math.cos(lat1) * Math.sin(delta) * Math.cos(theta),
   );
@@ -128,7 +126,7 @@ export function destinationPoint(from: Position, azimuth: number, distance: numb
   return [lng, lat2 / toRad];
 }
 
-/** Great-circle distance in metres (haversine). */
+/** Great-circle distance in metres (haversine) on the active body. */
 export function distanceMeters(a: Position, b: Position): number {
   const toRad = Math.PI / 180;
   const dLat = (b[1] - a[1]) * toRad;
@@ -136,7 +134,7 @@ export function distanceMeters(a: Position, b: Position): number {
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(a[1] * toRad) * Math.cos(b[1] * toRad) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
+  return 2 * getActiveMeanRadiusMeters() * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
 /** Initial great-circle azimuth from `a` to `b`, in [0, 360). */

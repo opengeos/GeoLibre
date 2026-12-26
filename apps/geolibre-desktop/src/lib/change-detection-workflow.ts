@@ -7,6 +7,7 @@
 import {
   computeClassTransitionMatrix,
   computeSpectralChangeStats,
+  earthAreaToBody,
   extractChangePolygons,
   type ClassTransitionMatrix,
   type SpectralChangeStats,
@@ -126,7 +127,7 @@ export function extractNumericFields(features: ReadonlyArray<Feature<Geometry | 
   return [...numeric].sort();
 }
 
-/** Approximate single-pixel ground area in square meters at the bbox mid-latitude. */
+/** Approximate single-pixel area on the active body in square meters, at the bbox mid-latitude. */
 export function computeApproximateCellAreaSqm(
   bounds: BoundsTuple,
   width: number,
@@ -138,7 +139,7 @@ export function computeApproximateCellAreaSqm(
   const metersPerDegLng = Math.max(1, Math.cos(midLatRad) * 111_320);
   const cellW = (Math.abs(east - west) / Math.max(1, width)) * metersPerDegLng;
   const cellH = (Math.abs(north - south) / Math.max(1, height)) * metersPerDegLat;
-  return Math.max(1, cellW * cellH);
+  return Math.max(1, earthAreaToBody(cellW * cellH));
 }
 
 const MAX_RASTERIZE_CELL_CHECKS = 2_000_000;
