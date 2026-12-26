@@ -20,6 +20,12 @@ import {
   resolvePageSize,
   type LayoutOptions,
 } from "./print-layout";
+import {
+  bookletSheet,
+  bookletSides,
+  type BookletBinding,
+  type BookletSheet,
+} from "./print-booklet";
 import type { PrintExtent } from "./print-extent";
 import {
   epsgFromCode,
@@ -644,8 +650,34 @@ function throwIfAtlasAborted(signal?: AbortSignal): void {
 }
 
 /**
+ * A PDF with an empty page for each side of a booklet's sheets.
+ *
+ * @param JsPdf - The jsPDF constructor.
+ * @param sheet - The sheet two pages are printed on.
+ * @param sideCount - Number of sides, two per sheet.
+ * @returns The document, ready for the atlas pages to be placed on it.
+ */
+function createBookletPdf(JsPdf: typeof jsPDF, sheet: BookletSheet, sideCount: number): jsPDF {
+  const { orientation, paper } = sheet;
+  const format: [number, number] = [sheet.widthMm, sheet.heightMm];
+  const pdf = new JsPdf({ orientation, unit: "mm", format });
+  for (let side = 1; side < sideCount; side++) pdf.addPage(format, orientation);
+  // For the print dialogs that read them from the PDF: turn the paper over like
+  // the page of a book, and keep the maps to scale if the sheet is a paper size.
+  pdf.viewerPreferences({
+    Duplex: orientation === "landscape" ? "DuplexFlipShortEdge" : "DuplexFlipLongEdge",
+    PrintScaling: paper ? "None" : "AppDefault",
+  });
+  return pdf;
+}
+
+/**
  * Export an atlas as one multi-page PDF: every coverage feature becomes a page
  * rendered through the same layout pipeline as the single-page export.
+ *
+ * With a `binding`, two pages go on each side of a sheet instead, in the order
+ * that makes a booklet once the sheets are printed on both sides, folded and
+ * stapled. Those sheets are made for paper and carry no georeference.
  *
  * @returns The saved file name, or null if the user cancelled the save dialog.
  */
@@ -653,6 +685,7 @@ export async function exportAtlasPdf(
   source: AtlasExportSource,
   filename: string,
   dpi = 150,
+  binding: BookletBinding | null = null,
 ): Promise<string | null> {
   const { total, optionsForPage, onProgress, onBeforeSave, signal } = source;
   if (total < 1) throw new Error("Atlas export needs at least one page");
@@ -663,6 +696,8 @@ export async function exportAtlasPdf(
   throwIfAtlasAborted(signal);
   let pdf: jsPDF | null = null;
   const viewports: (string | null)[] = [];
+  const sides = binding ? bookletSides(total, binding) : null;
+  let sheet: BookletSheet | null = null;
   for (let i = 0; i < total; i++) {
     throwIfAtlasAborted(signal);
     onProgress?.(i + 1, total);
@@ -672,15 +707,26 @@ export async function exportAtlasPdf(
     const { widthMm, heightMm } = pageMm(size);
     const orientation = widthMm >= heightMm ? "landscape" : "portrait";
     const canvas = renderToCanvas(opts, dpi);
-    if (!pdf) {
+    let x = 0;
+    if (sides) {
+      // The outermost sheet holds the first pages and the last ones, so every
+      // side exists before the first page is placed. That way the atlas still
+      // runs in its own order, and no canvas is kept for a later sheet.
+      sheet ??= bookletSheet(widthMm, heightMm);
+      pdf ??= createBookletPdf(JsPdf, sheet, sides.length);
+      const side = sides.findIndex((pages) => pages.includes(i));
+      pdf.setPage(side + 1);
+      const fold = sheet.widthMm / 2;
+      x = sides[side][0] === i ? fold - widthMm : fold;
+    } else if (!pdf) {
       pdf = new JsPdf({ orientation, unit: "mm", format: [widthMm, heightMm] });
     } else {
       // The page size is fixed while the dialog iterates, but pass it per page
       // anyway so a mid-export change can never mis-scale the remaining pages.
       pdf.addPage([widthMm, heightMm], orientation);
     }
-    pdf.addImage(canvas, "PNG", 0, 0, widthMm, heightMm, undefined, "FAST");
-    viewports.push(geoPdfPageEntry(opts, canvas, widthMm, heightMm));
+    pdf.addImage(canvas, "PNG", x, 0, widthMm, heightMm, undefined, "FAST");
+    if (!sides) viewports.push(geoPdfPageEntry(opts, canvas, widthMm, heightMm));
   }
   throwIfAtlasAborted(signal);
   writeGeoPdfViewports(pdf as jsPDF, viewports);

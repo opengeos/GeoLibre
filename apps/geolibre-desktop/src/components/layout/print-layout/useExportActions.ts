@@ -173,6 +173,7 @@ export function useExportActions({
       chartPageFilter,
       title,
       atlasFilenamePattern,
+      atlasBooklet,
     } = layout;
     if (!atlasActive || atlasBusy || atlasConfigBlocked) return;
     const pages = atlasPages;
@@ -249,7 +250,9 @@ export function useExportActions({
         stripAtlasTokens(stripDynamicLayoutTokens(title)) || projectName || "atlas",
       );
       if (kind === "pdf") {
-        await exportAtlasPdf(source, `${base}-atlas.pdf`, layout.exportDpi);
+        const binding = atlasBooklet === "none" ? null : atlasBooklet;
+        const name = `${base}-${binding ? "booklet" : "atlas"}.pdf`;
+        await exportAtlasPdf(source, name, layout.exportDpi, binding);
       } else {
         await exportAtlasPngZip(
           source,

@@ -280,6 +280,7 @@ PRINT_LAYOUT_DEFAULTS: dict[str, Any] = {
     "atlasSortDescending": False,
     "atlasFilter": "",
     "atlasFilenamePattern": "{atlas.pagenumber}-{atlas.name}",
+    "atlasBooklet": "none",
 }
 
 
@@ -298,9 +299,11 @@ PRINT_LAYOUT_CHOICES: dict[str, tuple[Any, ...]] = {
     "paperSize": (
         "a4",
         "a3",
+        "a5",
         "letter",
         "legal",
         "tabloid",
+        "halfletter",
         "fullhd",
         "hd",
         "uhd4k",
@@ -324,6 +327,7 @@ PRINT_LAYOUT_CHOICES: dict[str, tuple[Any, ...]] = {
     "captureMode": ("viewport", "extent"),
     "atlasCoverage": ("features", "line"),
     "atlasExtentMode": ("margin", "scale"),
+    "atlasBooklet": ("none", "left", "right"),
 }
 
 

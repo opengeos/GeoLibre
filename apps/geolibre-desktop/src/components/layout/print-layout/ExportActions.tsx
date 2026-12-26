@@ -2,6 +2,7 @@ import { getActiveEllipsoid } from "@geolibre/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@geolibre/ui";
 import { Check, ClipboardCopy, FileImage, FileText } from "lucide-react";
+import { bookletSheetCount } from "../../../lib/print-booklet";
 import type { PrintLayoutUiState } from "./state";
 import type { AtlasSeries } from "./useAtlasSeries";
 import type { useExportActions } from "./useExportActions";
@@ -16,6 +17,8 @@ interface ExportActionsProps {
   /** The atlas setting, AND-ed with the renderer being able to drive it. */
   atlasEnabled: boolean;
   atlas: AtlasSeries;
+  /** Whether the atlas PDF is arranged as a booklet. */
+  booklet: boolean;
   actions: ReturnType<typeof useExportActions>;
 }
 
@@ -28,6 +31,7 @@ export function ExportActions({
   georeferenced,
   atlasEnabled,
   atlas,
+  booklet,
   actions,
 }: ExportActionsProps) {
   const { t } = useTranslation();
@@ -118,10 +122,10 @@ export function ExportActions({
         // Say whether the PDF carries map coordinates (GeoPDF, GH #3523): a
         // tilted or globe view exports as a plain PDF.
         // An atlas georeferences each page on its own, so the current capture
-        // does not speak for the whole series.
+        // does not speak for the whole series. A booklet has no georeference.
         title={
           atlasActive
-            ? t("printLayout.geoPdf.atlas")
+            ? t(booklet ? "printLayout.geoPdf.booklet" : "printLayout.geoPdf.atlas")
             : hasCapture
               ? georeferenced
                 ? t("printLayout.geoPdf.georeferenced")
@@ -134,9 +138,11 @@ export function ExportActions({
       >
         <FileText className="me-2 h-4 w-4" />
         {atlasActive
-          ? t("printLayout.atlas.exportPdfPages", {
-              count: atlasPageCount,
-            })
+          ? booklet
+            ? t("printLayout.atlas.booklet.export", { count: bookletSheetCount(atlasPageCount) })
+            : t("printLayout.atlas.exportPdfPages", {
+                count: atlasPageCount,
+              })
           : t("printLayout.exportPdf")}
       </Button>
     </div>
