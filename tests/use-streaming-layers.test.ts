@@ -317,4 +317,33 @@ describe("useStreamingLayers", () => {
       wsMock.restore();
     }
   });
+
+  it("keeps an explicitly paused stream paused across same-project unmount and remount", () => {
+    const wsMock = installFakeWebSocket();
+    try {
+      const config: StreamingLayerConfig = {
+        protocol: "websocket",
+        url: "wss://same-project.example.com/feed",
+      };
+
+      useAppStore.getState().newProject({ name: "Same Project" });
+      approveStreamAutoConnect("stream-paused", config);
+      useAppStore.getState().addLayer(makeStreamingLayer("stream-paused", config));
+
+      const view = render(createElement(StreamingHarness));
+      assert.equal(wsMock.sockets.length, 1);
+
+      act(() => {
+        useStreamingRuntimeStore.getState().setLayerPaused("stream-paused", true);
+      });
+      assert.equal(wsMock.sockets[0]?.closed, true);
+
+      view.unmount();
+      render(createElement(StreamingHarness));
+      assert.equal(wsMock.sockets.length, 1);
+      assert.equal(useStreamingRuntimeStore.getState().layers["stream-paused"]?.paused, true);
+    } finally {
+      wsMock.restore();
+    }
+  });
 });

@@ -84,7 +84,8 @@ export const useStreamingRuntimeStore = create<StreamingRuntimeStoreState>((set)
       };
     }),
 
-  setLayerPaused: (layerId, paused) =>
+  setLayerPaused: (layerId, paused) => {
+    if (paused) revokeStreamAutoConnect(layerId);
     set((state) => {
       const current = state.layers[layerId] ?? defaultRuntimeState(layerId);
       return {
@@ -93,7 +94,8 @@ export const useStreamingRuntimeStore = create<StreamingRuntimeStoreState>((set)
           [layerId]: { ...current, paused },
         },
       };
-    }),
+    });
+  },
 
   recordLayerSnapshot: (layerId, metrics) =>
     set((state) => {
