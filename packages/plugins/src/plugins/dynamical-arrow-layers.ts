@@ -10,8 +10,8 @@ import {
   type AppState,
   effectiveLayerRenderState,
   type GeoLibreLayer,
+  runQuietly,
   useAppStore,
-  withoutHistory,
 } from "@geolibre/core";
 import { LocalizedError, localizedMessage } from "../localized-error";
 import type { GeoLibreAppAPI } from "../types";
@@ -111,11 +111,9 @@ function updateQuietly(
   layerId: string,
   change: (layer: GeoLibreLayer) => Partial<GeoLibreLayer>,
 ): void {
-  const { isDirty, layers, updateLayer } = useAppStore.getState();
+  const { layers, updateLayer } = useAppStore.getState();
   const layer = layers.find((entry) => entry.id === layerId);
-  if (!layer) return;
-  withoutHistory(() => updateLayer(layerId, change(layer)));
-  if (!isDirty) useAppStore.setState({ isDirty: false });
+  if (layer) runQuietly(() => updateLayer(layerId, change(layer)));
 }
 
 /** The error the Layers panel shows on a layer, or null to clear it. */

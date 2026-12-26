@@ -5,6 +5,7 @@ import type { FeatureCollection } from "geojson";
 import {
   clampLayerRefreshIntervalMs,
   createEmptyProject,
+  getHistoryCoalesceMs,
   MAX_LAYER_REFRESH_INTERVAL_MS,
   MAX_LAYER_REFRESH_INTERVAL_SECONDS,
   MIN_LAYER_REFRESH_INTERVAL_MS,
@@ -13,7 +14,10 @@ import {
   normalizeLayerConnection,
   normalizeSourceReloadRevision,
   parseProject,
+  redo,
   serializeProject,
+  setHistoryCoalesceMs,
+  undo,
   validateLayerRefreshIntervalSeconds,
   type GeoLibreLayer,
   type LayerGroup,
@@ -33,8 +37,10 @@ import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
 const originalFetch = globalThis.fetch;
+const originalCoalesceMs = getHistoryCoalesceMs();
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setHistoryCoalesceMs(originalCoalesceMs);
 });
 
 const {
@@ -50,6 +56,10 @@ const {
   supportsAutoRefresh,
   supportsRefreshFailurePolicy,
 } = await import("../apps/geolibre-desktop/src/lib/layer-refresh");
+const { restoreLocalFileLayers } =
+  await import("../apps/geolibre-desktop/src/lib/restore-local-layers");
+const { restoreRemoteGeoJsonLayers } =
+  await import("../apps/geolibre-desktop/src/lib/restore-remote-geojson-layers");
 const { parseCustomRefreshIntervalMs } =
   await import("../apps/geolibre-desktop/src/components/panels/layer-panel/layer-panel-utils");
 const { useLayerRefresh } =
@@ -973,6 +983,329 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       assert.equal(failurePatch.geojson, undefined);
     } finally {
       intervals.restore();
+    }
+  });
+
+  /** Refreshed every 30 seconds and never synced, so opening the project refreshes at once. */
+  const neverSynced = (onFailure: "keep-last" | "clear" = "keep-last") => ({
+    layerId: "dyn-geojson",
+    interval: 30,
+    lastSyncedAt: null,
+    lastError: null,
+    onFailure,
+  });
+
+  it("records an automatic refresh that replaces features as an undo step", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    setHistoryCoalesceMs(0);
+    let requests = 0;
+    globalThis.fetch = (async () =>
+      Response.json(makeCollection(`v${(requests += 1)}`))) as typeof fetch;
+    const label = () => useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label;
+    const steps = () => useAppStore.temporal.getState().pastStates.length;
+
+    try {
+      // Not due for a refresh, so its first features come from the project's own load.
+      const linked = makeDynamicGeoJsonLayer({
+        metadata: {},
+        geojson: undefined,
+        connection: { ...neverSynced(), lastSyncedAt: new Date().toISOString() },
+      });
+      useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [linked] });
+      render(createElement(createHost(linked.id).Host));
+      await act(() => restoreRemoteGeoJsonLayers());
+      assert.equal(label(), "v1");
+      assert.equal(steps(), 0);
+
+      await act(async () => intervals.tickAll());
+      await waitFor(() => assert.equal(label(), "v2"));
+      assert.equal(steps(), 1);
+      assert.equal(useAppStore.getState().isDirty, true);
+      act(() => undo());
+      assert.equal(label(), "v1");
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  // Both the project and the refresh load a linked file.
+  for (const order of [
+    ["project", "refresh"],
+    ["refresh", "project"],
+  ]) {
+    it(`leaves out both loads of a linked file on opening if the ${order[0]} answers first`, async () => {
+      const intervals = createFakeIntervals();
+      intervals.install();
+      setHistoryCoalesceMs(0);
+      const answers: Record<string, (response: Response) => void> = {};
+      const holdAnswerTo = (load: string) => {
+        globalThis.fetch = (() =>
+          new Promise<Response>((resolve) => (answers[load] = resolve))) as typeof fetch;
+      };
+
+      try {
+        const linked = makeDynamicGeoJsonLayer({
+          metadata: {},
+          geojson: undefined,
+          connection: neverSynced(),
+        });
+        useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [linked] });
+        holdAnswerTo("refresh");
+        render(createElement(createHost(linked.id).Host));
+        await waitFor(() => assert.ok(answers.refresh));
+        holdAnswerTo("project");
+        const projectLoad = restoreRemoteGeoJsonLayers();
+        await waitFor(() => assert.ok(answers.project));
+
+        for (const load of order) {
+          await act(async () => answers[load](Response.json(makeCollection(load))));
+          if (load === "project") await act(() => projectLoad);
+          else
+            await waitFor(() =>
+              assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^success/),
+            );
+        }
+        const { layers, isDirty } = useAppStore.getState();
+        assert.equal(layers[0]?.geojson?.features[0]?.properties?.label, "refresh");
+        assert.equal(useAppStore.temporal.getState().pastStates.length, 0);
+        assert.equal(isDirty, false);
+      } finally {
+        intervals.restore();
+      }
+    });
+  }
+
+  for (const [onFailure, steps] of [
+    ["keep-last", 0],
+    ["clear", 1],
+  ] as const) {
+    it(`records ${steps ? "an" : "no"} undo step if the refresh on opening fails with "${onFailure}"`, async () => {
+      const intervals = createFakeIntervals();
+      intervals.install();
+      setHistoryCoalesceMs(0);
+      globalThis.fetch = (async () => new Response("", { status: 503 })) as typeof fetch;
+      const currentLayer = () => useAppStore.getState().layers[0]!;
+
+      try {
+        // Saved with its features.
+        const linked = makeDynamicGeoJsonLayer({ connection: neverSynced(onFailure) });
+        useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [linked] });
+        render(createElement(createHost(linked.id).Host));
+        await waitFor(() => assert.ok(currentLayer().connection?.lastError));
+        assert.equal(useAppStore.temporal.getState().pastStates.length, steps);
+        assert.equal(useAppStore.getState().isDirty, steps > 0);
+        act(() => undo());
+        assert.equal(currentLayer().geojson?.features[0]?.properties?.label, "initial");
+      } finally {
+        intervals.restore();
+      }
+    });
+  }
+
+  it('leaves out a "clear"-policy opening refresh failure after the project load answers first', async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    setHistoryCoalesceMs(0);
+    const answers: Record<string, (response: Response) => void> = {};
+    const holdAnswerTo = (load: string) => {
+      globalThis.fetch = (() =>
+        new Promise<Response>((resolve) => (answers[load] = resolve))) as typeof fetch;
+    };
+
+    try {
+      const linked = makeDynamicGeoJsonLayer({
+        metadata: {},
+        geojson: undefined,
+        connection: neverSynced("clear"),
+      });
+      useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [linked] });
+      holdAnswerTo("refresh");
+      render(createElement(createHost(linked.id).Host));
+      await waitFor(() => assert.ok(answers.refresh));
+      holdAnswerTo("project");
+      const projectLoad = restoreRemoteGeoJsonLayers();
+      await waitFor(() => assert.ok(answers.project));
+
+      await act(async () => answers.project(Response.json(makeCollection("project"))));
+      await act(() => projectLoad);
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "project",
+      );
+
+      await act(async () => answers.refresh(new Response("", { status: 503 })));
+      await waitFor(() =>
+        assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^error:/),
+      );
+      assert.deepEqual(useAppStore.getState().layers[0]?.geojson?.features, []);
+      assert.equal(useAppStore.temporal.getState().pastStates.length, 0);
+      assert.equal(useAppStore.getState().isDirty, false);
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  it("keeps the opening refresh's features on undo when an unrelated edit happened after project restore", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    setHistoryCoalesceMs(0);
+    const answers: Record<string, (response: Response) => void> = {};
+    const holdAnswerTo = (load: string) => {
+      globalThis.fetch = (() =>
+        new Promise<Response>((resolve) => (answers[load] = resolve))) as typeof fetch;
+    };
+
+    try {
+      const linked = makeDynamicGeoJsonLayer({
+        metadata: {},
+        geojson: undefined,
+        connection: neverSynced(),
+      });
+      const other = geojsonLayer({ id: "other" });
+      useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [linked, other] });
+      holdAnswerTo("refresh");
+      render(createElement(createHost(linked.id).Host));
+      await waitFor(() => assert.ok(answers.refresh));
+      holdAnswerTo("project");
+      const projectLoad = restoreRemoteGeoJsonLayers();
+      await waitFor(() => assert.ok(answers.project));
+
+      await act(async () => answers.project(Response.json(makeCollection("project"))));
+      await act(() => projectLoad);
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "project",
+      );
+
+      // An unrelated edit snapshots the project-loaded copy; a later feature edit undone into
+      // futureStates must stay untouched when the opening refresh replaces the fetched copy.
+      act(() => useAppStore.getState().setLayerVisibility("other", false));
+      act(() =>
+        useAppStore.getState().updateLayer(linked.id, { geojson: makeCollection("edited") }),
+      );
+      act(() => undo());
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "project",
+      );
+
+      await act(async () => answers.refresh(Response.json(makeCollection("refresh"))));
+      await waitFor(() =>
+        assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^success/),
+      );
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "refresh",
+      );
+      assert.equal(useAppStore.temporal.getState().pastStates.length, 1);
+
+      act(() => undo());
+      assert.equal(useAppStore.getState().layers[1]?.visible, true);
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "refresh",
+      );
+
+      // Redoing back through the unrelated edit and the feature edit still preserves the user's edit.
+      act(() => redo());
+      act(() => redo());
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "edited",
+      );
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  it("leaves a watched file's first features out of the undo history", async () => {
+    setHistoryCoalesceMs(0);
+    const file = new TextEncoder().encode(JSON.stringify(makeCollection("v1")));
+    let fileChanged: ((event: { index: number; message: null }) => void) | undefined;
+    const desktop = window as Window & { __TAURI_INTERNALS__?: unknown };
+    desktop.__TAURI_INTERNALS__ = {
+      invoke: async (command: string) =>
+        command === "plugin:fs|stat" ? { size: file.length } : file,
+      transformCallback: (callback: typeof fileChanged) => {
+        fileChanged = callback;
+        return 1;
+      },
+    };
+    const currentLayer = () => useAppStore.getState().layers[0]!;
+    const steps = () => useAppStore.temporal.getState().pastStates.length;
+    const saved = geojsonLayer({
+      sourcePath: "/data/roads.geojson",
+      metadata: { watch: true },
+      geojson: undefined,
+    });
+    useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [saved] });
+    const { Host, api } = createHost(saved.id);
+    const { unmount } = render(createElement(Host));
+
+    try {
+      await waitFor(() => assert.ok(fileChanged));
+      act(() => fileChanged!({ index: 0, message: null }));
+      await waitFor(() =>
+        assert.equal(currentLayer().geojson?.features[0]?.properties?.label, "v1"),
+      );
+      assert.equal(steps(), 0);
+      assert.equal(useAppStore.getState().isDirty, false);
+
+      // What "Reload from disk" calls.
+      await act(() => api().handleRefreshLayer(currentLayer()));
+      assert.equal(steps(), 1);
+      assert.equal(useAppStore.getState().isDirty, true);
+    } finally {
+      unmount(); // Ends the watch, which still needs the stand-in.
+      delete desktop.__TAURI_INTERNALS__;
+    }
+  });
+
+  it("records a watched file reload as an undo step after restoreLocalFileLayers has loaded it", async () => {
+    setHistoryCoalesceMs(0);
+    let file = new TextEncoder().encode(JSON.stringify(makeCollection("v1")));
+    let fileChanged: ((event: { index: number; message: null }) => void) | undefined;
+    const desktop = window as Window & { __TAURI_INTERNALS__?: unknown };
+    desktop.__TAURI_INTERNALS__ = {
+      invoke: async (command: string) =>
+        command === "plugin:fs|stat" ? { size: file.length } : file,
+      transformCallback: (callback: typeof fileChanged) => {
+        fileChanged = callback;
+        return 1;
+      },
+    };
+    const currentLayer = () => useAppStore.getState().layers[0]!;
+    const steps = () => useAppStore.temporal.getState().pastStates.length;
+    const saved = geojsonLayer({
+      sourcePath: "/data/roads.geojson",
+      metadata: { watch: true, localFileReloadable: true },
+      geojson: undefined,
+    });
+    useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [saved] });
+    const { Host } = createHost(saved.id);
+    const { unmount } = render(createElement(Host));
+
+    try {
+      await waitFor(() => assert.ok(fileChanged));
+      await act(() => restoreLocalFileLayers());
+      assert.equal(currentLayer().geojson?.features[0]?.properties?.label, "v1");
+      assert.equal(steps(), 0);
+      assert.equal(useAppStore.getState().isDirty, false);
+
+      file = new TextEncoder().encode(JSON.stringify(makeCollection("v2")));
+      act(() => fileChanged!({ index: 0, message: null }));
+      await waitFor(() =>
+        assert.equal(currentLayer().geojson?.features[0]?.properties?.label, "v2"),
+      );
+      assert.equal(steps(), 1);
+      assert.equal(useAppStore.getState().isDirty, true);
+
+      act(() => undo());
+      assert.equal(currentLayer().geojson?.features[0]?.properties?.label, "v1");
+    } finally {
+      unmount();
+      delete desktop.__TAURI_INTERNALS__;
     }
   });
 

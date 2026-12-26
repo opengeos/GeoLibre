@@ -4,12 +4,14 @@ import {
   createLayerSliceSelector,
   extractDerivationDependencies,
   hasDisallowedAutomaticSqlAccess,
+  hasLayerVectorData,
+  isFetchedGeoJson,
   nextSourceReloadRevision,
   normalizeSourceReloadRevision,
+  runQuietly,
   useAppStore,
   useLayerIds,
   useLayerSlices,
-  withoutHistory,
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
@@ -234,7 +236,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   );
 
   const handleRefreshLayer = useCallback(
-    async (layer: GeoLibreLayer, automatic = false) => {
+    async (layer: GeoLibreLayer, automatic = false, userAsked = !automatic) => {
       const requestGeneration = useAppStore.getState().projectGeneration;
       const requestSourceUrl = layer.source.url;
       const mssqlRecoveryRefresh = layer.mssqlWritebackPending === true;
@@ -327,6 +329,17 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           return false;
         }
         return true;
+      };
+      // A load that nobody asked for is no edit, unless it replaces features the layer has. That
+      // takes an undo step, as only the history still holds the old ones.
+      const writeResult = (
+        before: GeoLibreLayer,
+        patch: Partial<GeoLibreLayer>,
+        replaceFetched = false,
+      ) => {
+        const write = () => updateLayer(layer.id, patch);
+        if (userAsked || (patch.geojson && hasLayerVectorData(before))) write();
+        else runQuietly(write, replaceFetched ? { replaceFetched: true } : undefined);
       };
       const snapshotSqlSources = (
         targetLayer: GeoLibreLayer,
@@ -553,7 +566,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const latest = getCurrentRequestLayer();
           if (!latest || !canCommitRefreshResult(latest)) return;
 
-          updateLayer(layer.id, {
+          writeResult(latest, {
             geojson,
             ...setLayerConnectionResult(latest, {
               syncedAt: new Date().toISOString(),
@@ -603,8 +616,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           // Scheduling a tile reload does not wait for MapLibre's HTTP tile
           // fetches, so keep the timestamp in transient UI state instead of
           // persisting it or marking a clean project dirty / polluting undo.
-          const wasDirty = useAppStore.getState().isDirty;
-          withoutHistory(() => {
+          runQuietly(() => {
             updateLayer(layer.id, {
               metadata: {
                 ...latest.metadata,
@@ -612,7 +624,6 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
               },
             });
           });
-          if (!wasDirty) useAppStore.setState({ isDirty: false });
 
           setRefreshStatuses((current) => ({
             ...current,
@@ -693,21 +704,28 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         const latest = getCurrentRequestLayer();
         if (!latest || !canCommitRefreshResult(latest)) return;
 
-        updateLayer(layer.id, {
-          geojson,
-          ...setLayerConnectionResult(latest, {
-            syncedAt: new Date().toISOString(),
-            error: null,
-          }),
-          metadata: {
-            ...latest.metadata,
-            featureCount,
-            // Source kinds whose refresh recomputes more than the count (an OGC
-            // API - Features layer's numberMatched/truncated, a delimited-text
-            // layer's columns) patch it here.
-            ...refreshedMetadata,
+        // On opening, the project loads a linked file too. If that answered first, what counts is
+        // whether the layer had features when this load started.
+        const replacingFetched = isFetchedGeoJson(latest.geojson);
+        writeResult(
+          replacingFetched ? layer : latest,
+          {
+            geojson,
+            ...setLayerConnectionResult(latest, {
+              syncedAt: new Date().toISOString(),
+              error: null,
+            }),
+            metadata: {
+              ...latest.metadata,
+              featureCount,
+              // Source kinds whose refresh recomputes more than the count (an OGC
+              // API - Features layer's numberMatched/truncated, a delimited-text
+              // layer's columns) patch it here.
+              ...refreshedMetadata,
+            },
           },
-        });
+          replacingFetched,
+        );
 
         setRefreshStatuses((current) => ({
           ...current,
@@ -740,14 +758,16 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             : error instanceof Error
               ? error.message
               : t("layers.refreshError");
-        updateLayer(
-          layer.id,
+        const replacingFetched = isFetchedGeoJson(latest.geojson);
+        writeResult(
+          replacingFetched ? layer : latest,
           getRefreshFailureLayerPatch(
             latest,
             message,
             mssqlRecoveryRefresh,
             isLayerRefreshBlockedByLiveEdits(latest),
           ),
+          replacingFetched,
         );
         setRefreshStatuses((current) => ({
           ...current,
@@ -831,7 +851,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       }
       if (requestUrl.protocol !== "http:" && requestUrl.protocol !== "https:") continue;
       const layer = currentLayer(id);
-      if (layer) void handleRefreshLayerRef.current(layer);
+      // A changed URL is the user's edit. The first load of a layer without features is not.
+      if (layer) void handleRefreshLayerRef.current(layer, false, alreadyObserved);
     }
   }, [wfsLayers, projectGeneration]);
 

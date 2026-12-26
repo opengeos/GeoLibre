@@ -22,6 +22,7 @@ import {
   trimHistoryBySize,
 } from "../history";
 import { applyJoinsToLayer } from "../joins";
+import { isFetchedGeoJson } from "../remote-geojson";
 import { scrubPrintLayoutForLayers } from "../print-layout-config";
 import { getRegionalBasemapByStyleUrl } from "../regional-basemaps";
 import {
@@ -544,7 +545,10 @@ function derivedColumnInputs(layer: GeoLibreLayer, layers: readonly GeoLibreLaye
  *
  * @param layersBefore - The live layers as they were before the change.
  */
-function addLateFeaturesToHistory(layersBefore: readonly GeoLibreLayer[]): void {
+function addLateFeaturesToHistory(
+  layersBefore: readonly GeoLibreLayer[],
+  replaceFetched = false,
+): void {
   const { getState, temporal } = boundStore();
   const { pastStates, futureStates } = temporal.getState();
   if (pastStates.length === 0 && futureStates.length === 0) return;
@@ -553,17 +557,21 @@ function addLateFeaturesToHistory(layersBefore: readonly GeoLibreLayer[]): void 
   const arrived: {
     before: GeoLibreLayer;
     after: GeoLibreLayer;
+    replacingFetched: boolean;
     loadedInputs: unknown[];
     // The copy for steps with other join tables, shared by those with the same definitions.
     unjoined: { from: GeoLibreLayer; to: GeoLibreLayer } | null;
   }[] = [];
   for (const before of layersBefore) {
-    if (hasLayerVectorData(before)) continue;
+    const replacingFetched = replaceFetched && isFetchedGeoJson(before.geojson);
+    if (hasLayerVectorData(before) && !replacingFetched) continue;
     const after = live.find(({ id }) => id === before.id);
     if (!after || !hasLayerVectorData(after)) continue;
+    if (replacingFetched && after.geojson === before.geojson) continue;
     arrived.push({
       before,
       after,
+      replacingFetched,
       loadedInputs: derivedColumnInputs(before, live),
       unjoined: null,
     });
@@ -581,9 +589,13 @@ function addLateFeaturesToHistory(layersBefore: readonly GeoLibreLayer[]): void 
       const nextLayers = layers.map((layer) => {
         const arrival = arrivedById.get(layer.id);
         if (!arrival) return layer;
-        const { before, after, loadedInputs } = arrival;
+        const { before, after, replacingFetched, loadedInputs } = arrival;
         if (!shallow(layer.source, before.source)) return layer;
-        if (hasLayerVectorData(layer) || getHistoryLayerPatch(layer)) return layer;
+        if (getHistoryLayerPatch(layer)) return layer;
+        const canReplace = replacingFetched
+          ? !hasLayerVectorData(layer) || isFetchedGeoJson(layer.geojson)
+          : !hasLayerVectorData(layer);
+        if (!canReplace) return layer;
 
         let from = before;
         let to = after;
@@ -601,6 +613,9 @@ function addLateFeaturesToHistory(layersBefore: readonly GeoLibreLayer[]): void 
           }
           from = arrival.unjoined.from;
           to = arrival.unjoined.to;
+        }
+        if (replacingFetched && layer.geojson !== from.geojson) {
+          from = { ...from, geojson: layer.geojson };
         }
         stateChanged = true;
         return layer === from
@@ -1049,8 +1064,19 @@ export function redo(): void {
   finishHistoryStep(previousBasemapStyleUrl);
 }
 
+/** Options for {@link withoutHistory} and {@link runQuietly}. */
+export interface WithoutHistoryOptions {
+  /**
+   * Also update undo/redo snapshots that still hold an unedited fetched
+   * collection (`isFetchedGeoJson`) replaced by this write, so undoing an
+   * unrelated edit does not revert to the earlier opening fetch.
+   */
+  replaceFetched?: boolean;
+}
+
 /** Nesting depth for {@link withoutHistory} so inner calls never resume prematurely. */
 let withoutHistoryDepth = 0;
+let withoutHistoryReplaceFetched = false;
 
 /**
  * Apply a store change that is not the user's (data loading in behind a
@@ -1061,19 +1087,22 @@ let withoutHistoryDepth = 0;
  * features from before a refresh.
  *
  * @param change - The store updates to apply.
+ * @param options - Optional backfill controls.
  */
-export function withoutHistory(change: () => void): void {
+export function withoutHistory(change: () => void, options?: WithoutHistoryOptions): void {
   const isOutermost = withoutHistoryDepth === 0;
   let layersBefore: GeoLibreLayer[] = [];
   let beforeGeojsonById: Map<string, FeatureCollection> | null = null;
   if (isOutermost) {
     cancelHistoryCoalesce(); // a burst left open would record this change
+    withoutHistoryReplaceFetched = false;
     layersBefore = boundStore().getState().layers;
     beforeGeojsonById = new Map();
     for (const layer of layersBefore) {
       if (layer.geojson) beforeGeojsonById.set(layer.id, layer.geojson);
     }
   }
+  if (options?.replaceFetched) withoutHistoryReplaceFetched = true;
   withoutHistoryDepth += 1;
   const temporal = boundStore().temporal.getState();
   if (isOutermost) {
@@ -1087,15 +1116,31 @@ export function withoutHistory(change: () => void): void {
         if (rehydrateBoundaryDeltasIfNeeded(beforeGeojsonById)) {
           pruneHistoryBySize();
         }
-        addLateFeaturesToHistory(layersBefore);
+        addLateFeaturesToHistory(layersBefore, withoutHistoryReplaceFetched);
       }
     } finally {
       withoutHistoryDepth -= 1;
       if (withoutHistoryDepth === 0) {
+        withoutHistoryReplaceFetched = false;
         temporal.resume();
       }
     }
   }
+}
+
+/**
+ * Apply a store change that is no edit, such as features loading in behind a
+ * project: without an undo step (see {@link withoutHistory}), and without
+ * making an unchanged project count as changed.
+ *
+ * @param change - The store updates to apply.
+ * @param options - Optional backfill controls forwarded to {@link withoutHistory}.
+ */
+export function runQuietly(change: () => void, options?: WithoutHistoryOptions): void {
+  const { isDirty } = boundStore().getState();
+  withoutHistory(change, options);
+  // In the same turn, so nothing renders with it set.
+  if (!isDirty) boundStore().setState({ isDirty: false });
 }
 
 /**

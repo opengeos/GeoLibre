@@ -12,8 +12,8 @@ import {
   parseLayersFile,
   projectFromStore,
   redactProjectCredentials,
+  runQuietly,
   useAppStore,
-  withoutHistory,
   type GeoLibreLayer,
   type GeoLibreProject,
   type LayersFileContent,
@@ -213,14 +213,7 @@ export async function fetchStartupLayerFeatures(
                 },
               }
             : { geojson: fetched };
-        const wasDirty = state.isDirty;
-        // Not an undo step: undo must not take the fetched features back out.
-        // The dirty flag is put back in the same synchronous turn, before any
-        // render or debounced subscriber (autosave) reads it.
-        withoutHistory(() => {
-          state.updateLayer(layer.id, patch);
-          if (!wasDirty) useAppStore.setState({ isDirty: false });
-        });
+        runQuietly(() => state.updateLayer(layer.id, patch));
       } catch (error) {
         console.warn(`[GeoLibre] Could not load startup layer "${layer.name}".`, error);
       }
