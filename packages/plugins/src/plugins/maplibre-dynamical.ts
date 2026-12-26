@@ -1441,14 +1441,33 @@ function buildPanel(container: HTMLElement): () => void {
           Boolean(style.diverging),
         );
         if (sampled) {
-          const nextMin = effectiveMin ?? sampled[0];
-          const nextMax = effectiveMax ?? sampled[1];
-          clim = nextMax > nextMin ? [nextMin, nextMax] : sampled;
+          const span = sampled[1] - sampled[0];
+          const manualMin = sampledMinBefore === null ? effectiveMin : null;
+          const manualMax = sampledMaxBefore === null ? effectiveMax : null;
+          if (manualMin !== null && manualMax === null) {
+            const nextMax = sampled[1] > manualMin ? sampled[1] : manualMin + span;
+            clim = nextMax > manualMin ? [manualMin, nextMax] : sampled;
+          } else if (manualMin === null && manualMax !== null) {
+            const nextMin = sampled[0] < manualMax ? sampled[0] : manualMax - span;
+            clim = nextMin < manualMax ? [nextMin, manualMax] : sampled;
+          } else {
+            clim = sampled;
+          }
         }
         if (!disposed && stillChosen()) {
           let changed = false;
+          const writeMin =
+            staleMin ||
+            sampledMinBefore !== null ||
+            effectiveMin === null ||
+            (clim !== null && clim[0] !== effectiveMin);
+          const writeMax =
+            staleMax ||
+            sampledMaxBefore !== null ||
+            effectiveMax === null ||
+            (clim !== null && clim[1] !== effectiveMax);
           if (
-            (staleMin || effectiveMin === null) &&
+            writeMin &&
             state.min === minBefore &&
             state.sampledRangeKey.min === sampledMinBefore
           ) {
@@ -1457,7 +1476,7 @@ function buildPanel(container: HTMLElement): () => void {
             changed = true;
           }
           if (
-            (staleMax || effectiveMax === null) &&
+            writeMax &&
             state.max === maxBefore &&
             state.sampledRangeKey.max === sampledMaxBefore
           ) {

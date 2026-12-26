@@ -466,12 +466,37 @@ describe("Dynamical panel", () => {
     assert.equal(minInput.value, "-5");
     assert.equal(maxInput.value, "3");
 
-    // Editing Max as well preserves both manual bounds across slice changes.
+    // A manual Min above the sampled Max keeps Min and shifts the automatic Max to stay valid.
+    assert.equal(await sliderText("Pressure level", true), "500 hPa");
+    minInput.value = "12";
+    minInput.dispatchEvent(new window.Event("input"));
+    addButton().click();
+    await found(() => (drawn.length === 4 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[3].clim, [12, 30]);
+    assert.equal(minInput.value, "12");
+    assert.equal(maxInput.value, "30");
+
+    // Symmetrically, a manual Max below the sampled Min keeps Max and shifts the automatic Min.
+    minInput.value = "";
+    minInput.dispatchEvent(new window.Event("input"));
+    maxInput.value = "-5";
+    maxInput.dispatchEvent(new window.Event("input"));
+    previousButton.click();
+    assert.equal(await sliderText("Pressure level"), "1000 hPa");
+    addButton().click();
+    await found(() => (drawn.length === 5 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[4].clim, [-11, -5]);
+    assert.equal(minInput.value, "-11");
+    assert.equal(maxInput.value, "-5");
+
+    // Setting both bounds manually preserves both across slice changes.
+    minInput.value = "-5";
+    minInput.dispatchEvent(new window.Event("input"));
     maxInput.value = "5";
     maxInput.dispatchEvent(new window.Event("input"));
     assert.equal(await sliderText("Pressure level", true), "500 hPa");
     addButton().click();
-    await found(() => (drawn.length === 4 && !addButton().disabled ? container : null));
-    assert.deepEqual(drawn[3].clim, [-5, 5]);
+    await found(() => (drawn.length === 6 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[5].clim, [-5, 5]);
   });
 });
