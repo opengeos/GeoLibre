@@ -494,7 +494,10 @@ describe("VectorField", () => {
       },
     );
     const chunks = Array.from({ length: 30 }, (_, i) => `0,${i}`);
-    await assert.rejects(field.load(chunks, () => true), /boom/);
+    await assert.rejects(
+      field.load(chunks, () => true),
+      /boom/,
+    );
     await new Promise((resolve) => setTimeout(resolve, 15));
     // Only the initial parallel batch should have started, not all 30 chunks.
     assert.ok(reads <= 6, `expected at most 6 reads, got ${reads}`);
