@@ -47,7 +47,8 @@
     "./ellipsoidal-buffer": "./src/ellipsoidal-buffer.ts",
     "./geojson-source-data": "./src/geojson-source-data.ts",
     "./range-cache": "./src/range-cache.ts",
-    "./geoarrow-deck-layer": "./src/geoarrow-deck-layer.ts"
+    "./geoarrow-deck-layer": "./src/geoarrow-deck-layer.ts",
+    "./generated-images": "./src/generated-images.ts"
   },
   "publishConfig": {
     "main": "./dist/headless.mjs",
@@ -136,12 +137,16 @@
       "./geoarrow-deck-layer": {
         "types": "./dist/geoarrow-deck-layer.d.mts",
         "import": "./dist/geoarrow-deck-layer.mjs"
+      },
+      "./generated-images": {
+        "types": "./dist/generated-images.d.mts",
+        "import": "./dist/generated-images.mjs"
       }
     },
     "access": "public"
   },
   "scripts": {
-    "build": "tsdown src/headless.ts src/globe-fit-bounds.ts src/derived-geometry.ts src/geojson-loader.ts src/pmtiles-layer.ts src/style-import.ts src/mapbox-style-export.ts src/style-layer-ids.ts src/tile-request-headers.ts src/layer-labels.ts src/map-capture.ts src/arcgis-sdk.ts src/arcgis-control-adapters.ts src/zarr-source.ts src/kerchunk-reference-store.ts src/epsg-proj4.ts src/ellipsoidal-buffer.ts src/geojson-source-data.ts src/range-cache.ts src/geoarrow-deck-layer.ts --format esm --dts"
+    "build": "tsdown src/headless.ts src/globe-fit-bounds.ts src/derived-geometry.ts src/geojson-loader.ts src/pmtiles-layer.ts src/style-import.ts src/mapbox-style-export.ts src/style-layer-ids.ts src/tile-request-headers.ts src/layer-labels.ts src/map-capture.ts src/arcgis-sdk.ts src/arcgis-control-adapters.ts src/zarr-source.ts src/kerchunk-reference-store.ts src/epsg-proj4.ts src/ellipsoidal-buffer.ts src/geojson-source-data.ts src/range-cache.ts src/geoarrow-deck-layer.ts src/generated-images.ts --format esm --dts"
   },
   "dependencies": {
     "@cesium/core": "^0.1.1",

@@ -2,6 +2,7 @@ import { SWIPE_PLUGIN_ID } from "../plugin-ids";
 export { SWIPE_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { useAppStore } from "@geolibre/core";
+import { ensureGeneratedImageHandler } from "@geolibre/map/generated-images";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MapLibreMap, TransformConstrainFunction } from "maplibre-gl";
 import { provideSwipeLoadState } from "../swipe-load-state";
@@ -549,6 +550,19 @@ const followHostCamera: TransformConstrainFunction = (center, zoom) => ({
 });
 
 /**
+ * Let the comparison map draw GeoLibre's own symbols.
+ *
+ * Markers, fill patterns, line decorations and value arrows are images a map
+ * asks for by id when it first draws them. The control copies the main map's
+ * style, which carries the ids but not the images, so this map has to be able
+ * to ask too.
+ */
+function withGeneratedImages(map: MapLibreMap): MapLibreMap {
+  ensureGeneratedImageHandler(map);
+  return map;
+}
+
+/**
  * Build the swipe's comparison map with the host's own engine.
  *
  * `maplibre-gl-swipe` constructs a second map for the clipped comparison pane.
@@ -566,7 +580,8 @@ export function swipeComparisonMapFactory(
 ): CreateSwipeComparisonMap {
   const mapboxgl = app?.getMapboxGl?.();
   if (!mapboxgl) {
-    return (options) => new maplibregl.Map({ ...options, transformConstrain: followHostCamera });
+    return (options) =>
+      withGeneratedImages(new maplibregl.Map({ ...options, transformConstrain: followHostCamera }));
   }
   // mapbox-gl reads its token from the global `mapboxgl.accessToken` unless the
   // constructor is handed one, and GeoLibre passes it per map rather than
@@ -574,10 +589,12 @@ export function swipeComparisonMapFactory(
   // "An API access token is required to use Mapbox GL" every frame.
   const accessToken = app?.getMapboxAccessToken?.() ?? undefined;
   return (options) =>
-    new mapboxgl.Map({
-      ...(options as unknown as ConstructorParameters<typeof mapboxgl.Map>[0]),
-      ...(accessToken ? { accessToken } : {}),
-    }) as unknown as MapLibreMap;
+    withGeneratedImages(
+      new mapboxgl.Map({
+        ...(options as unknown as ConstructorParameters<typeof mapboxgl.Map>[0]),
+        ...(accessToken ? { accessToken } : {}),
+      }) as unknown as MapLibreMap,
+    );
 }
 
 /**

@@ -8,6 +8,7 @@ import {
   swipeComparisonMapFactory,
 } from "../packages/plugins/src/plugins/maplibre-swipe";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
+import { registerGeneratedImage } from "@geolibre/map/generated-images";
 
 /** A host with only the doors the swipe options read. */
 function host(overrides: Partial<GeoLibreAppAPI> = {}): GeoLibreAppAPI {
@@ -56,6 +57,34 @@ describe("swipeComparisonMapFactory", () => {
     const map = create!(options as never);
     assert.ok(map instanceof FakeMapboxMap, "a MapLibre pane cannot overlay a mapbox-gl canvas");
     assert.deepEqual(built, [options]);
+  });
+
+  it("lets the comparison pane draw GeoLibre's own symbols", () => {
+    // The pane is given the main map's style, which names marker and pattern
+    // images but does not carry them; it has to be able to ask for them itself.
+    const images = new Map<string, unknown>();
+    let missing: ((event: { id: string }) => void) | undefined;
+    class PaneMap {
+      on(event: string, handler: typeof missing) {
+        if (event === "styleimagemissing") missing = handler;
+      }
+      hasImage(id: string) {
+        return images.has(id);
+      }
+      addImage(id: string, image: unknown) {
+        images.set(id, image);
+      }
+    }
+    const image = { width: 1, height: 1, data: new Uint8Array([220, 38, 38, 255]) };
+    registerGeneratedImage("test-swipe-marker", () => ({ image, pixelRatio: 2 }));
+
+    const create = swipeComparisonMapFactory(
+      host({ getMapboxGl: () => ({ Map: PaneMap }) as never }),
+    );
+    create({ container: {} as HTMLElement } as never);
+    assert.ok(missing, "the pane must listen for missing images");
+    missing({ id: "test-swipe-marker" });
+    assert.equal(images.get("test-swipe-marker"), image);
   });
 });
 

@@ -166,7 +166,7 @@ export function registerGeneratedImage(id: string, factory: GeneratedImageFactor
   if (isPlaceholder) {
     for (const ref of [...activeMaps]) {
       const map = ref.deref();
-      if (!map) {
+      if (!map || !wiredMaps.has(map)) {
         activeMaps.delete(ref);
         continue;
       }
@@ -215,6 +215,7 @@ function addGeneratedImage(map: maplibregl.Map, id: string): void | Promise<void
   if (result instanceof Promise) {
     return result
       .then((resolved) => {
+        if (!wiredMaps.has(map)) return;
         if (resolved && !map.hasImage(id)) {
           map.addImage(id, resolved.image, { pixelRatio: resolved.pixelRatio });
         } else if (!map.hasImage(id)) {
@@ -222,7 +223,7 @@ function addGeneratedImage(map: maplibregl.Map, id: string): void | Promise<void
         }
       })
       .catch(() => {
-        if (!map.hasImage(id)) {
+        if (wiredMaps.has(map) && !map.hasImage(id)) {
           map.addImage(id, { width: 1, height: 1, data: TRANSPARENT_1X1 });
         }
       });
@@ -239,7 +240,16 @@ export function ensureGeneratedImageHandler(map: maplibregl.Map): void {
   // Guard against stub maps (unit tests) that do not implement the event API.
   if (typeof map.on !== "function") return;
   wiredMaps.add(map);
-  activeMaps.add(new WeakRef(map));
+  const ref = new WeakRef(map);
+  activeMaps.add(ref);
+  // An image can finish loading after its map was removed. Dropping the map
+  // from both sets keeps late promises and placeholder replacements from
+  // calling into a removed map (on mapbox-gl, `addImage` would allocate a new
+  // style that nothing ever releases).
+  map.on("remove", () => {
+    wiredMaps.delete(map);
+    activeMaps.delete(ref);
+  });
   if (typeof map.setMissingStyleImageResolver === "function") {
     // MapLibre 6 fires styleimagemissing after collecting a tile's images.
     // Resolve beforehand, awaiting SVG rasterization as well as built-in tiles.
