@@ -28,7 +28,7 @@ same page, elements, and atlas settings. A project has one layout.
 
 | Group | Sizes |
 | --- | --- |
-| Paper | A4 (210 × 297 mm), A3 (297 × 420 mm), Letter (8.5 × 11 in), Legal (8.5 × 14 in), Tabloid (11 × 17 in) |
+| Paper | A4 (210 × 297 mm), A3 (297 × 420 mm), A5 (148 × 210 mm), Letter (8.5 × 11 in), Legal (8.5 × 14 in), Tabloid (11 × 17 in), Half letter (5.5 × 8.5 in) |
 | Screen / digital | Full HD (1920 × 1080 px), HD (1280 × 720 px), 4K UHD (3840 × 2160 px), Square (1080 × 1080 px) |
 
 **Custom…** takes a **Width** and **Height** in px or mm. **Orientation**
@@ -230,12 +230,42 @@ Use these tokens in the title, subtitle, footer, and the
 
 The default page file name is `{atlas.pagenumber}-{atlas.name}`.
 
+### Booklet
+
+**Page arrangement (PDF export)** can turn the atlas into a booklet: a PDF with
+two pages on each side of a sheet, ordered so that the printed sheets fold and
+staple into a small book. Choose **Booklet, bound on the left**, or **Booklet,
+bound on the right** for a language that is read from right to left.
+
+1. Pick a page size whose double is a paper you have. The composer names the
+   paper and counts the sheets.
+
+    | Page, in portrait | Sheet to print on |
+    | --- | --- |
+    | A5 | A4 |
+    | A4 | A3 |
+    | Half letter | Letter |
+    | Letter | Tabloid |
+
+2. Click **Export booklet PDF (N sheets)**.
+3. Print the PDF on both sides of the paper, at actual size, with **Flip on
+   short edge** (**long edge** for very narrow pages; the composer says which).
+   With the wrong edge, the back of every sheet is upside down.
+4. Keep the sheets in order with the first one on the outside, fold them in the
+   middle, and staple them along the fold.
+
+A sheet holds four pages, so up to three blank pages follow the last map. Most
+other pages, such as landscape ones, need a sheet that matches no common paper.
+Fit it to your paper in the print dialog: the maps then come out smaller than
+their scale says. The sheets carry no map coordinates; for a [GeoPDF](#geopdf),
+choose **Single pages**.
+
 ## Exporting
 
 | Button | Output |
 | --- | --- |
 | **Export PNG** | A raster image of the page. In an atlas it becomes **Export PNG ZIP**: one PNG per page in a ZIP file. |
-| **Export PDF** | A georeferenced PDF (GeoPDF) page of the chosen size. In an atlas it becomes **Export PDF (N pages)**: one multi-page PDF, each page georeferenced to its own map. |
+| **Export PDF** | A georeferenced PDF (GeoPDF) page of the chosen size. In an atlas it becomes **Export PDF (N pages)**: one multi-page PDF, each page georeferenced to its own map. It can also be a [booklet](#booklet) to print, fold and staple. |
 | **Export SVG** | An SVG of the page. Not available in an atlas. |
 | **Copy to Clipboard** | The page as a PNG on the clipboard. |
 
@@ -271,6 +301,7 @@ will get. To get a GeoPDF:
   switch the map projection to Mercator.
 - Use a custom CRS that has an EPSG code.
 - Use an Earth map. Moon and Mars projects export plain PDFs.
+- Keep an atlas in **Single pages**. A booklet is a plain PDF.
 
 !!! tip "Getting a sharper map"
     The map is captured from the on-screen map, so its detail is limited by the

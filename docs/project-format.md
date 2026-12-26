@@ -173,18 +173,20 @@ carries no `printLayout` key.
 
 - Title block: `title`, `subtitle`, `titlePlacement`, `titleAlign`. A blank
   `title` follows the project name rather than freezing a copy of it.
-- Page: `paperSize` (`a4`, `a3`, `letter`, `legal`, `tabloid`, `fullhd`, `hd`,
-  `uhd4k`, `square`, `custom`), `orientation`, `customWidth` / `customHeight` /
-  `customUnit` for `custom`, `pageMargin`, `pageBackground`, `panelTheme`
-  (`light` or `dark`), `exportDpi` (`72`, `150` or `300`; the resolution PNG
-  and PDF exports render a paper page at), and the page/map frame colours.
+- Page: `paperSize` (`a4`, `a3`, `a5`, `letter`, `legal`, `tabloid`,
+  `halfletter`, `fullhd`, `hd`, `uhd4k`, `square`, `custom`), `orientation`,
+  `customWidth` / `customHeight` / `customUnit` for `custom`, `pageMargin`,
+  `pageBackground`, `panelTheme` (`light` or `dark`), `exportDpi` (`72`, `150`
+  or `300`; the resolution PNG and PDF exports render a paper page at), and the
+  page/map frame colours.
 - Elements: the `show*` toggles for legend, scale bar, north arrow, footer,
   date, attribution, colorbar, custom legend and info block, with their
   per-element settings.
 - Data blocks: `tableLayerId` / `chartLayerId` name a project layer; a block
   whose layer is missing from the project opens cleared rather than blank.
 - Atlas: `atlasEnabled` plus the coverage layer, extent mode, sorting, filter
-  and filename pattern for the map series.
+  and filename pattern for the map series, and `atlasBooklet` (`none`, or the
+  edge a booklet PDF is bound on: `left` or `right`).
 - Overview map: `showInset`, `insetBasemap` (`positron`, `liberty`, `bright`,
   `dark`, `fiord` or `osm`), `insetZoomOffset` (zoom levels out from the main
   frame's extent, `-12` to `0`), `insetExtentColor`, and `insetBox` (see

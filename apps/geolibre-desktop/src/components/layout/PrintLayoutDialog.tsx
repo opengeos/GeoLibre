@@ -506,6 +506,7 @@ export function PrintLayoutDialog({
           georeferenced={canGeoPdf}
           atlasEnabled={atlasEnabled}
           atlas={atlas}
+          booklet={layout.atlasBooklet !== "none"}
           actions={actions}
         />
       </DialogContent>

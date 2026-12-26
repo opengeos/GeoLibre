@@ -2686,14 +2686,16 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Set the Print Layout composer's page, title, and map furniture.
 
         Only the settings given change. Common ones: `title`, `subtitle`,
-        `paper_size` (`a4`, `a3`, `letter`, `legal`, `tabloid`, `fullhd`,
-        `hd`, `uhd4k`, `square`, `custom`), `orientation` (`portrait`,
-        `landscape`), `export_dpi` (72, 150, 300), `show_legend`,
-        `show_scale_bar`, `show_north_arrow`, `show_footer`/`footer_text`,
-        `capture_mode` (`viewport`, `extent`) with `extent_bbox`
-        `[w, s, e, n]`, `show_data_table`/`table_layer_id`,
-        `show_data_chart`/`chart_layer_id`, and `atlas_enabled`/
-        `atlas_layer_id` (layer settings take an id or name).
+        `paper_size` (`a4`, `a3`, `a5`, `letter`, `legal`, `tabloid`,
+        `halfletter`, `fullhd`, `hd`, `uhd4k`, `square`, `custom`),
+        `orientation` (`portrait`, `landscape`), `export_dpi` (72, 150,
+        300), `show_legend`, `show_scale_bar`, `show_north_arrow`,
+        `show_footer`/`footer_text`, `capture_mode` (`viewport`, `extent`)
+        with `extent_bbox` `[w, s, e, n]`, `show_data_table`/
+        `table_layer_id`, `show_data_chart`/`chart_layer_id`,
+        `atlas_enabled`/`atlas_layer_id` (layer settings take an id or
+        name), and `atlas_booklet` (`none`, `left`, `right`: the edge to
+        bind an atlas booklet on).
 
         Args:
             path: Path to the `.geolibre.json` file.

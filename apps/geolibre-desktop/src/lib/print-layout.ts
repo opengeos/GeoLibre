@@ -39,9 +39,11 @@ import {
 export type PaperSizeId =
   | "a4"
   | "a3"
+  | "a5"
   | "letter"
   | "legal"
   | "tabloid"
+  | "halfletter"
   | "fullhd"
   | "hd"
   | "uhd4k"
@@ -88,6 +90,14 @@ export const PAPER_SIZES: PaperSize[] = [
     group: "paper",
   },
   {
+    id: "a5",
+    label: "A5 (148 × 210 mm)",
+    width: 148,
+    height: 210,
+    unit: "mm",
+    group: "paper",
+  },
+  {
     id: "letter",
     label: "Letter (8.5 × 11 in)",
     width: 215.9,
@@ -108,6 +118,14 @@ export const PAPER_SIZES: PaperSize[] = [
     label: "Tabloid (11 × 17 in)",
     width: 279.4,
     height: 431.8,
+    unit: "mm",
+    group: "paper",
+  },
+  {
+    id: "halfletter",
+    label: "Half letter (5.5 × 8.5 in)",
+    width: 139.7,
+    height: 215.9,
     unit: "mm",
     group: "paper",
   },

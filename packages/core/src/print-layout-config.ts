@@ -93,9 +93,11 @@ export interface PrintLayoutConfig {
   paperSize:
     | "a4"
     | "a3"
+    | "a5"
     | "letter"
     | "legal"
     | "tabloid"
+    | "halfletter"
     | "fullhd"
     | "hd"
     | "uhd4k"
@@ -231,6 +233,11 @@ export interface PrintLayoutConfig {
   atlasSortDescending: boolean;
   atlasFilter: string;
   atlasFilenamePattern: string;
+  /**
+   * Arrange the atlas PDF as a booklet to print on both sides, fold and staple,
+   * bound on this edge; "none" keeps one atlas page per PDF page.
+   */
+  atlasBooklet: "none" | "left" | "right";
 }
 
 /** The export resolutions the composer offers, in dots per inch. */
@@ -356,6 +363,7 @@ export const DEFAULT_PRINT_LAYOUT: PrintLayoutConfig = {
   atlasSortDescending: false,
   atlasFilter: "",
   atlasFilenamePattern: "{atlas.pagenumber}-{atlas.name}",
+  atlasBooklet: "none",
 };
 
 /** A fresh copy of the defaults, safe to hand to a store or a component. */
@@ -521,7 +529,20 @@ export function normalizePrintLayoutConfig(value: unknown): PrintLayoutConfig | 
 
     paperSize: oneOf(
       raw.paperSize,
-      ["a4", "a3", "letter", "legal", "tabloid", "fullhd", "hd", "uhd4k", "square", "custom"],
+      [
+        "a4",
+        "a3",
+        "a5",
+        "letter",
+        "legal",
+        "tabloid",
+        "halfletter",
+        "fullhd",
+        "hd",
+        "uhd4k",
+        "square",
+        "custom",
+      ],
       d.paperSize,
     ),
     orientation: oneOf(raw.orientation, ["portrait", "landscape"] as const, d.orientation),
@@ -643,6 +664,7 @@ export function normalizePrintLayoutConfig(value: unknown): PrintLayoutConfig | 
     atlasSortDescending: bool(raw.atlasSortDescending, d.atlasSortDescending),
     atlasFilter: str(raw.atlasFilter, d.atlasFilter),
     atlasFilenamePattern: str(raw.atlasFilenamePattern, d.atlasFilenamePattern),
+    atlasBooklet: oneOf(raw.atlasBooklet, ["none", "left", "right"] as const, d.atlasBooklet),
   };
 }
 
