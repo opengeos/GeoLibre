@@ -114,6 +114,9 @@ describe("external plugin loading closes credential reads", () => {
 
   // Plugins call it synchronously, so it can't wait for the readers itself.
   it("loads the style readers that importLayerStyle needs", async () => {
+    // Loading any plugin loads them, so this holds when the test runs alone too.
+    bundleIds = ["style-reader"];
+    await externalPlugins.loadExternalPlugins(new PluginManagerCtor(), [], [], { policy: null });
     const { useAppStore } = await import("@geolibre/core");
     const { createPluginLayerStyleActions } =
       await import("../apps/geolibre-desktop/src/lib/plugin-layer-style");
