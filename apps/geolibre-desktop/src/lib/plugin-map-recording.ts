@@ -75,6 +75,12 @@ export async function startPluginMapRecording(
   const run = async () => {
     // Loaded on first use, as the Record Video dialog is.
     const recorder = await import("./map-recorder");
+    if (controller.signal.aborted) {
+      throw new Error("The recording was stopped before it started.");
+    }
+    if (!canvas.isConnected) {
+      throw new Error("The map is not ready to be recorded.");
+    }
     const text = {
       title: String(options?.title ?? ""),
       caption: String(options?.caption ?? ""),
@@ -107,7 +113,9 @@ export async function startPluginMapRecording(
     clearTimeout(timer);
     owner.signal.removeEventListener("abort", abort);
     unsubscribe();
-    if (shown) usePluginRecordingStore.setState({ recording: null });
+    if (shown && usePluginRecordingStore.getState().recording === shown) {
+      usePluginRecordingStore.setState({ recording: null });
+    }
   });
 
   // The recorder rejects where it cannot start, and resolves with an empty take

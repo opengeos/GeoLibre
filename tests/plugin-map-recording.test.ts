@@ -235,6 +235,14 @@ describe("startMapRecording", () => {
     assert.equal(recorders.length, 0);
   });
 
+  it("does not start when the map canvas detaches while the recorder loads", async () => {
+    const { apis } = activate("a");
+    const starting = apis[0]!.startMapRecording!();
+    map.getCanvas().remove();
+    await assert.rejects(starting, /not ready/);
+    assert.equal(recorders.length, 0);
+  });
+
   it("stops when the renderer rebuilds its map", async () => {
     const { apis } = activate("a");
     const recording = await apis[0]!.startMapRecording!();
