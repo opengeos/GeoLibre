@@ -842,6 +842,33 @@ describe("emerging hot spot (space-time cube)", () => {
     assert.equal(Math.max(...norths), 90);
   });
 
+  it("ends the cells within a full turn", () => {
+    const at = (cells: Array<[number, number]>) =>
+      pointLayer(cells.map(([lon, lat], day) => [lon, lat, { t: BASE + day * DAY_MS }]));
+    const spans = (layer: GeoLibreLayer, cellSize: number) =>
+      run(emergingHotSpotTool, layer, { ...cubeParams, cellSize }).results[0].geojson.features.map(
+        (cell) => {
+          const [[west], [east]] = (cell.geometry as Polygon).coordinates[0];
+          return [west, east];
+        },
+      );
+    const nearPole: Array<[number, number]> = [
+      [0, 89.99],
+      [0, 89.995],
+      [0, 89.9999],
+    ];
+    assert.deepEqual(spans(at(nearPole), 5), [[0, 360]]);
+    // Longitudes that go on past a full turn keep their events.
+    const unwrapped: Array<[number, number]> = [
+      [0, 0],
+      [400, 0],
+      [401, 0],
+    ];
+    const [first, last] = spans(at(unwrapped), 1000);
+    assert.ok(first[0] === 0 && first[1] < 10, `${first}`);
+    assert.ok(last[0] <= 400 && last[1] === 401, `${last}`);
+  });
+
   it("builds the cube and flags a late-emerging hot spot", () => {
     const { results } = run(emergingHotSpotTool, spaceTimeLayer(), cubeParams);
     assert.equal(results.length, 1);

@@ -1088,8 +1088,9 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     const maxLon = Math.min(east + padLon, minLon + 360);
     const minLat = Math.max(south - padLat, -90);
     const maxLat = Math.min(north + padLat, 90);
-    // The middle latitude of the padded grid stays below 90° even for a point on a
-    // pole, so the cells get a finite width.
+    // Every row has the width a cell takes at the grid's middle latitude, so cells
+    // are narrower on the ground toward a pole. That latitude stays below 90° even
+    // for a point on a pole, so the width is finite.
     const kmPerDegLon = kmPerDegLat * Math.cos(((minLat + maxLat) / 2) * toRad);
     const cellLon = cellSize / kmPerDegLon;
     const cellLat = cellSize / kmPerDegLat;
@@ -1690,7 +1691,9 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
         patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
         const cellWest = minLon + col * cellLon;
-        const cellEast = Math.min(cellWest + cellLon, minLon + 360);
+        // Near a pole a cell can come out wider than a full turn. Longitudes past
+        // ±180° can span more than that, so the last column still holds its events.
+        const cellEast = Math.min(cellWest + cellLon, Math.max(minLon + 360, maxLon));
         const cellSouth = minLat + row * cellLat;
         const cellNorth = Math.min(cellSouth + cellLat, 90);
         cells.push(
