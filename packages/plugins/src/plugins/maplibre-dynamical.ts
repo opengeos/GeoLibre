@@ -27,6 +27,7 @@ import {
   bboxCenter,
   bboxContains,
   isLeadTimeDimension,
+  isProjectedGrid,
   isTemporalDimension,
   memberDimension,
   nearestIndex,
@@ -162,6 +163,8 @@ interface PanelState {
   colormap: string | null;
   min: string;
   max: string;
+  /** Slice key that last auto-filled each bound, or null when defaults or the user set it. */
+  sampledRangeKey: { min: string | null; max: string | null };
   aboutOpen: boolean;
   live: LiveLayer | null;
   /** The point a time series was read at; it carries over to other variables and datasets. */
@@ -176,6 +179,7 @@ function initialState(): PanelState {
     colormap: null,
     min: "",
     max: "",
+    sampledRangeKey: { min: null, max: null },
     aboutOpen: false,
     live: null,
     point: null,
@@ -261,14 +265,34 @@ async function zarrRoot(store: ZarrKeyReader) {
   return { zarr, root: zarr.root(store) };
 }
 
-function toNumbers(data: ArrayLike<unknown>): number[] {
-  return Array.from(data, (value) => Number(value));
-}
-
 /** Milliseconds per unit of a CF duration unit (`seconds`, `hours`), or null. */
 function durationUnitMs(units: unknown): number | null {
   if (typeof units !== "string") return null;
   return parseCfTimeUnits(`${units} since 1970-01-01`)?.unitMs ?? null;
+}
+
+/**
+ * The array that holds a dimension's coordinates. A variable in a group, such as
+ * `pressure_level/wind_u`, has them beside it. For a level that is the only place: at the root,
+ * its name is the group's.
+ *
+ * Returns:
+ *   The array, or null when the repository has none.
+ */
+async function openCoordinate(
+  store: ZarrKeyReader,
+  zarr: Awaited<ReturnType<typeof zarrRoot>>["zarr"],
+  root: Awaited<ReturnType<typeof zarrRoot>>["root"],
+  variable: DynamicalVariable,
+  name: string,
+) {
+  const group = variable.name.slice(0, variable.name.lastIndexOf("/") + 1);
+  for (const path of new Set([group + name, name])) {
+    if (!(await store.get(`/${path}/zarr.json`))) continue;
+    const node = await zarr.open.v3(root.resolve(path));
+    if (node.kind === "array") return node;
+  }
+  return null;
 }
 
 /**
@@ -291,10 +315,21 @@ function readSliceAxes(
         let attributes: Record<string, unknown> = {};
         // Only a coordinate the repository lacks falls back to indices. A failed read rejects,
         // which drops the cached promise, rather than labelling the sliders with indices all session.
-        if (await store.get(`/${name}/zarr.json`)) {
-          const array = await zarr.open.v3(root.resolve(name), { kind: "array" });
+        const array = await openCoordinate(store, zarr, root, variable, name);
+        if (array) {
           attributes = array.attrs as Record<string, unknown>;
-          coordinates = toNumbers((await zarr.get(array)).data as ArrayLike<unknown>);
+          const steps = Array.from((await zarr.get(array)).data as ArrayLike<unknown>);
+          // Words, as in `mean` and `standard_deviation`: the slider moves over their indices.
+          if (steps.some((step) => typeof step === "string")) {
+            axes.push({
+              name,
+              values: steps.map((_, index) => index),
+              labels: steps.map(String),
+              temporal: false,
+            });
+            continue;
+          }
+          coordinates = steps.map(Number);
         } else {
           const size = dataset.dimensions[name]?.size ?? 1;
           coordinates = Array.from({ length: size }, (_, index) => index);
@@ -320,10 +355,14 @@ function readSliceAxes(
             temporal: false,
           });
         } else {
+          // `500 hPa`; a unit of 1 marks a plain number, such as an ensemble member.
+          const unit = String(attributes.units ?? dataset.dimensions[name]?.unit ?? "");
           axes.push({
             name,
             values: coordinates,
-            labels: coordinates.map(String),
+            labels: coordinates.map((value) =>
+              unit && unit !== "1" ? `${value} ${unit}` : `${value}`,
+            ),
             temporal: false,
           });
         }
@@ -350,7 +389,8 @@ function sliceLabel(axes: SliceAxis[], indices: Record<string, number>): string 
       const label = axis.labels[indices[axis.name] ?? 0] ?? "";
       if (axis.name === "init_time") return tr("initLabel", "init {{time}}", { time: label });
       if (isLeadTimeDimension(axis.name) || axis.name === "time") return label;
-      return `${axis.name} ${label}`;
+      // `500 hPa` and `mean` speak for themselves; a bare number or extra time axis needs its axis.
+      return !axis.temporal && /[a-z]/i.test(label) ? label : `${axis.name} ${label}`;
     })
     .join(" ");
 }
@@ -496,7 +536,7 @@ function readGridCoordinates(
         spatial.find((dim) => dim.axis === "x" || dim.name === "longitude")?.name ?? "longitude";
       const yName =
         spatial.find((dim) => dim.axis === "y" || dim.name === "latitude")?.name ?? "latitude";
-      const projected = projectedDimensions(dataset);
+      const projected = isProjectedGrid(dataset);
       const [x, y, projection] = await Promise.all([
         readCoordinate(store, xName),
         readCoordinate(store, yName),
@@ -1068,6 +1108,7 @@ function buildPanel(container: HTMLElement): () => void {
     state.colormap = style.colormap;
     state.min = style.clim ? String(style.clim[0]) : "";
     state.max = style.clim ? String(style.clim[1]) : "";
+    state.sampledRangeKey = { min: null, max: null };
     renderStyle();
   };
 
@@ -1089,7 +1130,9 @@ function buildPanel(container: HTMLElement): () => void {
     if (isLeadTimeDimension(name)) return tr("axisLead", "Lead time");
     if (name === "time") return tr("axisTime", "Time");
     if (name === "ensemble_member") return tr("axisMember", "Ensemble member");
-    return name;
+    // The archive's own word, like the variables' names: `pressure_level`, `statistic`.
+    const words = name.replaceAll("_", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
   };
 
   const renderSliders = (): void => {
@@ -1100,6 +1143,8 @@ function buildPanel(container: HTMLElement): () => void {
       const wrap = element("div", CSS.slider);
       const head = element("div", CSS.sliderHead);
       const value = element("span", CSS.sliderValue);
+      // Named hook for panel tests so they do not depend on sibling DOM layout.
+      value.setAttribute("data-axis-value", title);
       head.append(element("span", undefined, title), value);
       const range = element("input", CSS.range);
       range.type = "range";
@@ -1334,11 +1379,23 @@ function buildPanel(container: HTMLElement): () => void {
   ): string =>
     [dataset.title, variable.longName, sliceLabel(sliceAxes, indices)].filter(Boolean).join(" · ");
 
-  const readRange = (): [number, number] | null => {
-    const min = state.min.trim() === "" ? Number.NaN : Number(state.min);
-    const max = state.max.trim() === "" ? Number.NaN : Number(state.max);
-    return Number.isFinite(min) && Number.isFinite(max) && max > min ? [min, max] : null;
+  const parseBound = (raw: string): number | null => {
+    if (raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
   };
+
+  const sliceRangeKey = (
+    datasetId: string,
+    variableName: string,
+    sliceAxes: SliceAxis[],
+    indices: Record<string, number>,
+  ): string =>
+    JSON.stringify([
+      datasetId,
+      variableName,
+      sliceAxes.map((axis) => [axis.name, indices[axis.name] ?? 0]),
+    ]);
 
   const addLayer = async (): Promise<void> => {
     const app = appRef;
@@ -1360,10 +1417,22 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(tr("opening", "Opening {{name}}…", { name: dataset.title }));
       const store = await openRepository(dataset);
       const style = defaultVariableStyle(variable);
-      let clim = readRange();
+      const rangeKey = sliceRangeKey(dataset.id, variable.name, sliceAxes, indices);
+      const staleMin = state.sampledRangeKey.min !== null && state.sampledRangeKey.min !== rangeKey;
+      const staleMax = state.sampledRangeKey.max !== null && state.sampledRangeKey.max !== rangeKey;
+      const effectiveMin = staleMin ? null : parseBound(state.min);
+      const effectiveMax = staleMax ? null : parseBound(state.max);
+      let clim: [number, number] | null =
+        effectiveMin !== null && effectiveMax !== null && effectiveMax > effectiveMin
+          ? [effectiveMin, effectiveMax]
+          : null;
       if (!clim) {
+        const minBefore = state.min;
+        const maxBefore = state.max;
+        const sampledMinBefore = state.sampledRangeKey.min;
+        const sampledMaxBefore = state.sampledRangeKey.max;
         setStatus(tr("sampling", "Reading a sample to set the color range…"));
-        clim = await sampleClim(
+        const sampled = await sampleClim(
           dataset,
           variable,
           store,
@@ -1371,14 +1440,57 @@ function buildPanel(container: HTMLElement): () => void {
           indices,
           Boolean(style.diverging),
         );
-        if (clim && !disposed && stillChosen()) {
-          state.min = String(clim[0]);
-          state.max = String(clim[1]);
-          renderStyle();
+        if (sampled) {
+          const span = sampled[1] - sampled[0];
+          const manualMin = sampledMinBefore === null ? effectiveMin : null;
+          const manualMax = sampledMaxBefore === null ? effectiveMax : null;
+          if (manualMin !== null && manualMax === null) {
+            const nextMax = sampled[1] > manualMin ? sampled[1] : manualMin + span;
+            clim = nextMax > manualMin ? [manualMin, nextMax] : sampled;
+          } else if (manualMin === null && manualMax !== null) {
+            const nextMin = sampled[0] < manualMax ? sampled[0] : manualMax - span;
+            clim = nextMin < manualMax ? [nextMin, manualMax] : sampled;
+          } else {
+            clim = sampled;
+          }
+        }
+        if (!disposed && stillChosen()) {
+          let changed = false;
+          const writeMin =
+            staleMin ||
+            sampledMinBefore !== null ||
+            effectiveMin === null ||
+            (clim !== null && clim[0] !== effectiveMin);
+          const writeMax =
+            staleMax ||
+            sampledMaxBefore !== null ||
+            effectiveMax === null ||
+            (clim !== null && clim[1] !== effectiveMax);
+          if (
+            writeMin &&
+            state.min === minBefore &&
+            state.sampledRangeKey.min === sampledMinBefore
+          ) {
+            state.min = clim ? String(clim[0]) : "";
+            state.sampledRangeKey.min = clim ? rangeKey : null;
+            changed = true;
+          }
+          if (
+            writeMax &&
+            state.max === maxBefore &&
+            state.sampledRangeKey.max === sampledMaxBefore
+          ) {
+            state.max = clim ? String(clim[1]) : "";
+            state.sampledRangeKey.max = clim ? rangeKey : null;
+            changed = true;
+          }
+          if (changed) renderStyle();
         }
       }
       const projected = projectedDimensions(dataset);
-      const storeProj4 = projected ? await readProjection(store) : null;
+      // Given a projection, even one of plain degrees, the renderer no longer wraps longitudes: of
+      // a grid from 0 to 360 it would draw nothing west of Greenwich.
+      const storeProj4 = isProjectedGrid(dataset) ? await readProjection(store) : null;
       // The renderer can change during the reads above; the globe may refuse this dataset now.
       if (globeBlock(dataset)) {
         setStatus(null);
@@ -1727,7 +1839,8 @@ function buildPanel(container: HTMLElement): () => void {
     if (!current || !state.point) return;
     const unit = current.variable.unit ? ` (${current.variable.unit})` : "";
     appRef?.exportTextFile?.(
-      `${current.datasetId}-${current.variable.name}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
+      // A variable in a group has a slash in its name.
+      `${current.datasetId}-${current.variable.name.replaceAll("/", "-")}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
       seriesCsv(current.steps, `${current.variable.name}${unit}`),
       { description: "CSV", extensions: ["csv"], mimeType: "text/csv", promptName: true },
     );
@@ -1747,9 +1860,11 @@ function buildPanel(container: HTMLElement): () => void {
   });
   minInput.addEventListener("input", () => {
     state.min = minInput.value;
+    state.sampledRangeKey.min = null;
   });
   maxInput.addEventListener("input", () => {
     state.max = maxInput.value;
+    state.sampledRangeKey.max = null;
   });
   addButton.addEventListener("click", () => void addLayer());
   // A renderer swap with the panel open moves the dataset onto or off the globe.

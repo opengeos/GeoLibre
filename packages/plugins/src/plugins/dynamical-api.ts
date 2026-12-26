@@ -489,6 +489,14 @@ export function projectedDimensions(
 }
 
 /**
+ * Whether a dataset's cells are placed by its CRS. The names of its axes alone do not say so:
+ * WeatherNext calls its longitudes and latitudes x and y.
+ */
+export function isProjectedGrid(dataset: DynamicalDataset): boolean {
+  return projectedDimensions(dataset) !== null && !isGeographicGrid(dataset);
+}
+
+/**
  * The outer edges of a projected grid, from the cell-centre extents the collection lists.
  *
  * Returns:
@@ -649,6 +657,18 @@ export interface DynamicalVariableStyle {
  * runs and models; elsewhere the panel samples the data.
  */
 export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVariableStyle {
+  const style = surfaceStyle(variable);
+  // A variable in a group has levels, from the ground up to the stratosphere: only a percentage
+  // keeps to one range on all of them.
+  const hasLevels = variable.name.includes("/");
+  return hasLevels && !isPercentage(variable) ? { ...style, clim: undefined } : style;
+}
+
+function isPercentage({ unit }: DynamicalVariable): boolean {
+  return unit === "percent" || unit === "%";
+}
+
+function surfaceStyle(variable: DynamicalVariable): DynamicalVariableStyle {
   const name = variable.name.toLowerCase();
   const unit = variable.unit;
   if (unit === "degree_Celsius" || unit === "K") {
@@ -657,14 +677,15 @@ export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVari
     }
     return { colormap: "coolwarm" };
   }
-  if (unit === "percent" || unit === "%") {
+  if (isPercentage(variable)) {
     if (name.includes("cloud")) return { colormap: "gray", clim: [0, 100] };
     if (name.includes("frozen")) return { colormap: "blues", clim: [0, 100] };
     return { colormap: "viridis", clim: [0, 100] };
   }
   if (unit === "1" && name.startsWith("categorical")) return { colormap: "blues", clim: [0, 1] };
   if (unit === "m s-1" || unit === "m/s") {
-    if (/(^|_)wind_[uv]_/.test(name) || /_[uv]_component/.test(name)) {
+    // One component of a wind, as in `wind_u_10m` and `pressure_level/wind_v`: it has a sign.
+    if (/(^|[_/])[uv](_|$)/.test(name)) {
       return { colormap: "coolwarm", clim: [-25, 25], diverging: true };
     }
     return { colormap: "viridis", clim: [0, 30] };

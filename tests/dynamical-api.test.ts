@@ -511,6 +511,24 @@ describe("defaultVariableStyle", () => {
     });
   });
 
+  it("centers a wind component on zero wherever its name says so, and starts a speed at zero", () => {
+    for (const name of ["pressure_level/wind_v", "u_component_storm_motion_0_6000m"]) {
+      assert.equal(defaultVariableStyle(variable(name, "m s-1")).diverging, true, name);
+    }
+    for (const name of ["wind_speed_10m", "maximum_upward_vertical_velocity_100_1000mb"]) {
+      assert.deepEqual(defaultVariableStyle(variable(name, "m s-1")).clim, [0, 30], name);
+    }
+  });
+
+  it("leaves the range of a variable with levels to the data, but for a percentage", () => {
+    const temperature = defaultVariableStyle(variable("pressure_level/temperature", "K"));
+    assert.equal(temperature.colormap, "coolwarm");
+    assert.equal(temperature.clim, undefined);
+    assert.equal(defaultVariableStyle(variable("pressure_level/wind_u", "m s-1")).clim, undefined);
+    const humidity = variable("pressure_level/relative_humidity", "percent");
+    assert.deepEqual(defaultVariableStyle(humidity).clim, [0, 100]);
+  });
+
   it("leaves the range to the data otherwise", () => {
     assert.equal(defaultVariableStyle(variable("pressure_surface", "Pa")).clim, undefined);
     assert.equal(
