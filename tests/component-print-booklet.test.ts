@@ -42,6 +42,7 @@ describe("BookletField", () => {
     const { actions, hints } = renderField({});
     assert.deepEqual(hints, []);
     const select = screen.getByLabelText(i18n.t("printLayout.atlas.booklet.label"));
+    assert.equal(select.getAttribute("aria-describedby"), null);
     fireEvent.change(select, { target: { value: "right" } });
     assert.deepEqual(actions, [{ type: "setLayout", patch: { atlasBooklet: "right" } }]);
   });
@@ -56,6 +57,14 @@ describe("BookletField", () => {
       "2 sheets of A4 (210 × 297 mm)",
       i18n.t("printLayout.atlas.booklet.flipShort"),
     ]);
+  });
+
+  it("links the hints to the menu for screen readers", () => {
+    const { hints } = renderField({ atlasBooklet: "left" });
+    const select = screen.getByLabelText(i18n.t("printLayout.atlas.booklet.label"));
+    const linked = document.getElementById(select.getAttribute("aria-describedby") ?? "");
+    assert.notEqual(hints.length, 0);
+    assert.equal(linked?.textContent, hints.join(""));
   });
 
   it("gives the size of a sheet that is no paper size, and says which pages fit one", () => {

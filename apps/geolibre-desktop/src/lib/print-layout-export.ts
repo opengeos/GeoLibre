@@ -711,7 +711,9 @@ export async function exportAtlasPdf(
     if (sides) {
       // The outermost sheet holds the first pages and the last ones, so every
       // side exists before the first page is placed. That way the atlas still
-      // runs in its own order, and no canvas is kept for a later sheet.
+      // runs in its own order, and no canvas is kept for a later sheet. The
+      // first page sets the sheet for all of them: the dialog freezes its
+      // options when the export starts, so every page has the same size.
       sheet ??= bookletSheet(widthMm, heightMm);
       pdf ??= createBookletPdf(JsPdf, sheet, sides.length);
       const side = sides.findIndex((pages) => pages.includes(i));

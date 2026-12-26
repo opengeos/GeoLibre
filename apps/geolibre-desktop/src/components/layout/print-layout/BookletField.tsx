@@ -24,6 +24,7 @@ export function BookletField({ layout, dispatch, atlasPageCount, disabled }: Boo
   const sheet = bookletSheet(widthMm, heightMm);
   // Isolated, so that width and height keep their order in right-to-left text.
   const sheetSize = `\u2066${Math.round(sheet.widthMm)} × ${Math.round(sheet.heightMm)} mm\u2069`;
+  const hintId = atlasBooklet !== "none" && atlasPageCount > 0 ? "atlas-booklet-hint" : undefined;
   return (
     <div className="space-y-1.5">
       <Label htmlFor="atlas-booklet">{t("printLayout.atlas.booklet.label")}</Label>
@@ -31,6 +32,7 @@ export function BookletField({ layout, dispatch, atlasPageCount, disabled }: Boo
         id="atlas-booklet"
         value={atlasBooklet}
         disabled={disabled}
+        aria-describedby={hintId}
         onChange={(e) =>
           dispatch({
             type: "setLayout",
@@ -42,8 +44,8 @@ export function BookletField({ layout, dispatch, atlasPageCount, disabled }: Boo
         <option value="left">{t("printLayout.atlas.booklet.left")}</option>
         <option value="right">{t("printLayout.atlas.booklet.right")}</option>
       </Select>
-      {atlasBooklet !== "none" && atlasPageCount > 0 && (
-        <div className="space-y-1 text-xs text-muted-foreground">
+      {hintId && (
+        <div id={hintId} className="space-y-1 text-xs text-muted-foreground">
           <p>
             {t("printLayout.atlas.booklet.sheets", {
               count: bookletSheetCount(atlasPageCount),
