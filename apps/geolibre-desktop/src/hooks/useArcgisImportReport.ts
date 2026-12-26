@@ -1,13 +1,10 @@
 import { useAppStore } from "@geolibre/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ArcgisProjectImportWarning } from "../lib/arcgis-project-import";
-import {
-  arcgisRepairGroups,
-  commitLocatedArcgisLayers,
-  readLocatedArcgisLayers,
-  withoutLocatedWarnings,
-  type ArcgisRepairGroup,
-  type ArcgisWorkspaceRepairSession,
+import { loadArcgisWorkspaceRepair, loadOrNotify } from "../lib/project-importers";
+import type {
+  ArcgisRepairGroup,
+  ArcgisWorkspaceRepairSession,
 } from "../lib/arcgis-workspace-repair";
 import { readLocalVectorFeatures } from "../lib/restore-local-layers";
 import { isAbsoluteLocalPath, listDirectory, pickLocalDirectory } from "../lib/tauri-io";
@@ -39,10 +36,12 @@ export interface ArcgisImportReport {
    *
    * @param warnings - The import's warnings.
    * @param repair - Layers a Locate folder can still add, if any.
+   * @param groups - The saved folders of those layers: `arcgisRepairGroups(repair)`.
    */
   show: (
     warnings: ArcgisProjectImportWarning[],
     repair: ArcgisWorkspaceRepairSession | null,
+    groups: ArcgisRepairGroup[],
   ) => void;
   /** Close the report, ending any Locate folder it offered. */
   close: () => void;
@@ -93,13 +92,13 @@ export function useArcgisImportReport(onError: (message: string) => void): Arcgi
     if (shown !== null && shown !== projectLoadCount) close();
   }, [projectLoadCount, close]);
 
-  const show = useCallback<ArcgisImportReport["show"]>((nextWarnings, repair) => {
+  const show = useCallback<ArcgisImportReport["show"]>((nextWarnings, repair, groups) => {
     const ownRepair = repair && repair.pending.size > 0 ? repair : null;
     repairRef.current = ownRepair;
     busyRef.current = null;
     setRepairBusy(false);
     reportLoadCountRef.current = useAppStore.getState().projectLoadCount;
-    setRepairGroups(ownRepair ? arcgisRepairGroups(ownRepair) : []);
+    setRepairGroups(ownRepair ? groups : []);
     setRepairResult(null);
     setWarnings(nextWarnings.length > 0 || ownRepair ? nextWarnings : null);
   }, []);
@@ -108,8 +107,6 @@ export function useArcgisImportReport(onError: (message: string) => void): Arcgi
     async (key: string) => {
       const session = repairRef.current;
       if (!session || busyRef.current) return;
-      const group = arcgisRepairGroups(session).find((entry) => entry.key === key);
-      if (!group) return;
       const current = () =>
         repairRef.current === session &&
         useAppStore.getState().projectLoadCount === session.projectLoadCount;
@@ -117,6 +114,16 @@ export function useArcgisImportReport(onError: (message: string) => void): Arcgi
       setRepairBusy(true);
       setRepairResult(null);
       try {
+        const repair = await loadOrNotify(loadArcgisWorkspaceRepair);
+        if (!repair) return;
+        const {
+          arcgisRepairGroups,
+          commitLocatedArcgisLayers,
+          readLocatedArcgisLayers,
+          withoutLocatedWarnings,
+        } = repair;
+        const group = arcgisRepairGroups(session).find((entry) => entry.key === key);
+        if (!group || !current()) return;
         const folder = await pickLocalDirectory();
         if (!folder || !current()) return;
         // A network share can be read now, but a saved project never reopens

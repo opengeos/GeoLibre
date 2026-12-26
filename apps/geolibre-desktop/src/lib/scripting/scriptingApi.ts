@@ -50,7 +50,6 @@ import { createAppAPI } from "../../hooks/usePlugins";
 import { buildModelToolCatalog } from "../model-tool-catalog";
 import { buildProjectSnapshot } from "../build-project-snapshot";
 import { withIdentifyTarget } from "../lightweight-html-export";
-import { buildProjectLightweightHtml } from "../lightweight-html-project";
 import { buildSelfContainedLayers } from "../self-contained-layers";
 import { setControlVisible } from "./set-control-visible";
 import { getScriptIdentify, setScriptIdentify } from "./ui-controls";
@@ -951,12 +950,20 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
     // The lightweight HTML page of the current project (Project > Export >
     // Export as lightweight HTML), for Python's `to_html(mode="maplibre")`.
     toLightweightHtml: async (params) => {
+      // Capture the generation before the first await so a project switch
+      // while the builder chunk loads is rejected, then read live layers
+      // afterwards so a layer added during the load is not missed.
+      const { projectGeneration } = useAppStore.getState();
+      const { buildProjectLightweightHtml } = await import("../lightweight-html-project");
+      if (useAppStore.getState().projectGeneration !== projectGeneration) {
+        throw new Error("The project changed while the page was being built; export again.");
+      }
       // The same self-contained layers the menu exports: a plain snapshot
       // leaves out fetched URL GeoJSON and desktop file references, as a save
       // does, and the page would then skip layers the map shows.
-      const { layers: liveLayers, projectGeneration } = useAppStore.getState();
+      const { layers: liveLayers } = useAppStore.getState();
       const layers = await buildSelfContainedLayers(liveLayers);
-      // Reading a layer's data can take a while; a project opened meanwhile
+      // Loading the builder and a layer's data can take a while; a project opened meanwhile
       // would mix its view and groups with the old project's layers.
       if (useAppStore.getState().projectGeneration !== projectGeneration) {
         throw new Error("The project changed while the page was being built; export again.");

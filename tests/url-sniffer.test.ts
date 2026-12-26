@@ -32,6 +32,26 @@ describe("url-sniffer", () => {
     assert.equal(sniffDataUrl("https://data.example.com/quakes.rss")?.kind, "georss");
   });
 
+  it("detects a Google Sheets link and hands it on as pasted", () => {
+    for (const link of [
+      "https://docs.google.com/spreadsheets/d/1ExampleSheet_id/edit?usp=sharing",
+      "https://docs.google.com/spreadsheets/d/1ExampleSheet_id/edit?gid=42#gid=42",
+      "https://docs.google.com/spreadsheets/d/e/2PACX-example/pubhtml",
+      "https://docs.google.com/spreadsheets/d/1ExampleSheet_id/export?format=csv",
+    ]) {
+      const match = sniffDataUrl(link);
+      assert.equal(match?.kind, "delimited-text", link);
+      assert.equal(match?.confidence, "high");
+      assert.equal(match?.reasonKey, "googleSheets");
+      assert.equal(match?.normalizedUrl, link);
+    }
+    // Google's other editors hold no rows.
+    assert.notEqual(
+      sniffDataUrl("https://docs.google.com/document/d/1ExampleDoc_id/edit")?.kind,
+      "delimited-text",
+    );
+  });
+
   it("detects OGC, ArcGIS, STAC, and XYZ tile services", () => {
     assert.equal(
       sniffDataUrl("https://maps.example.com/ows?service=WMS&request=GetCapabilities")?.kind,

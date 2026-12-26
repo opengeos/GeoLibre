@@ -9,6 +9,7 @@
 
 import {
   STREAMING_PROTOCOLS,
+  useAppStore,
   type GeofenceAlertEvent,
   type StreamingGeofence,
   type StreamingLayerConfig,
@@ -83,7 +84,8 @@ export const useStreamingRuntimeStore = create<StreamingRuntimeStoreState>((set)
       };
     }),
 
-  setLayerPaused: (layerId, paused) =>
+  setLayerPaused: (layerId, paused) => {
+    if (paused) revokeStreamAutoConnect(layerId);
     set((state) => {
       const current = state.layers[layerId] ?? defaultRuntimeState(layerId);
       return {
@@ -92,7 +94,8 @@ export const useStreamingRuntimeStore = create<StreamingRuntimeStoreState>((set)
           [layerId]: { ...current, paused },
         },
       };
-    }),
+    });
+  },
 
   recordLayerSnapshot: (layerId, metrics) =>
     set((state) => {
@@ -342,20 +345,31 @@ export class StreamingRateTracker {
   }
 }
 
-const approvedStreamSignatures = new Map<string, string>();
+interface ApprovedStreamEntry {
+  readonly signature: string;
+  readonly projectGeneration: number;
+}
+
+const approvedStreamSignatures = new Map<string, ApprovedStreamEntry>();
 
 /**
  * Mark a streaming layer as user-created/approved to connect immediately in
- * this session, bound to the exact config signature so modifying `url`,
- * `protocol`, `topic`, or other settings invalidates approval.
+ * this session, bound to both the active project generation and the exact
+ * config signature so switching projects or modifying `url`, `protocol`,
+ * `topic`, or other settings invalidates approval even if the streaming hook
+ * has not mounted yet.
  */
 export function approveStreamAutoConnect(layerId: string, config: StreamingLayerConfig): void {
-  approvedStreamSignatures.set(layerId, streamingConfigSignature(config));
+  approvedStreamSignatures.set(layerId, {
+    signature: streamingConfigSignature(config),
+    projectGeneration: useAppStore.getState().projectGeneration,
+  });
 }
 
 /**
  * Whether a streaming layer is approved to auto-connect for the exact `config`
- * (false for newly opened project files or when the config has changed).
+ * in the current project generation (false for newly opened project files or
+ * when the config or active project has changed).
  */
 export function isStreamAutoConnectApproved(
   layerId: string,
@@ -363,7 +377,11 @@ export function isStreamAutoConnectApproved(
 ): boolean {
   const approved = approvedStreamSignatures.get(layerId);
   if (approved === undefined) return false;
-  return approved === streamingConfigSignature(config);
+  if (approved.projectGeneration !== useAppStore.getState().projectGeneration) {
+    approvedStreamSignatures.delete(layerId);
+    return false;
+  }
+  return approved.signature === streamingConfigSignature(config);
 }
 
 /** Revoke a streaming layer's auto-connect approval (e.g. when the layer is removed). */

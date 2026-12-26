@@ -9841,7 +9841,7 @@
           "params": {
             "expression": {
               "label": "表示式",
-              "description": "基於 A、B、C（以及 A1、A2 等）的 NumPy 表示式。可用函式：where、log、exp、sqrt、abs、clip、minimum、maximum、sin、cos、tan。"
+              "description": "基於 A、B、C（以及 A1、A2 等）的 NumPy 表示式。可用函式：where、log、log10、exp、sqrt、abs、clip、minimum、maximum、floor、ceil、round、sin、cos、tan、arctan。"
             },
             "b_path": {
               "label": "柵格 B（可選）",

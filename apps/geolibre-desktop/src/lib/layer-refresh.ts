@@ -45,6 +45,9 @@ const CSW_PROXY_PATH = "/__geolibre_csw_proxy";
 // reason as the WFS/GPX proxy paths above.
 const CSW_SOURCE_KIND = "csw";
 const FETCH_TIMEOUT_MS = 30_000;
+// A delimited-text source may be as large as the Add Data form accepts, and the
+// form waits for it without a limit, so a refresh gets longer than the others.
+const DELIMITED_TEXT_TIMEOUT_MS = 120_000;
 // Largest WFS response the desktop's native client reads. GML runs several
 // times larger than GeoJSON (8.5 MB for 16 Polish voivodeships), but the body
 // also crosses the Tauri IPC boundary as a JSON number array, so an unbounded
@@ -75,9 +78,13 @@ const OGC_FEATURES_SOURCE_KIND = "ogc-features-items";
 // the same reason as the OGC one above; the paged fetch is imported dynamically
 // in the refresh branch below.
 const ARCGIS_FEATURE_SOURCE_KIND = "arcgis-feature-query";
+// Add Data's sourceKind for a layer made from delimited text or a spreadsheet
+// (components/layout/add-data/sources/DelimitedTextSource.tsx).
+const DELIMITED_TEXT_SOURCE_KIND = "delimited-text";
 const REFRESHABLE_GEOJSON_SOURCE_KINDS = new Set([
   "wfs-getfeature",
   "geojson-url",
+  DELIMITED_TEXT_SOURCE_KIND,
   GEORSS_SOURCE_KIND,
   OGC_FEATURES_SOURCE_KIND,
   ARCGIS_FEATURE_SOURCE_KIND,
@@ -596,10 +603,11 @@ export interface GeoJsonRefreshResult {
   featureCount: number;
   /**
    * Metadata keys the refresh recomputed, merged over the layer's existing
-   * metadata by the caller. Only the source kinds that carry request state
-   * beyond the feature count (currently OGC API - Features, whose
-   * `numberMatched`/`truncated` would otherwise stay at the values from when
-   * the layer was added) return anything here.
+   * metadata by the caller. Only the source kinds that record more about a load
+   * than the feature count return anything here: OGC API - Features
+   * (`numberMatched`, `truncated`) and delimited text (`fields`, `skippedRows`,
+   * `totalRows`). Those would otherwise stay as they were when the layer was
+   * added.
    */
   metadata?: Record<string, unknown>;
 }
@@ -617,6 +625,11 @@ export async function refreshGeoJsonLayer(
   // through the GeoJSON fetch path (which would reject the XML response).
   if (isGeoRssLayer(layer)) {
     return refreshGeoRssLayer(sourceUrl, options.signal);
+  }
+
+  // Rows, not GeoJSON: read them again with the settings the layer was added with.
+  if (layer.metadata.sourceKind === DELIMITED_TEXT_SOURCE_KIND) {
+    return refreshDelimitedText(layer, sourceUrl, options.signal);
   }
 
   // An OGC API - Features layer was loaded by walking the service's `next`
@@ -709,6 +722,22 @@ async function refreshOgcFeaturesLayer(
     // it was originally added with.
     metadata: { numberMatched: result.numberMatched, truncated: result.truncated },
   };
+}
+
+async function refreshDelimitedText(
+  layer: GeoLibreLayer,
+  url: string,
+  callerSignal?: AbortSignal,
+): Promise<GeoJsonRefreshResult> {
+  // Imported here rather than at module scope so this module stays light for
+  // the callers that only read refresh metadata.
+  const { refreshDelimitedTextLayer } = await import("./delimited-text-url");
+  const { signal, cleanup } = createCombinedAbortSignal(callerSignal, DELIMITED_TEXT_TIMEOUT_MS);
+  try {
+    return await refreshDelimitedTextLayer(layer, url, signal);
+  } finally {
+    cleanup();
+  }
 }
 
 async function refreshGeoRssLayer(
@@ -1097,8 +1126,27 @@ export function refreshSourceUrl(layer: GeoLibreLayer): string | null {
   if (sourceKind && !REFRESHABLE_GEOJSON_SOURCE_KINDS.has(sourceKind)) {
     return null;
   }
+  if (isGeocodedTextLayer(layer)) return null;
+  // Edits saved into the project take the URL off the layer's source, though not
+  // off `sourcePath` (see embedEditedGeometry). A refresh would undo them.
+  if (sourceKind === DELIMITED_TEXT_SOURCE_KIND && !layer.source.url) return null;
 
   return url;
+}
+
+/**
+ * Whether a delimited-text layer got its points by geocoding addresses. Such a
+ * layer is not refreshed, since that would send every address to the geocoding
+ * service again, on each tick of a refresh timer.
+ *
+ * @param layer - A store layer.
+ * @returns True for a layer added in the form's address mode.
+ */
+export function isGeocodedTextLayer(layer: GeoLibreLayer): boolean {
+  return (
+    layer.metadata.sourceKind === DELIMITED_TEXT_SOURCE_KIND &&
+    Array.isArray(layer.metadata.addressColumns)
+  );
 }
 
 function isWfsLayer(layer: GeoLibreLayer): boolean {

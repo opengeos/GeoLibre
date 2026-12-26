@@ -528,7 +528,7 @@ export const rasterCalculatorTool: RasterTool = {
       type: "string",
       required: true,
       description:
-        "A NumPy expression over A, B, C (and A1, A2, …). Functions: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan.",
+        "A NumPy expression over A, B, C (and A1, A2, …). Functions: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan.",
     },
     {
       id: "b_path",

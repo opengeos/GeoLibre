@@ -10111,7 +10111,7 @@
           "params": {
             "expression": {
               "label": "Expresión",
-              "description": "Una expresión de NumPy sobre A, B, C (y A1, A2, …). Funciones: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "Una expresión de NumPy sobre A, B, C (y A1, A2, …). Funciones: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "Ráster B (opcional)",

@@ -172,7 +172,9 @@ Groups and their nesting are saved with the project, and [importing a QGIS proje
 
 ## Refreshing live layers
 
-WFS and GeoJSON URL layers can refresh automatically so the map stays current with a changing source. Open the layer's refresh configuration and choose an interval (for example off, 15 seconds, 30 seconds, 1 minute, 5 minutes, 15 minutes, or a custom value), or trigger a manual refresh.
+WFS layers, and GeoJSON and delimited text layers loaded from a URL ([Google Sheets](adding-data.md#google-sheets) included), can refresh automatically so the map stays current with a changing source. Open the layer's refresh configuration and choose an interval (for example off, 15 seconds, 30 seconds, 1 minute, 5 minutes, 15 minutes, or a custom value), or trigger a manual refresh.
+
+A delimited text layer is read again with the settings it was added with: the same delimiter, worksheet, coordinate columns, and coordinate system. If a coordinate column has been renamed or removed since, the refresh fails with a message that names it. A layer made by [geocoding addresses](data-integrations.md#geocoding) cannot be refreshed, because each refresh would geocode every row again. If you edit the rows and choose to embed them when saving the project, the reopened layer keeps your rows and is no longer refreshed.
 
 Each reloadable layer persists a **connection** record with the project, so the refresh cadence survives a save and reopen. The record also carries the layer's synchronization status — when it last succeeded and the most recent error — which the Layers panel shows, and an on-failure policy that decides whether a failed refresh keeps the last good data or clears it. See [Project Format](../project-format.md) for the schema.
 

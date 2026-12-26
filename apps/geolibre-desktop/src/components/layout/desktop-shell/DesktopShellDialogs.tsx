@@ -12,20 +12,18 @@ import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
 import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
 import { AddCommentDialog } from "../../comments/AddCommentDialog";
 import { CrsTransformWarningDialog } from "../../crs/CrsTransformWarningDialog";
-import { StoryMapPresenter } from "../../storymap/StoryMapPresenter";
 import { CreationTemplateDialog } from "../CreationTemplateDialog";
 import { CredentialStorageWarning } from "../CredentialStorageWarning";
 import { DesktopShellProcessingDialogs } from "../DesktopShellProcessingDialogs";
-import { DiagnosticsDialog } from "../DiagnosticsDialog";
 import { FileDropOverlay } from "../FileDropOverlay";
 import { FileNamePromptDialog } from "../FileNamePromptDialog";
 import { GpsTrackRecoveryDialog } from "../GpsTrackRecoveryDialog";
 import { MountWhenOpened } from "../MountWhenOpened";
-import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
+import { DiagnosticsDialog, LazyDialogMount, ProjectHistoryDialog } from "../toolbar/LazyDialogs";
 import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
 import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
 import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
-import { StoryMapPanel } from "../toolbar/LazyDialogs";
+import { StoryMapPanel, StoryMapPresenter } from "../toolbar/LazyDialogs";
 
 export interface DesktopShellDialogsProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -60,20 +58,24 @@ export function DesktopShellDialogs({
 }: DesktopShellDialogsProps) {
   return (
     <>
-      <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
-      <ProjectHistoryDialog
-        open={projectHistoryOpen}
-        onOpenChange={(open) => {
-          setProjectHistoryOpen(open);
-          if (!open) projectHistory.clearRestoreError();
-        }}
-        autosavePaused={projectHistory.autosavePaused}
-        snapshots={projectHistory.snapshots}
-        restoreError={projectHistory.restoreError}
-        onRestore={projectHistory.restore}
-        onRestoreLayer={projectHistory.restoreLayer}
-        getCurrentProjectContent={projectHistory.currentProjectContent}
-      />
+      <LazyDialogMount open={diagnosticsOpen}>
+        <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
+      </LazyDialogMount>
+      <LazyDialogMount open={projectHistoryOpen}>
+        <ProjectHistoryDialog
+          open={projectHistoryOpen}
+          onOpenChange={(open) => {
+            setProjectHistoryOpen(open);
+            if (!open) projectHistory.clearRestoreError();
+          }}
+          autosavePaused={projectHistory.autosavePaused}
+          snapshots={projectHistory.snapshots}
+          restoreError={projectHistory.restoreError}
+          onRestore={projectHistory.restore}
+          onRestoreLayer={projectHistory.restoreLayer}
+          getCurrentProjectContent={projectHistory.currentProjectContent}
+        />
+      </LazyDialogMount>
       <ProjectRecoveryDialog
         recovery={projectHistory.recovery}
         restoreError={projectHistory.restoreError}
@@ -115,10 +117,14 @@ export function DesktopShellDialogs({
           <StoryMapPanel mapControllerRef={mapControllerRef} />
         </Suspense>
       </MountWhenOpened>
-      <StoryMapPresenter
-        mapControllerRef={mapControllerRef}
-        mapReadyGeneration={mapReadyGeneration}
-      />
+      <MountWhenOpened isOpen={(ui) => ui.storymapPresenting}>
+        <Suspense fallback={null}>
+          <StoryMapPresenter
+            mapControllerRef={mapControllerRef}
+            mapReadyGeneration={mapReadyGeneration}
+          />
+        </Suspense>
+      </MountWhenOpened>
       {isDraggingFiles ? <FileDropOverlay /> : null}
       <CredentialStorageWarning />
       {commentTool.pendingComment && (

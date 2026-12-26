@@ -13,7 +13,7 @@ import {
 import { connectLiveRelay, subscribeLiveRelayReady } from "../lib/live-relay";
 import { isDesktopRuntime } from "../lib/is-mobile";
 import { listAssistantToolEntries } from "@geolibre/plugins/assistant-tool-registry";
-import { waitForPluginTools } from "../lib/assistant/plugin-activation";
+import { waitForPluginTools } from "../lib/assistant/plugin-tools-wait";
 import { createLivePluginCommands } from "../lib/live-plugin-tools";
 import {
   activatePluginForAssistant,

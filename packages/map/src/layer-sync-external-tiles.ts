@@ -27,6 +27,7 @@ import {
   stringSource,
   ensureLayer,
   removeIfExists,
+  getExternalNativeLayerIds,
   getExternalSourceIds,
   consumeSourceReloadRevision,
   resetSourceReloadRevision,
@@ -329,6 +330,24 @@ function getPMTilesNativeLayerId(
   if (nativeLayerIds.includes(encoded)) return encoded;
   const raw = pmtilesControlLayerId(sourceId, sourceLayer, kind);
   return nativeLayerIds.includes(raw) ? raw : encoded;
+}
+
+/**
+ * The ids a vector archive's own style layers are drawn under. `metadata.nativeLayerIds` lists them
+ * as well, except in a project from the Python package, which writes a placeholder there.
+ *
+ * @param layer - The store layer.
+ * @returns The style layer ids, or an empty list for any layer but a vector archive.
+ */
+export function pmtilesDrawnLayerIds(layer: GeoLibreLayer): string[] {
+  const sourceId = getPMTilesSourceId(layer);
+  if (layer.type !== "pmtiles" || !sourceId || getPMTilesTileType(layer) === "raster") return [];
+  const nativeLayerIds = getExternalNativeLayerIds(layer);
+  return getPMTilesRenderableSourceLayers(layer, sourceId, nativeLayerIds).flatMap((sourceLayer) =>
+    pmtilesLayerKinds.map((kind) =>
+      getPMTilesNativeLayerId(nativeLayerIds, sourceId, sourceLayer, kind),
+    ),
+  );
 }
 
 export function isWaybackExternalRasterLayer(layer: GeoLibreLayer): boolean {

@@ -97,6 +97,8 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
           groupId: "grp-1",
           style: { ...DEFAULT_LAYER_STYLE, fillColor: "#ff00aa", strokeWidth: 3 },
           fieldVisibility: { ssn: "excluded" },
+          // What tells GeoLibre to read a layer's arrows again as the map moves.
+          metadata: { dynamicalArrows: { dataset: "gfs", variable: "wind_u_10m", slice: {} } },
           geojson: {
             type: "FeatureCollection",
             features: [
@@ -365,6 +367,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     assert.equal(parcels.style.fillColor, "#ff00aa");
     assert.equal(parcels.geojson?.features.length, 1);
     assert.equal(parcels.geojson?.features[0].properties?.name, "Inside");
+    assert.equal(parcels.metadata.dynamicalArrows, undefined);
 
     const arcgis = stored.project.layers.find((l) => l.id === "arcgis-vp");
     assert.ok(arcgis);

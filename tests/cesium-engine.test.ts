@@ -21,10 +21,8 @@ import {
   cesiumLongitudes,
   resetPrimaryCesiumBuiltInControlState,
 } from "../packages/map/src/cesium-engine";
-import {
-  setPrimaryCesiumControlHost,
-  type CesiumControlHost,
-} from "../packages/map/src/cesium-control-host";
+import type { CesiumControlHost } from "../packages/map/src/cesium-control-host";
+import { setPrimaryCesiumControlHost } from "../packages/map/src/cesium-primary-state";
 
 // The globe's camera state machine, which moved out of CesiumCanvas's mount
 // effect and into CesiumEngine (issue #2260). It had no coverage while it lived

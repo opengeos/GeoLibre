@@ -27,7 +27,6 @@ import {
   DEFAULT_BUILT_IN_CONTROL_VISIBILITY,
   STORY_OPACITY_PAINT_PROPERTIES,
   type MapEngine,
-  type MapEngineCapabilities,
   type MapRenderSurface,
   type FitBoundsOptions,
   type FlyToCamera,
@@ -43,11 +42,7 @@ import {
   DEFAULT_MAPBOX_TEXT_FONT,
   type MapboxLayerPlan,
 } from "./gl-style-compiler";
-import {
-  isInternalMapboxLayer,
-  isMapboxPluginLayer,
-  MAPBOX_SUPPORTED_LAYER_KINDS,
-} from "./mapbox-layers";
+import { isInternalMapboxLayer, isMapboxPluginLayer } from "./mapbox-layers";
 import {
   BASEMAP_LABEL_KEY,
   clearLayerLabels,
@@ -88,37 +83,11 @@ import {
   terrainSourceDisplayName,
   type CogDemSourceRegistration,
 } from "./cog-dem-source";
+import { MAPBOX_CAPABILITIES } from "./engine-capabilities";
 import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
 import { removeUnusedValueArrowImages } from "./value-arrows";
 
-export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  styleSpec: true,
-  nativeMapInstance: false,
-  customLayers: false,
-  // `@deck.gl/mapbox` targets mapbox-gl natively: the shared interleaved
-  // overlay binds to the Mapbox map through `getMapboxMap`, which is how 3D
-  // Tiles, LiDAR, Deck.gl Layers and DuckDB query results draw here.
-  deckOverlay: true,
-  terrain: true,
-  picking: true,
-  onMapDrawing: true,
-  domControls: true,
-  screenOverlays: true,
-  flatProjection: true,
-  // Custom COG DEMs are served to mapbox-gl's `raster-dem` source as Terrarium
-  // PNG tiles via the async `transformRequest` hook in `mapbox-cog-terrain.ts`.
-  terrainSource: true,
-  ionTerrain: false,
-  nativeZarr: false,
-  nativeDataSources: false,
-  // The engine is published after the initial style loads.
-  deferredEngineReady: true,
-  measureTool: true,
-  edgeLengthLabels: true,
-  featureCompare: true,
-  controlLayerPanels: true,
-  supportedLayerKinds: MAPBOX_SUPPORTED_LAYER_KINDS,
-});
+export { MAPBOX_CAPABILITIES };
 
 const BLANK_BACKGROUND_LAYER_ID = "geolibre-blank-background";
 
@@ -1015,17 +984,14 @@ export class MapboxEngine implements MapEngine {
     const entries: Array<readonly [string, string]> = [];
     for (const layer of layers) {
       const prefix = `${mapboxSourceId(layer.id)}-`;
-      // Companion layers (masks, generator shapes, decorations, dedup labels)
-      // are not the layer's own, so no control lists them, as on MapLibre.
-      const planned =
-        this.plans
-          .get(layer.id)
-          ?.layers.filter((spec) => !isInternalMapboxLayer(spec))
-          .map((spec) => spec.id) ?? [];
+      const planned = this.plans.get(layer.id)?.layers ?? [];
+      const companions = new Set(planned.filter(isInternalMapboxLayer).map((spec) => spec.id));
       const native = Array.isArray(layer.metadata?.nativeLayerIds)
         ? layer.metadata.nativeLayerIds.filter((id): id is string => typeof id === "string")
         : [];
-      const own = [...new Set([...planned, ...native])].filter((id) => present.has(id));
+      const own = [...new Set([...planned.map((spec) => spec.id), ...native])].filter((id) =>
+        present.has(id),
+      );
       for (const id of own) {
         // The kind is the last segment either way —
         // `geolibre-mapbox-<layerId>-<sourceLayer>-<kind>` for a layer this
@@ -1033,7 +999,11 @@ export class MapboxEngine implements MapEngine {
         // only adopted. Taking it from the id in both cases is what lets a
         // plugin that registered several native layers get a distinct name per
         // row, as MapLibre's `nativeLayerSuffix` does for the same case.
-        const suffix = (id.startsWith(prefix) ? id.slice(prefix.length) : id).split("-").pop();
+        // Companions (the mask, generated shapes, decorations) name their kind in
+        // two segments, `generator-fill`; on any other layer the first of the two
+        // is the source layer, which may itself be called "generator".
+        const segments = (id.startsWith(prefix) ? id.slice(prefix.length) : id).split("-");
+        const suffix = segments.slice(companions.has(id) ? -2 : -1).join("-");
         entries.push([id, styleLayerLabel(layer, suffix, own.length)]);
       }
     }

@@ -718,7 +718,7 @@ describe("diffFeatures", () => {
     assert.equal(editPlanSize(plan), 0);
   });
 
-  it("patches a moved feature and replaces one whose attributes changed", () => {
+  it("sends only the geometry of a moved feature and only the edited attribute", () => {
     const baseline = captureFeatureBaseline(loaded);
     const plan = diffFeatures(
       collection([
@@ -727,15 +727,23 @@ describe("diffFeatures", () => {
       ]),
       baseline,
     );
-    assert.deepEqual(
-      plan.updates.map((u) => [u.gid, u.mode]),
-      [
-        [1, "patch"],
-        [2, "replace"],
-      ],
-    );
+    assert.deepEqual(plan.updates, [
+      { gid: 1, geometry: point(5, 5) },
+      { gid: 2, properties: { name: "B" } },
+    ]);
     assert.deepEqual(plan.creates, []);
     assert.deepEqual(plan.deletes, []);
+  });
+
+  it("leaves unedited attributes out and sends null for a cleared one", () => {
+    const row = { name: "a", height: 12, built: "2020-01-02", note: "x", use: null };
+    const feature = { type: "Feature" as const, id: 1, geometry: point(0, 0) };
+    const plan = diffFeatures(
+      collection([{ ...feature, properties: { ...row, height: null, note: "" } }]),
+      captureFeatureBaseline(collection([{ ...feature, properties: row }])),
+    );
+    // An empty string is a value of its own, not a cleared attribute.
+    assert.deepEqual(plan.updates, [{ gid: 1, properties: { height: null, note: "" } }]);
   });
 
   it("treats a feature with no gid as a create and a missing gid as a delete", () => {
@@ -820,40 +828,23 @@ describe("createFeature / updateFeature / deleteFeature", () => {
     assert.equal(calls[0].headers?.["Content-Type"], "application/json");
   });
 
-  it("PATCHes a geometry-only change and PUTs a full replacement", async () => {
+  it("PATCHes the geometry, the attributes, or both", async () => {
     const { fetchImpl, calls } = stubWrites();
+    await updateFeature(CLIENT, "ds-1", { gid: 3, geometry: point(0, 1) }, fetchImpl);
     await updateFeature(
       CLIENT,
       "ds-1",
-      { gid: 3, mode: "patch", geometry: point(0, 1), properties: {} },
+      { gid: 4, geometry: point(2, 3), properties: { a: 1 } },
       fetchImpl,
     );
-    await updateFeature(
-      CLIENT,
-      "ds-1",
-      { gid: 4, mode: "replace", geometry: point(2, 3), properties: { a: 1 } },
-      fetchImpl,
-    );
+    await updateFeature(CLIENT, "ds-1", { gid: 5, properties: { a: null } }, fetchImpl);
     assert.equal(calls[0].method, "PATCH");
     assert.equal(calls[0].url, "https://demo.example.com/api/datasets/ds-1/features/3");
     assert.deepEqual(calls[0].body, { geometry: point(0, 1) });
-    assert.equal(calls[1].method, "PUT");
+    assert.equal(calls[1].method, "PATCH");
     assert.deepEqual(calls[1].body, { geometry: point(2, 3), properties: { a: 1 } });
-  });
-
-  it("PATCHes properties alone when the feature has no geometry", async () => {
-    // diffFeatures falls back to this shape for a geometry-less feature whose
-    // attributes changed — GeoLens rejects a PUT without geometry.
-    const { fetchImpl, calls } = stubWrites();
-    await updateFeature(
-      CLIENT,
-      "ds-1",
-      { gid: 5, mode: "patch", geometry: null, properties: { a: 1 } },
-      fetchImpl,
-    );
-    assert.equal(calls[0].method, "PATCH");
-    assert.equal(calls[0].url, "https://demo.example.com/api/datasets/ds-1/features/5");
-    assert.deepEqual(calls[0].body, { properties: { a: 1 } });
+    assert.equal(calls[2].method, "PATCH");
+    assert.deepEqual(calls[2].body, { properties: { a: null } });
   });
 
   it("deletes by gid without a body", async () => {
@@ -894,7 +885,7 @@ describe("createFeature / updateFeature / deleteFeature", () => {
 describe("applyFeatureEdits", () => {
   const plan = {
     creates: [{ index: 2, geometry: point(9, 9), properties: { name: "new" } }],
-    updates: [{ gid: 1, mode: "patch" as const, geometry: point(5, 5), properties: {} }],
+    updates: [{ gid: 1, geometry: point(5, 5) }],
     deletes: [2],
   };
 
@@ -957,9 +948,8 @@ describe("applyFeatureEdits", () => {
 
 describe("diffFeatures — null vs absent attributes", () => {
   // A GeoLens row exposes every column, so an empty feature loads as
-  // {"id": null, ...}; a GeoEditor round trip returns it as {}. Treating that
-  // as an edit made every feature in the layer look changed (540 no-op writes
-  // on the Las Vegas Buildings demo dataset).
+  // {"id": null, ...}. A copy without the key must not look edited (that was
+  // 540 no-op writes on the Las Vegas Buildings demo dataset).
   const loaded = collection([
     { type: "Feature", id: 1, geometry: point(0, 0), properties: { id: null, height: null } },
     { type: "Feature", id: 2, geometry: point(1, 1), properties: { id: null, height: 12 } },
@@ -984,11 +974,7 @@ describe("diffFeatures — null vs absent attributes", () => {
       ]),
       captureFeatureBaseline(loaded),
     );
-    // "patch" matters: a "replace" would PUT `{}` over the row's attributes.
-    assert.deepEqual(
-      plan.updates.map((u) => [u.gid, u.mode]),
-      [[1, "patch"]],
-    );
+    assert.deepEqual(plan.updates, [{ gid: 1, geometry: point(9, 9) }]);
   });
 
   it("still reports a real attribute change on such a feature", () => {
@@ -999,29 +985,29 @@ describe("diffFeatures — null vs absent attributes", () => {
       ]),
       captureFeatureBaseline(loaded),
     );
-    assert.deepEqual(
-      plan.updates.map((u) => [u.gid, u.mode]),
-      [[1, "replace"]],
-    );
+    assert.deepEqual(plan.updates, [{ gid: 1, properties: { height: 3 } }]);
   });
 
-  it("still reports a value that disappeared, which is genuine data loss", () => {
+  it("reports a value set to null, but never a key the layer does not have", () => {
     const plan = diffFeatures(
       collection([
         { type: "Feature", id: 1, geometry: point(0, 0), properties: {} },
-        { type: "Feature", id: 2, geometry: point(1, 1), properties: {} },
+        { type: "Feature", id: 2, geometry: point(1, 1), properties: { height: null } },
       ]),
       captureFeatureBaseline(loaded),
     );
-    assert.deepEqual(
-      plan.updates.map((u) => u.gid),
-      [2],
-    );
+    assert.deepEqual(plan.updates, [{ gid: 2, properties: { height: null } }]);
+    // A field deleted in the attribute table: the column stays on the server.
+    const withoutField = collection([
+      { type: "Feature", id: 1, geometry: point(0, 0), properties: { id: null } },
+      { type: "Feature", id: 2, geometry: point(1, 1), properties: { id: null } },
+    ]);
+    assert.ok(isEditPlanEmpty(diffFeatures(withoutField, captureFeatureBaseline(loaded))));
   });
 });
 
 describe("diffFeatures — a feature with no geometry", () => {
-  it("patches attributes only, since GeoLens requires geometry on a PUT", () => {
+  it("sends its attributes only", () => {
     const loaded = collection([
       { type: "Feature", id: 1, geometry: null, properties: { name: "a" } },
     ]);
@@ -1029,11 +1015,7 @@ describe("diffFeatures — a feature with no geometry", () => {
       collection([{ type: "Feature", id: 1, geometry: null, properties: { name: "b" } }]),
       captureFeatureBaseline(loaded),
     );
-    assert.deepEqual(
-      plan.updates.map((u) => [u.gid, u.mode]),
-      [[1, "patch"]],
-    );
-    assert.deepEqual(plan.updates[0].properties, { name: "b" });
+    assert.deepEqual(plan.updates, [{ gid: 1, properties: { name: "b" } }]);
   });
 });
 

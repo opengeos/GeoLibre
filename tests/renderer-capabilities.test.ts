@@ -179,3 +179,13 @@ describe("featureCompare", () => {
     }
   });
 });
+
+describe("geometryGenerators", () => {
+  it("is offered on the engines that draw a style's derived shapes", () => {
+    for (const renderer of RENDERERS) {
+      for (const capabilities of variants(renderer)) {
+        assert.equal(capabilities.geometryGenerators, renderer !== "cesium", renderer);
+      }
+    }
+  });
+});

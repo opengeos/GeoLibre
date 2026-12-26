@@ -64,7 +64,7 @@ Below the renderer controls, a **Diagram** control draws a small chart on each f
 
 ### Arrows sized by a value
 
-Under **Geometry generator**, set **Derived geometry** to **Arrows by value** to draw one arrow per feature, starting at its center: the larger the value, the longer the arrow, in one color for positive values and another for negative ones. It suits a change since the last count, a swing between two votes, or wind.
+Under **Geometry generator**, set **Derived geometry** to **Arrows by value** to draw one arrow per feature, starting at its center: the larger the value, the longer the arrow, in one color for positive values and another for negative ones. It suits a change since the last count, a swing between two votes, or wind, which the [Dynamical](web-services.md#dynamical) plugin adds this way from weather forecasts.
 
 - **Value field** is the number the arrows show. A feature gets no arrow if its value is missing, not a number, or too close to zero to show (less than 1/64 of the value that gets the longest arrow).
 - **Longest at value** and **Longest (px)** set the scale: the value that gets the longest arrow, and how long that arrow is on screen. Choosing a value field fills in the first from the data. Lengths grow in proportion from zero, so an arrow half as long stands for half the value. A value past the scale gets the longest arrow, and the legend then puts "≥" or "≤" in front of that arrow's value.

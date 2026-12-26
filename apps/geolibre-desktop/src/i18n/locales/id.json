@@ -9946,7 +9946,7 @@
           "params": {
             "expression": {
               "label": "Ekspresi",
-              "description": "Ekspresi NumPy atas A, B, C (dan A1, A2, …). Fungsi: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "Ekspresi NumPy atas A, B, C (dan A1, A2, …). Fungsi: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "Raster B (opsional)",

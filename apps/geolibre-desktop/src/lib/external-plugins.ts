@@ -37,6 +37,7 @@ import {
 } from "./plugin-asset-url";
 import { readBodyBytesWithCap } from "./capped-body";
 import { isSafePluginAssetRelativePath } from "./plugin-asset-path";
+import { loadPluginStyleReader } from "./plugin-layer-style";
 import {
   computeLegacyPluginBundleHash,
   computePluginBundleHash,
@@ -687,6 +688,8 @@ async function importExternalPlugin(
   // credentials must be unreadable first (#2858). Sandboxed worker/iframe
   // plugins execute in isolation with explicit manifest capability enforcement.
   await sealSecureCredentialReads();
+  // Plugins call `importLayerStyle` synchronously, so its readers load before their code runs.
+  await loadPluginStyleReader();
   const runtimeMode = resolvePluginRuntimeMode(bundle.manifest);
   if (runtimeMode === "worker" || runtimeMode === "iframe") {
     return createSandboxedExternalPlugin(bundle, runtimeMode, {

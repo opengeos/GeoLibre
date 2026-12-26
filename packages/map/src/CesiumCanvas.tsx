@@ -21,7 +21,8 @@ import { consumePendingIdentifyRestore } from "./map-identify-lifecycle";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import type { BuiltInMapControl, MapEngine } from "./map-engine";
 import { applySelectionHighlight, selectionFitKey } from "./map-selection";
-import { CesiumControlHost, setPrimaryCesiumControlHost } from "./cesium-control-host";
+import { CesiumControlHost } from "./cesium-control-host";
+import { setPrimaryCesiumControlHost } from "./cesium-primary-state";
 import type {
   CesiumWidgetControlHandle,
   CesiumWidgetControls,

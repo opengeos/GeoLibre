@@ -1543,6 +1543,12 @@
     },
     "delimitedText": {
       "errorWorkbookEmpty": "The Excel workbook has no non-empty worksheets.",
+      "webPage": "The source answered with a web page instead of a table. Check that the link downloads the file.",
+      "worksheetMissing": "The workbook no longer has the worksheet “{{worksheet}}”. Restore the worksheet, or add the layer again.",
+      "worksheetUnknown": "GeoLibre cannot tell which worksheet this layer was made from. Add the layer again and choose the worksheet.",
+      "tableColumnsMissing": "The source no longer has any of the table's columns. Restore the columns, or add the layer again.",
+      "columnMissing": "The source no longer has the column “{{column}}”, so its points cannot be placed. Restore the column, or add the layer again.",
+      "columnsMissing": "The source no longer has the columns “{{longitude}}” and “{{latitude}}”, so its points cannot be placed. Restore the columns, or add the layer again.",
       "worksheet": "Worksheet",
       "defaultName": "Delimited text layer",
       "sampleLabel": "US cities",
@@ -1560,6 +1566,7 @@
       "file": "Delimited text file",
       "fileFilter": "CSV / TSV / TXT / Excel",
       "urlPlaceholder": "https://example.com/data.csv",
+      "urlHelp": "A link to a Google Sheet works too, if the sheet is shared with “Anyone with the link”.",
       "retrieving": "Retrieving…",
       "retrieveColumns": "Retrieve columns",
       "delimiter": "Delimiter",
@@ -1583,11 +1590,18 @@
       "addressColumns": "Address columns",
       "addressColumnsEmptyHint": "Retrieve columns first to select address columns.",
       "addressColumnsHint": "Select one or more columns to concatenate into the address sent to the geocoder (e.g. street, city, state).",
+      "addressesNotRefreshed": "A layer made from addresses cannot be refreshed, because each refresh would geocode every row again.",
       "errorNoAddressColumns": "Select at least one address column.",
       "errorNoAddressesFound": "No rows had a value in the selected address column(s).",
       "geocodeStoppedTitle": "Geocoding stopped early for {{name}}",
       "geocodeStopped_one": "The geocoder refused a request (HTTP {{status}}), so {{count}} row was not sent and was added without a location. Try again later.",
       "geocodeStopped_other": "The geocoder refused a request (HTTP {{status}}), so {{count}} rows were not sent and were added without a location. Try again later."
+    },
+    "googleSheets": {
+      "notShared": "Could not read this Google Sheet. In Google Sheets, choose Share and set General access to “Anyone with the link”. If that is already set, check that viewers are allowed to download the sheet.",
+      "tabMissing": "The Google Sheet does not have the tab that the link points to. Open the tab you want in Google Sheets, then add it with its own link.",
+      "notFound": "This Google Sheet was not found. It may have been deleted, or part of the link may be missing.",
+      "unreachable": "Could not reach Google Sheets. Check your internet connection, then try again."
     },
     "photos": {
       "defaultName": "Photos",
@@ -3036,6 +3050,7 @@
       "georeferenced": "The PDF is georeferenced (GeoPDF): GIS and mobile mapping apps read its map coordinates.",
       "notGeoreferenced": "This view cannot be georeferenced, so the PDF has no map coordinates. Remove the tilt, and zoom in or switch to the Mercator projection when the map is a globe. A custom CRS needs an EPSG code.",
       "atlas": "Each page is georeferenced (GeoPDF) when its view can be: not tilted, and flat enough on a globe.",
+      "booklet": "The sheets of a booklet have no map coordinates. Choose single pages to export a GeoPDF.",
       "otherBody": "Maps of the Moon, Mars and other bodies export as plain PDFs: GeoPDF readers take coordinates as Earth's."
     },
     "titleLabel": "Title",
@@ -3248,6 +3263,19 @@
       "filterPlaceholder": "e.g. POP2000 > 100000 and ST = \"CA\"",
       "filterError": "Could not parse the filter. Use field-operator-value comparisons (=, !=, >, >=, <, <=, contains) joined by \"and\".",
       "filenamePattern": "Page file name (ZIP export)",
+      "booklet": {
+        "label": "Page arrangement (PDF export)",
+        "none": "Single pages",
+        "left": "Booklet, bound on the left",
+        "right": "Booklet, bound on the right",
+        "sheets_one": "{{count}} sheet of {{paper}}",
+        "sheets_other": "{{count}} sheets of {{paper}}",
+        "paperTip": "For A4 or letter paper, choose A5 or half letter pages in portrait.",
+        "flipShort": "Print on both sides with \"Flip on short edge\". Then fold the sheets in the middle and staple them along the fold.",
+        "flipLong": "Print on both sides with \"Flip on long edge\". Then fold the sheets in the middle and staple them along the fold.",
+        "export_one": "Export booklet PDF ({{count}} sheet)",
+        "export_other": "Export booklet PDF ({{count}} sheets)"
+      },
       "pages_one": "{{count}} page",
       "pages_other": "{{count}} pages",
       "noPages": "No features match the current filter.",
@@ -10281,7 +10309,7 @@
           "params": {
             "expression": {
               "label": "Expression",
-              "description": "A NumPy expression over A, B, C (and A1, A2, …). Functions: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "A NumPy expression over A, B, C (and A1, A2, …). Functions: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "Raster B (optional)",
@@ -12826,6 +12854,7 @@
     "refreshBlockedPendingEdits": "Save or discard pending edits before refreshing.",
     "refreshNow": "Refresh now",
     "refreshDynamicSourcesOnly": "Supported dynamic sources only",
+    "refreshNotForAddresses": "Not available for geocoded addresses",
     "tileReloadRequested": "Reload requested.",
     "reloadRequestedAt": "Reload requested {{time}}",
     "lastReloadRequestedAt": "Reload requested {{relative}} ({{timestamp}})",
@@ -13317,6 +13346,7 @@
     "nativeProjectPathFailed": "Could not open the project file passed to GeoLibre.",
     "kmlSuperOverlayReadFailed": "Could not read the KML Super-Overlay \"{{name}}\" again, so its tiles are blank.",
     "dialogLoadFailed": "This dialog could not be loaded. If GeoLibre was just updated, save your project, then reload the page.",
+    "importLoadFailed": "The code for this import could not be loaded. If GeoLibre was just updated, save your project, then reload the page.",
     "projectControlFailed": "Could not apply the project's \"{{control}}\" setting.",
     "pluginSnapshotFailed": "Some plugin settings may not carry over to the new renderer.",
     "lidarRestoreFailed": "Could not restore the project's saved point clouds.",
@@ -14124,7 +14154,10 @@
       "groupSupported": "Map-ready",
       "groupRegional": "Regional: draws when zoomed in",
       "groupUnsupported": "Not available in the browser",
+      "groupArrows": "As arrows",
+      "groupColors": "As colors",
       "regionalHint": "This dataset stores a long time series in every chunk, so it draws a region at a time: from zoom {{zoom}} in. Adding it zooms the map in if needed.",
+      "globeArrows": "The 3D globe cannot draw arrows. Switch to a 2D map to add them; point time series still work here.",
       "globeProjected": "The 3D globe cannot place this dataset's projected grid. Switch to a 2D map to add it as a layer; point time series still work here.",
       "globeWrapped": "The 3D globe cannot draw this dataset's 0 to 360 degree longitudes. Switch to a 2D map to add it as a layer; point time series still work here.",
       "globeRegional": "This dataset draws a region at a time, which the 3D globe cannot limit. Switch to a 2D map to add it as a layer; point time series still work here.",
@@ -14148,6 +14181,10 @@
       "added": "Added {{name}}.",
       "addedRegional": "Added {{name}}. It draws from zoom {{zoom}} in and hides when zoomed out further; each new region takes a few seconds.",
       "addFailed": "Could not add the layer: {{message}}",
+      "noArrows": "The dataset has no data in this view. Move the map to where it has some, then try again.",
+      "arrowsFailed": "Could not read the arrows for this view. Move the map to try again.",
+      "arrowsGone": "dynamical.org no longer lists the data for these arrows.",
+      "arrowStepGone": "The archive no longer has the step this layer shows. Add the layer again from the Dynamical panel.",
       "resliceFailed": "Could not show that slice: {{message}}",
       "catalogFailed": "Could not load the dynamical.org catalog: {{message}}",
       "pickPoint": "Pick a point on the map",
@@ -15031,6 +15068,7 @@
       "streamingSensorThings": "OGC SensorThings live feed",
       "vectorFile": "Vector dataset",
       "delimitedText": "CSV / TSV table",
+      "googleSheets": "Google Sheet",
       "gpx": "GPX track",
       "video": "Georeferenced video",
       "pointCloud": "Point cloud (LAS / LAZ / COPC / EPT)",

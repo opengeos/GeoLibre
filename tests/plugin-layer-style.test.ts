@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { before, beforeEach, describe, it } from "node:test";
 import { useAppStore } from "@geolibre/core";
-import { createPluginLayerStyleActions } from "../apps/geolibre-desktop/src/lib/plugin-layer-style";
+import {
+  createPluginLayerStyleActions,
+  loadPluginStyleReader,
+} from "../apps/geolibre-desktop/src/lib/plugin-layer-style";
 import { NULL_GEOMETRY } from "./helpers/null-geometry";
 
 // A cut-down GeoServer `GetStyles` answer: a style categorized on one field,
@@ -34,6 +37,9 @@ function styleOf(layerId: string) {
 }
 
 describe("external plugin layer style API", () => {
+  // As loading an external plugin does before its code runs.
+  before(loadPluginStyleReader);
+
   beforeEach(() => {
     useAppStore.getState().newProject({ name: "Plugin layer style" });
   });

@@ -703,7 +703,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             ...latest.metadata,
             featureCount,
             // Source kinds whose refresh recomputes more than the count (an OGC
-            // API - Features layer's numberMatched/truncated) patch it here.
+            // API - Features layer's numberMatched/truncated, a delimited-text
+            // layer's columns) patch it here.
             ...refreshedMetadata,
           },
         });

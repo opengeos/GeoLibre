@@ -10770,7 +10770,7 @@
           "params": {
             "expression": {
               "label": "التعبير",
-              "description": "تعبير NumPy على A وB وC (وA1 وA2 و…). الدوال: where وlog وexp وsqrt وabs وclip وminimum وmaximum وsin وcos وtan."
+              "description": "تعبير NumPy على A وB وC (وA1 وA2 و…). الدوال: where وlog وlog10 وexp وsqrt وabs وclip وminimum وmaximum وfloor وceil وround وsin وcos وtan وarctan."
             },
             "b_path": {
               "label": "البيانات النقطية B (اختياري)",

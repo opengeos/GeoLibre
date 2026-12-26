@@ -13,6 +13,7 @@ import {
   proportionalSizeRange,
   ruleBasedVisibilityFilter,
   styleValue,
+  VALUE_ARROW_EDGE,
   valueArrowRotation,
   valueArrowSettings,
   valueArrowStep,
@@ -412,7 +413,8 @@ function valueArrowSwatches(
         color,
         svg: valueArrowSvg(length, settings.width, color, rotation),
       },
-      size: length / 2,
+      // Half the image's side.
+      size: length / 2 + VALUE_ARROW_EDGE,
     };
   };
   return [

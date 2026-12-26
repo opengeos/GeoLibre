@@ -1,5 +1,5 @@
 import {
-  ArcgisCanvas,
+  loadArcgisCanvas,
   type ArcgisEngineMessages,
   type MapCanvasIdentifyAllLabels,
   type MapCanvasRasterIdentify,
@@ -10,6 +10,11 @@ import { useMemo, type ComponentType, type ReactElement, type RefObject } from "
 import { Trans, useTranslation } from "react-i18next";
 import { useArcgisApiKey } from "../../hooks/useArcgisApiKey";
 import { openSettingsSection } from "./settings/settings-sections";
+import { deferredComponent } from "../common/deferred-component";
+
+const ArcgisCanvas = deferredComponent(() =>
+  loadArcgisCanvas().then((module) => module.ArcgisCanvas),
+);
 
 // `Trans` is typed against the catalog's key union; the cast keeps the rich
 // hint text (a button that deep-links into Settings) type-checkable here the

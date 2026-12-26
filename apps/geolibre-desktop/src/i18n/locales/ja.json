@@ -9946,7 +9946,7 @@
           "params": {
             "expression": {
               "label": "式",
-              "description": "A、B、C（および A1、A2 など）に対する NumPy の式。関数: where、log、exp、sqrt、abs、clip、minimum、maximum、sin、cos、tan。"
+              "description": "A、B、C（および A1、A2 など）に対する NumPy の式。関数: where、log、log10、exp、sqrt、abs、clip、minimum、maximum、floor、ceil、round、sin、cos、tan、arctan。"
             },
             "b_path": {
               "label": "ラスター B（任意）",

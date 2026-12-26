@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  deferredReloadMessage,
   reloadForStaleChunk,
   isExternalModuleFailure,
   installStaleChunkReload,
@@ -199,4 +200,226 @@ it("lets the import reject when a dirty project defers the reload", async () => 
     useAppStore.setState({ isDirty: wasDirty });
     Object.assign(globalThis, { window: previous });
   }
+});
+
+it("defers the reload when non-durable outbox entries or attribute drafts exist", async () => {
+  const { useAppStore } = await import("@geolibre/core");
+  const { loadOutbox, memoryOutboxPersistence, setOutboxPersistence } =
+    await import("../apps/geolibre-desktop/src/lib/edit-sync/edit-outbox-store");
+  const previous = globalThis.window;
+  const target = new EventTarget();
+  let reloads = 0;
+  Object.assign(globalThis, {
+    window: Object.assign(target, {
+      location: { origin: "https://web.geolibre.app", reload: () => reloads++ },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+    }),
+  });
+  const wasDirty = useAppStore.getState().isDirty;
+  const previousDrafts = useAppStore.getState().ui.attributeTableDrafts;
+  useAppStore.setState((state) => ({
+    isDirty: false,
+    ui: { ...state.ui, attributeTableDrafts: {} },
+  }));
+  const entry = {
+    id: "outbox-1",
+    backend: "postgis" as const,
+    layerId: "layer-1",
+    layerName: "Parcels",
+    targetLabel: "parcels",
+    target: { kind: "postgis" as const, connectionId: "c1", schema: "public", table: "parcels" },
+    ops: [],
+    status: "pending" as const,
+    attempts: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    conflicts: [],
+  };
+  const cleanup = installStaleChunkReload({ enabled: true });
+  try {
+    setOutboxPersistence(memoryOutboxPersistence([entry]), false);
+    await loadOutbox();
+    const nonDurable = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(nonDurable);
+    assert.equal(reloads, 0, "in-memory outbox entries are not reloaded away");
+    assert.equal(nonDurable.defaultPrevented, false);
+
+    setOutboxPersistence(memoryOutboxPersistence([]), true);
+    await loadOutbox();
+    useAppStore.setState((state) => ({
+      ui: {
+        ...state.ui,
+        attributeTableDrafts: {
+          "layer-1": { values: { "1": { name: "edited" } }, targets: {} },
+        },
+      },
+    }));
+    const withDrafts = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(withDrafts);
+    assert.equal(reloads, 0, "attribute table drafts are not reloaded away");
+    assert.equal(withDrafts.defaultPrevented, false);
+
+    useAppStore.setState((state) => ({
+      ui: { ...state.ui, attributeTableDrafts: {} },
+    }));
+    setOutboxPersistence(memoryOutboxPersistence([entry]), true);
+    await loadOutbox();
+    const durable = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(durable);
+    assert.equal(reloads, 1, "durable outbox entries survive a stale-chunk reload");
+    assert.equal(durable.defaultPrevented, true);
+  } finally {
+    cleanup();
+    setOutboxPersistence(null, true);
+    useAppStore.setState((state) => ({
+      isDirty: wasDirty,
+      ui: { ...state.ui, attributeTableDrafts: previousDrafts },
+    }));
+    Object.assign(globalThis, { window: previous });
+  }
+});
+
+it("keeps reload blocked when one outbox entry fails to persist and another succeeds", async () => {
+  const { useAppStore } = await import("@geolibre/core");
+  const {
+    getOutboxSnapshot,
+    loadOutbox,
+    memoryOutboxPersistence,
+    putOutboxEntry,
+    setOutboxPersistence,
+  } = await import("../apps/geolibre-desktop/src/lib/edit-sync/edit-outbox-store");
+  const previous = globalThis.window;
+  const target = new EventTarget();
+  let reloads = 0;
+  Object.assign(globalThis, {
+    window: Object.assign(target, {
+      location: { origin: "https://web.geolibre.app", reload: () => reloads++ },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+    }),
+  });
+  const wasDirty = useAppStore.getState().isDirty;
+  const previousDrafts = useAppStore.getState().ui.attributeTableDrafts;
+  useAppStore.setState((state) => ({
+    isDirty: false,
+    ui: { ...state.ui, attributeTableDrafts: {} },
+  }));
+  const inner = memoryOutboxPersistence();
+  let failEntryA = true;
+  let releasePut!: () => void;
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+  setOutboxPersistence({
+    load: () => inner.load(),
+    get: (id) => inner.get!(id),
+    put: async (entry) => {
+      if (entry.id === "entry-a" && failEntryA) {
+        throw new Error("QuotaExceededError");
+      }
+      if (entry.id === "entry-c") {
+        await putGate;
+      }
+      await inner.put(entry);
+    },
+    remove: (id) => inner.remove(id),
+  });
+  const makeEntry = (id: string) => ({
+    id,
+    backend: "postgis" as const,
+    layerId: "layer-1",
+    layerName: "Parcels",
+    targetLabel: "parcels",
+    target: { kind: "postgis" as const, connectionId: "c1", schema: "public", table: "parcels" },
+    ops: [],
+    status: "pending" as const,
+    attempts: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    conflicts: [],
+  });
+  const dispatchStale = () => {
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: new TypeError(
+        "Failed to fetch dynamically imported module: https://web.geolibre.app/assets/old.js",
+      ),
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+  const cleanup = installStaleChunkReload({ enabled: true });
+  try {
+    await loadOutbox();
+    await putOutboxEntry(makeEntry("entry-a"));
+    await putOutboxEntry(makeEntry("entry-b"));
+    assert.equal(getOutboxSnapshot().durable, false);
+    assert.equal(dispatchStale().defaultPrevented, false);
+    assert.equal(reloads, 0, "entry-a is still memory-only after entry-b succeeds");
+
+    failEntryA = false;
+    await putOutboxEntry(makeEntry("entry-a"));
+    assert.equal(getOutboxSnapshot().durable, true);
+
+    const inflight = putOutboxEntry(makeEntry("entry-c"));
+    assert.equal(dispatchStale().defaultPrevented, false);
+    assert.equal(reloads, 0, "in-flight outbox write defers reload until settled");
+    releasePut();
+    await inflight;
+
+    assert.equal(dispatchStale().defaultPrevented, true);
+    assert.equal(reloads, 1, "reload recovers once every entry is stored");
+  } finally {
+    cleanup();
+    setOutboxPersistence(null, true);
+    useAppStore.setState((state) => ({
+      isDirty: wasDirty,
+      ui: { ...state.ui, attributeTableDrafts: previousDrafts },
+    }));
+    Object.assign(globalThis, { window: previous });
+  }
+});
+
+it("tailors the deferred-reload notice to the unsaved work present", () => {
+  const projectOnly = deferredReloadMessage({
+    projectDirty: true,
+    attributeDrafts: false,
+    unpersistedOutbox: false,
+  });
+  assert.match(projectOnly, /Save your project, then reload/);
+
+  const draftsOnly = deferredReloadMessage({
+    projectDirty: false,
+    attributeDrafts: true,
+    unpersistedOutbox: false,
+  });
+  assert.match(draftsOnly, /attribute table edits/);
+  assert.doesNotMatch(draftsOnly, /Save your project/);
+
+  const outboxOnly = deferredReloadMessage({
+    projectDirty: false,
+    attributeDrafts: false,
+    unpersistedOutbox: true,
+  });
+  assert.match(outboxOnly, /in-memory pending edits/);
+  assert.match(outboxOnly, /not saved with the project/);
+
+  const combined = deferredReloadMessage({
+    projectDirty: true,
+    attributeDrafts: true,
+    unpersistedOutbox: true,
+  });
+  assert.match(combined, /attribute table edits/);
+  assert.match(combined, /in-memory pending edits/);
+  assert.match(combined, /save your project/);
 });

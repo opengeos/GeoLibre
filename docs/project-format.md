@@ -173,18 +173,20 @@ carries no `printLayout` key.
 
 - Title block: `title`, `subtitle`, `titlePlacement`, `titleAlign`. A blank
   `title` follows the project name rather than freezing a copy of it.
-- Page: `paperSize` (`a4`, `a3`, `letter`, `legal`, `tabloid`, `fullhd`, `hd`,
-  `uhd4k`, `square`, `custom`), `orientation`, `customWidth` / `customHeight` /
-  `customUnit` for `custom`, `pageMargin`, `pageBackground`, `panelTheme`
-  (`light` or `dark`), `exportDpi` (`72`, `150` or `300`; the resolution PNG
-  and PDF exports render a paper page at), and the page/map frame colours.
+- Page: `paperSize` (`a4`, `a3`, `a5`, `letter`, `legal`, `tabloid`,
+  `halfletter`, `fullhd`, `hd`, `uhd4k`, `square`, `custom`), `orientation`,
+  `customWidth` / `customHeight` / `customUnit` for `custom`, `pageMargin`,
+  `pageBackground`, `panelTheme` (`light` or `dark`), `exportDpi` (`72`, `150`
+  or `300`; the resolution PNG and PDF exports render a paper page at), and the
+  page/map frame colours.
 - Elements: the `show*` toggles for legend, scale bar, north arrow, footer,
   date, attribution, colorbar, custom legend and info block, with their
   per-element settings.
 - Data blocks: `tableLayerId` / `chartLayerId` name a project layer; a block
   whose layer is missing from the project opens cleared rather than blank.
 - Atlas: `atlasEnabled` plus the coverage layer, extent mode, sorting, filter
-  and filename pattern for the map series.
+  and filename pattern for the map series, and `atlasBooklet` (`none`, or the
+  edge a booklet PDF is bound on: `left` or `right`).
 - Overview map: `showInset`, `insetBasemap` (`positron`, `liberty`, `bright`,
   `dark`, `fiord` or `osm`), `insetZoomOffset` (zoom levels out from the main
   frame's extent, `-12` to `0`), `insetExtentColor`, and `insetBox` (see
@@ -524,9 +526,9 @@ authentication, and use database roles/grants whenever a user holds a direct
 libpq DSN (the sidecar accepts the connection string from the client and holds
 no database credentials of its own).
 
-For WFS GetFeature and GeoJSON URL layers, `metadata.refresh` can persist an
-optional auto-refresh interval. `intervalMs` can be any positive interval in
-milliseconds:
+For WFS GetFeature, GeoJSON URL, and delimited text URL layers,
+`metadata.refresh` can persist an optional auto-refresh interval. `intervalMs`
+can be any positive interval in milliseconds:
 
 ```json
 {
@@ -591,6 +593,30 @@ the file changes on disk:
 
 The key is omitted when watching is off, and it has no effect off the desktop
 host (the browser cannot watch a local filesystem path).
+
+A layer of wind arrows from the Dynamical plugin is a `geojson` point layer.
+`metadata.dynamicalArrows` says which wind its arrows show:
+
+```json
+{
+  "metadata": {
+    "viewportLoading": true,
+    "bounds": [-180, -90, 180, 90],
+    "dynamicalArrows": {
+      "dataset": "noaa-gfs-forecast",
+      "variable": "wind_u_10m",
+      "slice": { "init_time": 1766577600000, "lead_time": 21600 }
+    }
+  }
+}
+```
+
+`dataset` is an id from dynamical.org's catalog and `variable` the wind's first
+component. `slice` has the step along each dimension besides the two of the map,
+as the archive's own value: milliseconds since 1970 for a time, seconds for a lead
+time. As the map moves, GeoLibre replaces the layer's `geojson` with the arrows of
+the new view and records which ones it has under `drawn`; leave that key out when
+writing a project by hand. Without `dynamicalArrows` it is a plain point layer.
 
 A layer may carry persistent attribute joins (Layer properties → Joins): live
 left joins that materialize columns from another layer's attribute table —
@@ -784,10 +810,10 @@ layer's own features when the popup opens, so it reads a layer whose features
 GeoLibre holds. It is ignored on a layer drawn from vector tiles or a DuckDB
 query layer rendered by deck.gl (a SQL Workspace result is GeoJSON and ranks),
 on one that loads only the features in view (`metadata.viewportLoading`, an
-ArcGIS feature layer on the MapLibre map), on a field of any other `kind`, and
-in the hover tooltip. It counts every feature the layer holds, including ones a
-filter currently hides; for a layer whose download stopped at its feature
-limit, those are the features that loaded.
+ArcGIS feature layer on the MapLibre map or a layer of wind arrows), on a field
+of any other `kind`, and in the hover tooltip. It counts every feature the layer
+holds, including ones a filter currently hides; for a layer whose download
+stopped at its feature limit, those are the features that loaded.
 
 `maxWidth` (288-1200) is how wide the click popup may draw and `imageHeight`
 (40-1200) how tall an `image` field's thumbnail may draw inside it, both in CSS

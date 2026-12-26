@@ -724,10 +724,15 @@ def test_print_layout_merges_validated_settings_and_resolves_layers():
     )
     assert layout == {"title": "Flood extent", "paperSize": "a3", "orientation": "portrait"}
     layout = authoring.set_print_layout(
-        project, atlasEnabled=True, atlas_layer_id="Parcels", extent_bbox=[-84, 35, -83, 36]
+        project,
+        atlasEnabled=True,
+        atlas_layer_id="Parcels",
+        atlas_booklet="right",
+        extent_bbox=[-84, 35, -83, 36],
     )
     assert layout["title"] == "Flood extent"
     assert layout["atlasLayerId"] == project["layers"][0]["id"]
+    assert layout["atlasBooklet"] == "right"
     assert layout["extentBbox"] == [-84.0, 35.0, -83.0, 36.0]
     assert authoring.set_print_layout(project, reset=True, show_legend=False) == {
         "showLegend": False
@@ -737,7 +742,8 @@ def test_print_layout_merges_validated_settings_and_resolves_layers():
 @pytest.mark.parametrize(
     ("settings", "match"),
     [
-        ({"paper_size": "a5"}, "paper_size"),
+        ({"paper_size": "a6"}, "paper_size"),
+        ({"atlas_booklet": "top"}, "atlas_booklet"),
         ({"export_dpi": 96}, "export_dpi"),
         ({"show_legend": "yes"}, "show_legend"),
         ({"table_max_rows": 0}, "table_max_rows"),

@@ -10176,7 +10176,7 @@
           "params": {
             "expression": {
               "label": "İfadə",
-              "description": "A, B, C (və A1, A2, …) üzərində NumPy ifadəsi. Funksiyalar: where, log, exp, sqrt, abs, clip, minimum, maximum, sin, cos, tan."
+              "description": "A, B, C (və A1, A2, …) üzərində NumPy ifadəsi. Funksiyalar: where, log, log10, exp, sqrt, abs, clip, minimum, maximum, floor, ceil, round, sin, cos, tan, arctan."
             },
             "b_path": {
               "label": "Rastr B (istəyə bağlı)",

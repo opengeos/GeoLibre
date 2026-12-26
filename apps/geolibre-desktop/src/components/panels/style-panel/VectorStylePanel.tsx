@@ -24,7 +24,7 @@ import { importedStyleNote, type ImportedStyleNote } from "../../../lib/style-im
 import { AttributeFormSection } from "../AttributeFormSection";
 import { EditorTrackingSection } from "../EditorTrackingSection";
 import { LayerJoinsSection } from "../LayerJoinsSection";
-import { PasteStyleDialog } from "../PasteStyleDialog";
+import { LazyDialogMount, PasteStyleDialog } from "../../layout/toolbar/LazyDialogs";
 import { PopupSection } from "../PopupSection";
 import { FloorPickerSection } from "../../floor-picker/FloorPickerSection";
 import { QuickFiltersSection } from "../QuickFiltersSection";
@@ -604,20 +604,22 @@ export function VectorStylePanel({
               : t("style.footerMaplibre")}
       </p>
       {expressionBuilderDialog}
-      <PasteStyleDialog
-        open={pasteStyleOpen}
-        onOpenChange={setPasteStyleOpen}
-        onApply={(imported) => {
-          // Merge onto the store's current style, not the one this render closed over: the box can
-          // sit open while the panel's own controls edit the same layer. The layer *identity* is
-          // safe to close over, because a change of selection closes the dialog above.
-          const latest = useAppStore.getState().layers.find((c) => c.id === layer.id);
-          // Removed while the box was open — nothing to style.
-          if (!latest) return;
-          updateLayer(layer.id, { style: imported.apply(latest.style) });
-          setPasteStyleNotice(importedStyleNote(t, imported.warnings));
-        }}
-      />
+      <LazyDialogMount open={pasteStyleOpen}>
+        <PasteStyleDialog
+          open={pasteStyleOpen}
+          onOpenChange={setPasteStyleOpen}
+          onApply={(imported) => {
+            // Merge onto the store's current style, not the one this render closed over: the box can
+            // sit open while the panel's own controls edit the same layer. The layer *identity* is
+            // safe to close over, because a change of selection closes the dialog above.
+            const latest = useAppStore.getState().layers.find((c) => c.id === layer.id);
+            // Removed while the box was open — nothing to style.
+            if (!latest) return;
+            updateLayer(layer.id, { style: imported.apply(latest.style) });
+            setPasteStyleNotice(importedStyleNote(t, imported.warnings));
+          }}
+        />
+      </LazyDialogMount>
     </aside>
   );
 }

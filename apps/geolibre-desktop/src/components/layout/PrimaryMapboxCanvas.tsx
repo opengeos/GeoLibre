@@ -1,5 +1,5 @@
 import {
-  MapboxCanvas,
+  loadMapboxCanvas,
   type MapCanvasIdentifyAllLabels,
   type MapCanvasIdentifyEditActions,
   type MapCanvasRasterIdentify,
@@ -10,6 +10,11 @@ import type { ComponentType, ReactElement, RefObject } from "react";
 import { Trans } from "react-i18next";
 import { useMapboxAccessToken } from "../../hooks/useMapboxAccessToken";
 import { openSettingsSection } from "./settings/settings-sections";
+import { deferredComponent } from "../common/deferred-component";
+
+const MapboxCanvas = deferredComponent(() =>
+  loadMapboxCanvas().then((module) => module.MapboxCanvas),
+);
 
 // `Trans` is typed against the catalog's key union; the cast keeps the rich
 // hint text (a button that deep-links into Settings) type-checkable here the

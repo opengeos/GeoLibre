@@ -21,17 +21,18 @@ import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformW
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   detectCoordinateFields,
+  detectDelimitedTextDelimiter,
   parseDelimitedTextFields,
   parseDelimitedTextLayer,
   parseDelimitedTextRows,
 } from "../../../../lib/delimited-text";
+import { downloadDelimitedText } from "../../../../lib/delimited-text-url";
 import {
   type ExcelWorksheet,
   isExcelFile,
-  readDelimitedTextDownload,
   readExcelWorksheets,
 } from "../../../../lib/excel-workbook";
-import { readCappedBytes } from "../../../../lib/data-url";
+import { googleSheetsCsvUrl } from "../../../../lib/google-sheets";
 import { notify } from "../../../../lib/notify";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import {
@@ -42,27 +43,49 @@ import {
 } from "../constants";
 import {
   createBaseLayer,
+  delimitedTextDelimiterOption,
   errorMessage,
   fileNameFromPath,
   layerNameFromPath,
   normalizeCrs,
   resolveDelimitedTextDelimiter,
 } from "../helpers";
-import { AddDataSourceForm, SampleDataSelect, useAddDataSource } from "../shared";
+import { AddDataError, AddDataSourceForm, SampleDataSelect, useAddDataSource } from "../shared";
 import type { DelimitedTextDelimiter, DelimitedTextImportMode, DelimitedTextMode } from "../types";
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
+  // Both, because WebKit's DOMException may not be an Error (see fetch-error.ts).
+  return (error instanceof DOMException || error instanceof Error) && error.name === "AbortError";
 }
 
-export function DelimitedTextSource() {
+/** The rows to import, and what the source itself says about reading them. */
+interface DelimitedTextRead {
+  sourcePath: string;
+  text: string;
+  /**
+   * The delimiter the source always uses, whatever the form shows: a comma for
+   * an Excel worksheet and for Google's CSV.
+   */
+  delimiter?: string;
+  /** The Excel worksheet the rows came from. */
+  worksheet?: string;
+  /** The source's own name, for naming the layer. */
+  title?: string;
+}
+
+/**
+ * The Add Data form for delimited text and spreadsheets.
+ *
+ * @param props.initialUrl - A link to start with, whose columns are read at once.
+ */
+export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }) {
   const { t } = useTranslation();
   // Captured once on mount so the "did the user rename it?" comparisons below
   // stay stable even if the UI language changes while the dialog is open.
   const [defaultName] = useState(() => t("addData.delimitedText.defaultName"));
   const source = useAddDataSource(defaultName);
   const [delimitedTextMode, setDelimitedTextMode] = useState<DelimitedTextMode>("url");
-  const [delimitedTextUrl, setDelimitedTextUrl] = useState("");
+  const [delimitedTextUrl, setDelimitedTextUrl] = useState(initialUrl);
   const [delimitedTextDelimiter, setDelimitedTextDelimiter] =
     useState<DelimitedTextDelimiter>("comma");
   const [delimitedTextCustomDelimiter, setDelimitedTextCustomDelimiter] = useState("");
@@ -78,16 +101,34 @@ export function DelimitedTextSource() {
   const [delimitedTextCrs, setDelimitedTextCrs] = useState("");
   const [delimitedTextFields, setDelimitedTextFields] = useState<string[]>([]);
   const [delimitedTextColumnsStatus, setDelimitedTextColumnsStatus] = useState<string | null>(null);
+  // Shown where the columns are retrieved. The form's own error is far below it,
+  // out of sight when the form reads a link by itself.
+  const [delimitedTextColumnsError, setDelimitedTextColumnsError] = useState<string | null>(null);
   const [isRetrievingDelimitedTextColumns, setIsRetrievingDelimitedTextColumns] = useState(false);
   const [selectedDelimitedText, setSelectedDelimitedText] = useState<{
     path: string;
     text: string;
+    title?: string;
     worksheets?: ExcelWorksheet[];
   } | null>(null);
   const [selectedWorksheet, setSelectedWorksheet] = useState("");
-  // Bumped whenever the source changes (mode, URL, or picked file), so a URL
-  // workbook download that finishes after the change cannot overwrite it.
-  const sourceGenerationRef = useRef(0);
+  // The last download. It is aborted whenever the source changes (mode, URL, or
+  // picked file), so its result or error cannot overwrite what replaced it, and
+  // when the form closes.
+  const downloadRef = useRef<AbortController | null>(null);
+  // Tracks the latest column-retrieval request so an aborted request's finally
+  // block (e.g., StrictMode double-mount) cannot clear the loading flag early.
+  const columnRequestRef = useRef(0);
+  // The layer name the form filled in last. Any other name was typed.
+  const suggestedNameRef = useRef(defaultName);
+  // Kept in sync with `source.layerName` so async submits see names typed while
+  // downloading rather than the stale render closure.
+  const layerNameRef = useRef(source.layerName);
+  layerNameRef.current = source.layerName;
+  // Google always sends commas, so the form's delimiter does not apply.
+  const isGoogleSheet =
+    delimitedTextMode === "url" && googleSheetsCsvUrl(delimitedTextUrl) !== null;
+  const shownDelimiter = isGoogleSheet ? "comma" : delimitedTextDelimiter;
   // Whether points are built from coordinate columns (default, unchanged
   // behaviour) or by geocoding an address composed from one or more columns.
   const [delimitedTextImportMode, setDelimitedTextImportMode] =
@@ -109,6 +150,7 @@ export function DelimitedTextSource() {
   const resetDelimitedTextColumns = () => {
     setDelimitedTextFields([]);
     setDelimitedTextColumnsStatus(null);
+    setDelimitedTextColumnsError(null);
     setDelimitedTextAddressColumns([]);
   };
 
@@ -123,7 +165,7 @@ export function DelimitedTextSource() {
   };
 
   const handleDelimitedTextModeChange = (mode: DelimitedTextMode) => {
-    sourceGenerationRef.current += 1;
+    downloadRef.current?.abort();
     setDelimitedTextMode(mode);
     setSelectedDelimitedText(null);
     setSelectedWorksheet("");
@@ -144,15 +186,23 @@ export function DelimitedTextSource() {
   };
 
   /**
-   * Reads the chosen file or URL as delimited text. `workbook` marks text
-   * converted from an Excel sheet, which is always comma-separated whatever
-   * delimiter the form shows.
+   * Names the layer after its source, unless the user typed a name.
+   *
+   * @param title - The source's own name, when it has one.
+   * @returns The name the layer gets.
    */
-  const readDelimitedTextSource = async (): Promise<{
-    sourcePath: string;
-    text: string;
-    workbook: boolean;
-  }> => {
+  const nameAfterSource = (title: string | undefined): string => {
+    const suggestion = title ?? defaultName;
+    const previous = suggestedNameRef.current;
+    suggestedNameRef.current = suggestion;
+    const isTyped = (name: string) => name.trim() !== "" && name !== previous;
+    source.setLayerName((current) => (isTyped(current) ? current : suggestion));
+    const latest = layerNameRef.current;
+    return isTyped(latest) ? latest.trim() : suggestion;
+  };
+
+  /** Reads the chosen file or URL as delimited text. */
+  const readDelimitedTextSource = async (): Promise<DelimitedTextRead> => {
     if (delimitedTextMode === "file") {
       if (!selectedDelimitedText) {
         throw new Error(t("addData.delimitedText.errorChooseFile"));
@@ -163,7 +213,9 @@ export function DelimitedTextSource() {
       return {
         sourcePath: selectedDelimitedText.path,
         text: worksheet?.toCsv() ?? selectedDelimitedText.text,
-        workbook: Boolean(worksheet),
+        delimiter: worksheet ? "," : undefined,
+        worksheet: worksheet?.name,
+        title: layerNameFromPath(selectedDelimitedText.path, defaultName),
       };
     }
 
@@ -173,30 +225,36 @@ export function DelimitedTextSource() {
     // A workbook already downloaded from this URL (by Retrieve columns): read
     // the sheet picked since rather than downloading it again.
     if (selectedDelimitedText?.path === sourcePath && selectedDelimitedText.worksheets) {
-      const { worksheets } = selectedDelimitedText;
+      const { title, worksheets } = selectedDelimitedText;
       const worksheet = worksheets.find((item) => item.name === selectedWorksheet) ?? worksheets[0];
-      if (worksheet) return { sourcePath, text: worksheet.toCsv(), workbook: true };
+      if (worksheet) {
+        const text = worksheet.toCsv();
+        return { sourcePath, text, delimiter: ",", worksheet: worksheet.name, title };
+      }
     }
 
-    const generation = sourceGenerationRef.current;
-    const response = await fetch(sourcePath);
-    if (!response.ok) {
-      throw new Error(t("addData.common.requestFailed", { status: response.status }));
+    downloadRef.current?.abort();
+    downloadRef.current = new AbortController();
+    const { signal } = downloadRef.current;
+    // Checked again at the end, because opening a workbook outlasts an abort.
+    const download = await downloadDelimitedText(sourcePath, { signal }).finally(() =>
+      signal.throwIfAborted(),
+    );
+    const { title } = download;
+    if ("text" in download) {
+      return { sourcePath, text: download.text, delimiter: isGoogleSheet ? "," : undefined, title };
     }
-    // Capped like a `?data=` download; a workbook is then read as one, not as text.
-    const bytes = await readCappedBytes(response, sourcePath);
-    const download = await readDelimitedTextDownload(sourcePath, bytes.buffer as ArrayBuffer);
-    // The source changed while downloading: drop this result, keep what replaced it.
-    if (generation !== sourceGenerationRef.current) {
-      throw new DOMException("The source changed while downloading.", "AbortError");
-    }
-    if ("text" in download) return { sourcePath, text: download.text, workbook: false };
     const [first] = download.worksheets;
     if (!first) throw new Error(t("addData.delimitedText.errorWorkbookEmpty"));
     setDelimitedTextDelimiter("comma");
     setSelectedWorksheet(first.name);
-    setSelectedDelimitedText({ path: sourcePath, text: "", worksheets: download.worksheets });
-    return { sourcePath, text: first.toCsv(), workbook: true };
+    setSelectedDelimitedText({
+      path: sourcePath,
+      text: "",
+      title,
+      worksheets: download.worksheets,
+    });
+    return { sourcePath, text: first.toCsv(), delimiter: ",", worksheet: first.name, title };
   };
 
   const handleChooseDelimitedText = async () => {
@@ -214,7 +272,7 @@ export function DelimitedTextSource() {
         readText: true,
       });
       if (!result) return;
-      sourceGenerationRef.current += 1;
+      downloadRef.current?.abort();
       const worksheets =
         isExcelFile(result.path) && result.data
           ? await readExcelWorksheets(result.data)
@@ -234,26 +292,35 @@ export function DelimitedTextSource() {
       });
       resetDelimitedTextColumns();
       resetDelimitedTextCrs();
-      source.setLayerName((current) =>
-        current.trim() && current !== defaultName
-          ? current
-          : layerNameFromPath(result.path, defaultName),
-      );
+      nameAfterSource(layerNameFromPath(result.path, defaultName));
     } catch (err) {
       source.setError(errorMessage(err, t("addData.delimitedText.readError")));
     }
   };
 
-  const handleRetrieveDelimitedTextColumns = async () => {
+  /**
+   * Reads the source's header and offers its columns.
+   *
+   * @param options.detectDelimiter - Work the delimiter out from the header
+   *   rather than take the form's, for a source it was not chosen for.
+   */
+  const handleRetrieveDelimitedTextColumns = async ({ detectDelimiter = false } = {}) => {
+    const requestId = (columnRequestRef.current += 1);
     source.setError(null);
     setDelimitedTextColumnsStatus(null);
+    setDelimitedTextColumnsError(null);
     setIsRetrievingDelimitedTextColumns(true);
 
     try {
-      const { text, workbook } = await readDelimitedTextSource();
-      const delimiter = workbook
-        ? ","
-        : resolveDelimitedTextDelimiter(delimitedTextDelimiter, delimitedTextCustomDelimiter);
+      const { text, title, delimiter: fixedDelimiter } = await readDelimitedTextSource();
+      nameAfterSource(title);
+      let delimiter =
+        fixedDelimiter ??
+        resolveDelimitedTextDelimiter(delimitedTextDelimiter, delimitedTextCustomDelimiter);
+      if (detectDelimiter && !fixedDelimiter) {
+        delimiter = detectDelimitedTextDelimiter(text);
+        setDelimitedTextDelimiter(delimitedTextDelimiterOption(delimiter));
+      }
       const fields = parseDelimitedTextFields(text, delimiter);
       setDelimitedTextFields(fields);
       // Resolve the coordinate columns as an all-or-nothing pair so the file is
@@ -291,13 +358,24 @@ export function DelimitedTextSource() {
       );
     } catch (err) {
       // A download superseded by a newer source: its columns no longer apply.
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      source.setError(errorMessage(err, t("addData.delimitedText.errorRetrieveColumns")));
+      if (isAbortError(err)) return;
+      setDelimitedTextColumnsError(
+        errorMessage(err, t("addData.delimitedText.errorRetrieveColumns")),
+      );
       setDelimitedTextFields([]);
     } finally {
-      setIsRetrievingDelimitedTextColumns(false);
+      if (requestId === columnRequestRef.current) setIsRetrievingDelimitedTextColumns(false);
     }
   };
+
+  // A link pasted into the Add Data hub arrives ready to read, so show its
+  // columns, or what is wrong with it, without another click.
+  useEffect(() => {
+    if (initialUrl) void handleRetrieveDelimitedTextColumns({ detectDelimiter: true });
+    // Nobody is waiting for the answer once the form is closed.
+    return () => downloadRef.current?.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the link the form opened with
+  }, []);
 
   // Geocodes each row's composed address (one or more concatenated columns),
   // keeping rows that fail to match as null-geometry features (flagged
@@ -506,21 +584,22 @@ export function DelimitedTextSource() {
   };
 
   const handleSubmit = source.runSubmit(async () => {
+    setDelimitedTextColumnsError(null);
     const startProjectGen = useAppStore.getState().projectGeneration;
-    const name = source.layerName.trim() || defaultName;
-    let read: Awaited<ReturnType<typeof readDelimitedTextSource>>;
+    let read: DelimitedTextRead;
     try {
       read = await readDelimitedTextSource();
     } catch (error) {
       // Superseded by a newer source while downloading: nothing to add or report.
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (isAbortError(error)) return;
       throw error;
     }
     if (useAppStore.getState().projectGeneration !== startProjectGen) return;
-    const { sourcePath, text, workbook } = read;
-    const delimiter = workbook
-      ? ","
-      : resolveDelimitedTextDelimiter(delimitedTextDelimiter, delimitedTextCustomDelimiter);
+    const { sourcePath, text, worksheet } = read;
+    const name = nameAfterSource(read.title);
+    const delimiter =
+      read.delimiter ??
+      resolveDelimitedTextDelimiter(delimitedTextDelimiter, delimitedTextCustomDelimiter);
     if (!text) throw new Error(t("addData.delimitedText.errorDataMissing"));
 
     if (delimitedTextImportMode === "addresses") {
@@ -580,6 +659,8 @@ export function DelimitedTextSource() {
             ...(crsTransformRecord ? { crsTransform: crsTransformRecord } : {}),
             sourceKind: "delimited-text",
             totalRows: result.totalRows,
+            // Which sheet of a workbook to read again on a refresh.
+            ...(worksheet ? { worksheet } : {}),
           },
           // A non-spatial attribute table draws nothing, so it stays on the flat
           // defaults rather than reserving a palette color no map ever shows.
@@ -616,7 +697,7 @@ export function DelimitedTextSource() {
   );
 
   const missingCustomDelimiter =
-    delimitedTextDelimiter === "custom" && !delimitedTextCustomDelimiter.trim();
+    shownDelimiter === "custom" && !delimitedTextCustomDelimiter.trim();
 
   // An Excel workbook (a picked file or a downloaded URL) offers its sheets.
   const worksheetSelect = selectedDelimitedText?.worksheets ? (
@@ -692,7 +773,7 @@ export function DelimitedTextSource() {
                 placeholder={t("addData.delimitedText.urlPlaceholder")}
                 value={delimitedTextUrl}
                 onChange={(event) => {
-                  sourceGenerationRef.current += 1;
+                  downloadRef.current?.abort();
                   setDelimitedTextUrl(event.target.value);
                   setSelectedDelimitedText(null);
                   setSelectedWorksheet("");
@@ -700,6 +781,7 @@ export function DelimitedTextSource() {
                   resetDelimitedTextCrs();
                 }}
               />
+              <p className="text-xs text-muted-foreground">{t("addData.delimitedText.urlHelp")}</p>
             </div>
             {worksheetSelect}
           </div>
@@ -708,7 +790,7 @@ export function DelimitedTextSource() {
         <Button
           type="button"
           variant="outline"
-          onClick={handleRetrieveDelimitedTextColumns}
+          onClick={() => void handleRetrieveDelimitedTextColumns()}
           disabled={
             source.isSubmitting ||
             isRetrievingDelimitedTextColumns ||
@@ -725,6 +807,7 @@ export function DelimitedTextSource() {
         {delimitedTextColumnsStatus ? (
           <p className="text-xs text-muted-foreground">{delimitedTextColumnsStatus}</p>
         ) : null}
+        {delimitedTextColumnsError ? <AddDataError message={delimitedTextColumnsError} /> : null}
 
         <div className="space-y-1.5">
           <Label htmlFor="delimited-text-import-mode">
@@ -748,12 +831,12 @@ export function DelimitedTextSource() {
             <Label htmlFor="delimited-text-delimiter">{t("addData.delimitedText.delimiter")}</Label>
             <Select
               id="delimited-text-delimiter"
-              value={delimitedTextDelimiter}
+              value={shownDelimiter}
               onChange={(event) => {
                 setDelimitedTextDelimiter(event.target.value as DelimitedTextDelimiter);
                 resetDelimitedTextColumns();
               }}
-              disabled={Boolean(selectedDelimitedText?.worksheets)}
+              disabled={isGoogleSheet || Boolean(selectedDelimitedText?.worksheets)}
             >
               <option value="comma">{t("addData.delimitedText.delimiterComma")}</option>
               <option value="tab">{t("addData.delimitedText.delimiterTab")}</option>
@@ -762,7 +845,7 @@ export function DelimitedTextSource() {
               <option value="custom">{t("addData.delimitedText.delimiterCustom")}</option>
             </Select>
           </div>
-          {delimitedTextDelimiter === "custom" ? (
+          {shownDelimiter === "custom" ? (
             <div className="space-y-1.5">
               <Label htmlFor="delimited-text-custom-delimiter">
                 {t("addData.delimitedText.customDelimiter")}
@@ -875,6 +958,11 @@ export function DelimitedTextSource() {
               <p className="text-xs text-muted-foreground">
                 {t("addData.delimitedText.addressColumnsHint")}
               </p>
+              {delimitedTextMode === "url" ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("addData.delimitedText.addressesNotRefreshed")}
+                </p>
+              ) : null}
             </div>
 
             {geocodeLog.length > 0 ? (
@@ -908,7 +996,7 @@ export function DelimitedTextSource() {
             { label: t("addData.delimitedText.sampleLabel"), value: DEFAULT_DELIMITED_TEXT_URL },
           ]}
           onSelect={(url) => {
-            sourceGenerationRef.current += 1;
+            downloadRef.current?.abort();
             setDelimitedTextMode("url");
             setSelectedDelimitedText(null);
             setSelectedWorksheet("");

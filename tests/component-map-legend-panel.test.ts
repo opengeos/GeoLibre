@@ -1,7 +1,7 @@
 import { act, render, useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { IControl, Map as MapLibreMap } from "maplibre-gl";
 import { createElement, type RefObject } from "react";
@@ -12,6 +12,34 @@ const { MapLegendPanel } =
 
 // What the on-map Legend panel draws. tests/auto-legend.test.ts covers the rows
 // it is given.
+
+/** Shows the panel for one layer, and returns the element it is drawn in. */
+async function panelOf(layer: GeoLibreLayer): Promise<HTMLElement> {
+  const { legend } = useAppStore.getState();
+  useAppStore.setState({ layers: [layer], legend: { ...legend, panelVisible: true } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const engine = {
+    addControl: (control: IControl) => {
+      host.append(control.onAdd({} as MapLibreMap));
+      return true;
+    },
+    removeControl: () => {},
+  };
+  await act(async () => {
+    render(
+      createElement(MapLegendPanel, {
+        mapControllerRef: { current: engine } as unknown as RefObject<MapEngine | null>,
+        mapReadyGeneration: 1,
+      }),
+    );
+  });
+  return host;
+}
+
+function arrowsIn(host: HTMLElement): HTMLElement[] {
+  return [...host.querySelectorAll<HTMLElement>("ul ul img")];
+}
 
 describe("MapLegendPanel", () => {
   it("sizes a layer's own lines apart from its value arrows", async () => {
@@ -48,40 +76,50 @@ describe("MapLegendPanel", () => {
         ],
       },
     });
-    const { legend } = useAppStore.getState();
-    useAppStore.setState({ layers: [layer], legend: { ...legend, panelVisible: true } });
-    const host = document.createElement("div");
-    document.body.append(host);
-    const engine = {
-      addControl: (control: IControl) => {
-        host.append(control.onAdd({} as MapLibreMap));
-        return true;
-      },
-      removeControl: () => {},
-    };
-    await act(async () => {
-      render(
-        createElement(MapLegendPanel, {
-          mapControllerRef: { current: engine } as unknown as RefObject<MapEngine | null>,
-          mapReadyGeneration: 1,
-        }),
-      );
-    });
+    const host = await panelOf(layer);
 
     const widths = [...host.querySelectorAll("ul ul line")].map((line) =>
       Number(line.getAttribute("stroke-width")),
     );
     assert.deepEqual(widths, [1, 4.5, 8], "as wide as on the map");
-    const arrows = [...host.querySelectorAll("ul ul img")] as HTMLElement[];
+    const arrows = arrowsIn(host);
     // The longest arrow fits the panel, and one half as long is half that.
     assert.deepEqual(
       arrows.map((arrow) => arrow.style.width),
-      ["48px", "24px"],
+      ["50px", "25px"],
     );
     // The layer's opacity, without that of its fill.
     assert.deepEqual(
       arrows.map((arrow) => arrow.parentElement!.style.opacity),
       ["0.8", "0.8"],
+    );
+  });
+
+  it("draws arrows of the default length as long as the map does", async () => {
+    const host = await panelOf(
+      geojsonLayer({
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          geometryGenerator: "arrow",
+          geometryGeneratorArrowProperty: "change",
+          geometryGeneratorArrowMaxValue: 8,
+        },
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { change: 5 },
+              geometry: { type: "Point", coordinates: [0, 0] },
+            },
+          ],
+        },
+      }),
+    );
+    // 48 and 24 pixels, and a pixel of light edge at each end.
+    assert.deepEqual(
+      arrowsIn(host).map((arrow) => arrow.style.width),
+      ["50px", "26px"],
     );
   });
 });

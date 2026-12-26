@@ -3,19 +3,15 @@
 
 import type * as maplibregl from "maplibre-gl";
 import type { FeatureCollection } from "geojson";
-import {
-  ARCGIS_VALUE_ARROW_MAX_LENGTH,
-  type GeoLibreLayer,
-  type MapPreferences,
-  type MapProjection,
-} from "@geolibre/core";
+import { type GeoLibreLayer, type MapPreferences, type MapProjection } from "@geolibre/core";
 import {
   DEFAULT_BUILT_IN_CONTROL_POSITIONS,
   type BuiltInMapControl,
   type MapEngineCapabilities,
   type MapRenderSurface,
 } from "./map-engine";
-import { ARCGIS_SUPPORTED_LAYER_KINDS, type ArcgisLayerPlan } from "./arcgis-layers";
+import type { ArcgisLayerPlan } from "./arcgis-layers";
+import { ARCGIS_CAPABILITIES, ARCGIS_DECK_CAPABILITIES } from "./engine-capabilities";
 import type {
   ArcgisHandle,
   ArcgisLayer,
@@ -27,55 +23,6 @@ import type {
   ArcgisSdk,
   ArcgisView,
 } from "./arcgis-sdk";
-
-/**
- * What the ArcGIS engine can do (issue #2421).
- *
- * The `false` flags are the operations the SDK has no equivalent for, or that
- * this engine deliberately does not claim:
- *
- * - `styleSpec` / `nativeMapInstance`: the SDK draws layers with renderers,
- *   not a Mapbox Style document, and there is no `maplibregl.Map` behind it.
- * - `customLayers`: MapLibre custom layers have no native SDK equivalent.
- *   `deckOverlay` is enabled separately on primary 2D and local scene views.
- * - `terrain` is claimed: the pane renders a `SceneView` over Esri's world
- *   elevation while terrain is on (see `arcgisSceneMode`).
- * - `domControls`: the primary view hosts adapted controls through `view.ui`.
- *   Rendering operations still require an explicit native or deck.gl bridge.
- */
-export const ARCGIS_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  styleSpec: false,
-  nativeMapInstance: false,
-  customLayers: false,
-  deckOverlay: false,
-  terrain: true,
-  picking: true,
-  onMapDrawing: true,
-  domControls: true,
-  screenOverlays: false,
-  flatProjection: true,
-  terrainSource: true,
-  ionTerrain: false,
-  // The SDK draws Zarr from the record, and ArcgisControlHost renders the
-  // MeasureControl shadow-style overlay onto its GraphicsLayer. The raster and
-  // PMTiles panels remain MapLibre controls, so those go through Add Data.
-  nativeZarr: true,
-  nativeDataSources: false,
-  // The engine is published once its view is ready.
-  deferredEngineReady: true,
-  measureTool: true,
-  // Side labels are a MapLibre/Mapbox symbol layer; the SDK has no analogue yet.
-  edgeLengthLabels: false,
-  featureCompare: true,
-  controlLayerPanels: false,
-  supportedLayerKinds: ARCGIS_SUPPORTED_LAYER_KINDS,
-  maxValueArrowLength: ARCGIS_VALUE_ARROW_MAX_LENGTH,
-});
-
-export const ARCGIS_DECK_CAPABILITIES: MapEngineCapabilities = Object.freeze({
-  ...ARCGIS_CAPABILITIES,
-  deckOverlay: true,
-});
 
 /** User-facing error messages the engine reports, which the app translates. */
 export interface ArcgisEngineMessages {

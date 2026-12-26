@@ -2,6 +2,7 @@ import { DYNAMICAL_PLUGIN_ID } from "../plugin-ids";
 export { DYNAMICAL_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
+  type GeoLibreLayer,
   useAppStore,
   VECTOR_COLOR_RAMPS,
   zarrIndexSelector,
@@ -9,13 +10,17 @@ import {
 } from "@geolibre/core";
 import proj4 from "proj4";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { LocalizedError } from "../localized-error";
 import { createPluginTranslator, pluginDisplayTitle } from "../plugin-i18n";
+import { ByteCache } from "./byte-cache";
 import { addZarrRasterLayer, setZarrLayerSelector } from "./components/zarr";
 import {
   DYNAMICAL_CATALOG_PAGE_URL,
   DYNAMICAL_HOME_URL,
   type DynamicalDataset,
   type DynamicalVariable,
+  arrowMinZoom,
+  arrowViewChunks,
   datasetGlobeUnsupported,
   datasetMapSupport,
   defaultSliceIndex,
@@ -27,11 +32,13 @@ import {
   bboxCenter,
   bboxContains,
   isLeadTimeDimension,
+  isProjectedGrid,
   isTemporalDimension,
   memberDimension,
   nearestIndex,
   nearestLongitudeIndex,
   needsRegionalView,
+  POINT_SERIES_BUDGET_BYTES,
   projectedBounds,
   projectedDimensions,
   projectionFromSpatialRef,
@@ -47,6 +54,27 @@ import {
   wrapLongitude,
   type SeriesStep,
 } from "./dynamical-api";
+import {
+  type ArcgisViewSource,
+  arrowLayerInfo,
+  currentArrowView,
+  followArrowLayers,
+  sameSlice,
+} from "./dynamical-arrow-layers";
+import {
+  arrowLayerStyle,
+  arrowScale,
+  type ArrowSlice,
+  type ArrowSource,
+  namedByOrigin,
+  readArrows,
+  VectorField,
+  type VectorGrid,
+  vectorName,
+  type VectorPair,
+  vectorPairs,
+  vectorSpeed,
+} from "./dynamical-arrows";
 import { renderSeriesChart } from "./dynamical-series-chart";
 import { registerGribberishCodec } from "./grib2-codec";
 import { getControlMap } from "./style-map";
@@ -68,6 +96,12 @@ const DATASET_METADATA_KEY = "dynamicalDatasetId";
 const REGIONAL_ZOOM_TOLERANCE = 0.05;
 /** Wait this long after a slider stops before re-slicing a live layer. */
 const SLICE_DEBOUNCE_MS = 250;
+/** Marks the entries of the variable list that draw arrows. */
+const ARROWS_OPTION = "arrows:";
+/** Bytes of wind to keep, so that stepping through the lead times of one chunk only decodes. */
+const ARROW_CACHE_BYTES = 96 * 2 ** 20;
+/** Steps of a wind to keep decoded: enough to go back one, or for a few layers. */
+const MAX_ARROW_FIELDS = 3;
 
 const CSS = {
   panel:
@@ -141,13 +175,20 @@ interface GridCoordinates {
   projection: string | null;
 }
 
-/** The layer this panel added last, which its sliders keep re-slicing. */
+/** How a variable is drawn. Arrows draw a wind, which goes by the name of its first component. */
+type Drawing = "colors" | "arrows";
+
+/** The layer this panel added last of a {@link Drawing}, which its sliders keep re-slicing. */
 interface LiveLayer {
   id: string;
   datasetId: string;
   variable: string;
   /** The name the panel gave it, so a name the user typed is left alone. */
   name: string;
+  /** The slider positions it shows, by dimension name. */
+  steps: Record<string, number>;
+  /** The coordinate values it shows along those dimensions. */
+  values: Record<string, number>;
 }
 
 /**
@@ -157,13 +198,16 @@ interface LiveLayer {
 interface PanelState {
   datasetId: string | null;
   variable: string | null;
+  drawing: Drawing;
   /** Slider positions, by dimension name, for the chosen dataset. */
   indices: Record<string, number>;
   colormap: string | null;
   min: string;
   max: string;
+  /** Slice key that last auto-filled each bound, or null when defaults or the user set it. */
+  sampledRangeKey: { min: string | null; max: string | null };
   aboutOpen: boolean;
-  live: LiveLayer | null;
+  live: Record<Drawing, LiveLayer | null>;
   /** The point a time series was read at; it carries over to other variables and datasets. */
   point: { lng: number; lat: number } | null;
 }
@@ -172,12 +216,14 @@ function initialState(): PanelState {
   return {
     datasetId: null,
     variable: null,
+    drawing: "colors",
     indices: {},
     colormap: null,
     min: "",
     max: "",
+    sampledRangeKey: { min: null, max: null },
     aboutOpen: false,
-    live: null,
+    live: { colors: null, arrows: null },
     point: null,
   };
 }
@@ -194,6 +240,11 @@ let catalogPromise: Promise<DynamicalDataset[]> | null = null;
 const axesCache = new Map<string, Promise<SliceAxis[]>>();
 /** Horizontal grid coordinates per repository, read once per session. */
 const gridCache = new Map<string, Promise<GridCoordinates>>();
+/** Winds opened for arrows, by dataset and variable. */
+const arrowSources = new Map<string, Promise<ArrowSource>>();
+/** The steps of them used last, oldest first. */
+const arrowFields = new Map<string, VectorField>();
+const arrowBytes = new ByteCache(ARROW_CACHE_BYTES);
 /** The source and layer marking the point a series was read at. */
 const POINT_SOURCE_ID = "geolibre-dynamical-point";
 const POINT_LAYER_ID = "geolibre-dynamical-point-circle";
@@ -261,14 +312,34 @@ async function zarrRoot(store: ZarrKeyReader) {
   return { zarr, root: zarr.root(store) };
 }
 
-function toNumbers(data: ArrayLike<unknown>): number[] {
-  return Array.from(data, (value) => Number(value));
-}
-
 /** Milliseconds per unit of a CF duration unit (`seconds`, `hours`), or null. */
 function durationUnitMs(units: unknown): number | null {
   if (typeof units !== "string") return null;
   return parseCfTimeUnits(`${units} since 1970-01-01`)?.unitMs ?? null;
+}
+
+/**
+ * The array that holds a dimension's coordinates. A variable in a group, such as
+ * `pressure_level/wind_u`, has them beside it. For a level that is the only place: at the root,
+ * its name is the group's.
+ *
+ * Returns:
+ *   The array, or null when the repository has none.
+ */
+async function openCoordinate(
+  store: ZarrKeyReader,
+  zarr: Awaited<ReturnType<typeof zarrRoot>>["zarr"],
+  root: Awaited<ReturnType<typeof zarrRoot>>["root"],
+  variable: DynamicalVariable,
+  name: string,
+) {
+  const group = variable.name.slice(0, variable.name.lastIndexOf("/") + 1);
+  for (const path of new Set([group + name, name])) {
+    if (!(await store.get(`/${path}/zarr.json`))) continue;
+    const node = await zarr.open.v3(root.resolve(path));
+    if (node.kind === "array") return node;
+  }
+  return null;
 }
 
 /**
@@ -291,10 +362,21 @@ function readSliceAxes(
         let attributes: Record<string, unknown> = {};
         // Only a coordinate the repository lacks falls back to indices. A failed read rejects,
         // which drops the cached promise, rather than labelling the sliders with indices all session.
-        if (await store.get(`/${name}/zarr.json`)) {
-          const array = await zarr.open.v3(root.resolve(name), { kind: "array" });
+        const array = await openCoordinate(store, zarr, root, variable, name);
+        if (array) {
           attributes = array.attrs as Record<string, unknown>;
-          coordinates = toNumbers((await zarr.get(array)).data as ArrayLike<unknown>);
+          const steps = Array.from((await zarr.get(array)).data as ArrayLike<unknown>);
+          // Words, as in `mean` and `standard_deviation`: the slider moves over their indices.
+          if (steps.some((step) => typeof step === "string")) {
+            axes.push({
+              name,
+              values: steps.map((_, index) => index),
+              labels: steps.map(String),
+              temporal: false,
+            });
+            continue;
+          }
+          coordinates = steps.map(Number);
         } else {
           const size = dataset.dimensions[name]?.size ?? 1;
           coordinates = Array.from({ length: size }, (_, index) => index);
@@ -320,10 +402,14 @@ function readSliceAxes(
             temporal: false,
           });
         } else {
+          // `500 hPa`; a unit of 1 marks a plain number, such as an ensemble member.
+          const unit = String(attributes.units ?? dataset.dimensions[name]?.unit ?? "");
           axes.push({
             name,
             values: coordinates,
-            labels: coordinates.map(String),
+            labels: coordinates.map((value) =>
+              unit && unit !== "1" ? `${value} ${unit}` : `${value}`,
+            ),
             temporal: false,
           });
         }
@@ -336,10 +422,51 @@ function readSliceAxes(
   return pending;
 }
 
+/** The chosen step of each axis, by dimension name. */
+function stepsOf(axes: SliceAxis[], indices: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(axes.map((axis) => [axis.name, indices[axis.name] ?? 0]));
+}
+
+/** The chosen coordinate value of each axis, by dimension name. */
+function valuesOf(axes: SliceAxis[], indices: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(axes.map((axis) => [axis.name, axis.values[indices[axis.name] ?? 0]]));
+}
+
+/** A variable as the panel lists it. Arrows go by the name of the wind, not of one component. */
+function listedVariable(
+  dataset: DynamicalDataset,
+  drawing: Drawing,
+  name: string | null,
+): DynamicalVariable | undefined {
+  if (drawing === "colors") return dataset.variables.find((variable) => variable.name === name);
+  const pairs = vectorPairs(dataset);
+  const pair = pairs.find(({ u }) => u.name === name);
+  return pair && { ...pair.u, longName: vectorName(pair, pairs) };
+}
+
 /** The renderer selector for the chosen steps. */
 function selectorFor(axes: SliceAxis[], indices: Record<string, number>): ZarrLayerSelector {
-  return zarrIndexSelector(
-    Object.fromEntries(axes.map((axis) => [axis.name, indices[axis.name] ?? 0])),
+  return zarrIndexSelector(stepsOf(axes, indices));
+}
+
+/**
+ * The step of an axis that arrows always show, or null when it is the user's to choose. Of a
+ * statistic that is the mean: the spreads of two components do not make a wind.
+ */
+function windStep(axis: SliceAxis): number | null {
+  const mean = axis.labels.indexOf("mean");
+  return mean < 0 ? null : mean;
+}
+
+/** The axes that get a slider. */
+function slidingAxes(axes: SliceAxis[], drawing: Drawing): SliceAxis[] {
+  return drawing === "colors" ? axes : axes.filter((axis) => windStep(axis) === null);
+}
+
+/** What an arrow layer keeps of the chosen steps: their values, which outlast their positions. */
+function arrowSlice(axes: SliceAxis[], indices: Record<string, number>): ArrowSlice {
+  return Object.fromEntries(
+    slidingAxes(axes, "arrows").map((axis) => [axis.name, axis.values[indices[axis.name] ?? 0]]),
   );
 }
 
@@ -350,7 +477,8 @@ function sliceLabel(axes: SliceAxis[], indices: Record<string, number>): string 
       const label = axis.labels[indices[axis.name] ?? 0] ?? "";
       if (axis.name === "init_time") return tr("initLabel", "init {{time}}", { time: label });
       if (isLeadTimeDimension(axis.name) || axis.name === "time") return label;
-      return `${axis.name} ${label}`;
+      // `500 hPa` and `mean` speak for themselves; a bare number or extra time axis needs its axis.
+      return !axis.temporal && /[a-z]/i.test(label) ? label : `${axis.name} ${label}`;
     })
     .join(" ");
 }
@@ -407,6 +535,14 @@ async function readProjection(store: ZarrKeyReader): Promise<string | null> {
 
 function liveLayerExists(live: LiveLayer | null): live is LiveLayer {
   return Boolean(live && useAppStore.getState().layers.some((layer) => layer.id === live.id));
+}
+
+/** The lowest of the arrow layers on top of all others: colors go below it to not hide them. */
+function lowestTopArrowLayer(): string | null {
+  const { layers } = useAppStore.getState();
+  let index = layers.length;
+  while (index > 0 && arrowLayerInfo(layers[index - 1])) index -= 1;
+  return layers[index]?.id ?? null;
 }
 
 /** The map's size in CSS pixels, which decides how many chunks a view holds. */
@@ -496,7 +632,7 @@ function readGridCoordinates(
         spatial.find((dim) => dim.axis === "x" || dim.name === "longitude")?.name ?? "longitude";
       const yName =
         spatial.find((dim) => dim.axis === "y" || dim.name === "latitude")?.name ?? "latitude";
-      const projected = projectedDimensions(dataset);
+      const projected = isProjectedGrid(dataset);
       const [x, y, projection] = await Promise.all([
         readCoordinate(store, xName),
         readCoordinate(store, yName),
@@ -509,6 +645,123 @@ function readGridCoordinates(
     void pending.catch(() => gridCache.delete(dataset.repositoryUrl));
   }
   return pending;
+}
+
+/** Open a wind to read arrows from. */
+async function readArrowSource(datasetId: string, variable: string): Promise<ArrowSource> {
+  const dataset = (await loadCatalog()).find((entry) => entry.id === datasetId);
+  const pair = dataset && vectorPairs(dataset).find((entry) => entry.u.name === variable);
+  if (!dataset || !pair) {
+    throw new LocalizedError(
+      "plugin.geolibre-dynamical.arrowsGone",
+      "dynamical.org no longer lists the data for these arrows.",
+    );
+  }
+  const store = await openRepository(dataset);
+  const [axes, grid, { zarr }] = await Promise.all([
+    readSliceAxes(dataset, pair.u, store),
+    readGridCoordinates(dataset, store),
+    zarrRoot(store),
+  ]);
+  const root = zarr.root(
+    zarr.withByteCaching(store, {
+      cache: arrowBytes,
+      keyFor: (path, range) => JSON.stringify([dataset.repositoryUrl, path, range]),
+    }),
+  );
+  const arrays = await Promise.all(
+    [pair.u, pair.v].map(({ name }) => zarr.open.v3(root.resolve(name), { kind: "array" })),
+  );
+  const { dimensions, chunks } = pair.u;
+  const rows = chunks[dimensions.indexOf(grid.y.name)];
+  const columns = chunks[dimensions.indexOf(grid.x.name)];
+  const cells = (chunk: number, index: number, size: number) =>
+    zarr.slice(index * chunk, Math.min((index + 1) * chunk, size));
+  const readBlock = async (steps: Record<string, number>, row: number, column: number) => {
+    const at: Record<string, number | ReturnType<typeof cells>> = {
+      ...steps,
+      [grid.y.name]: cells(rows, row, grid.y.values.length),
+      [grid.x.name]: cells(columns, column, grid.x.values.length),
+    };
+    const selection = dimensions.map((name) => at[name]);
+    const [u, v] = await Promise.all(
+      arrays.map(async (array) => {
+        const { data } = await zarr.get(array, selection);
+        // A virtual archive's values decode to twice the size.
+        return data instanceof Float32Array ? data : Float32Array.from(data as Float64Array);
+      }),
+    );
+    return { u, v };
+  };
+  const toGrid = grid.projection ? proj4("EPSG:4326", grid.projection) : null;
+  const vectorGrid: VectorGrid = {
+    x: grid.x.values,
+    y: grid.y.values,
+    project:
+      toGrid &&
+      ((lngLat) => {
+        try {
+          return toGrid.forward(lngLat);
+        } catch {
+          // Outside the projection's domain, so outside the grid.
+          return [Number.NaN, Number.NaN];
+        }
+      }),
+    alongGrid: !pair.u.standardName?.startsWith("eastward_"),
+  };
+  return {
+    byOrigin: namedByOrigin(pair),
+    maxChunks: arrowViewChunks(pair.u),
+    field: (slice) => {
+      const steps = Object.fromEntries(
+        axes.map((axis) => [axis.name, windStep(axis) ?? axis.values.indexOf(slice[axis.name])]),
+      );
+      if (Object.values(steps).includes(-1)) {
+        throw new LocalizedError(
+          "plugin.geolibre-dynamical.arrowStepGone",
+          "The archive no longer has the step this layer shows. Add the layer again from the Dynamical panel.",
+        );
+      }
+      const key = JSON.stringify([dataset.id, variable, steps]);
+      const field =
+        arrowFields.get(key) ??
+        new VectorField(vectorGrid, { rows, columns }, (row, column) =>
+          readBlock(steps, row, column),
+        );
+      arrowFields.delete(key);
+      arrowFields.set(key, field);
+      for (const oldest of arrowFields.keys()) {
+        if (arrowFields.size <= MAX_ARROW_FIELDS) break;
+        arrowFields.delete(oldest);
+      }
+      return field;
+    },
+  };
+}
+
+/** {@link readArrowSource}, once per wind until the plugin is closed or it fails. */
+function openArrowSource(datasetId: string, variable: string): Promise<ArrowSource> {
+  const key = JSON.stringify([datasetId, variable]);
+  let pending = arrowSources.get(key);
+  if (!pending) {
+    pending = readArrowSource(datasetId, variable);
+    arrowSources.set(key, pending);
+    void pending.catch(() => arrowSources.delete(key));
+  }
+  return pending;
+}
+
+/**
+ * Keep every layer of wind arrows up to date with the map, whether the plugin is open or not.
+ *
+ * Args:
+ *   app: The host's API.
+ *
+ * Returns:
+ *   A function that stops it.
+ */
+export function followDynamicalArrows(app: ArcgisViewSource): () => void {
+  return followArrowLayers(openArrowSource, app);
 }
 
 /**
@@ -554,10 +807,13 @@ interface PointSeries {
 /**
  * Read one grid cell of a variable along its series dimension, every ensemble member included,
  * over the window {@link seriesWindow} allows; other dimensions stay at the panel's steps.
+ *
+ * `arrays` names what to read: the variable itself, or a wind's two components for its speed.
  */
 async function readPointSeries(
   dataset: DynamicalDataset,
   variable: DynamicalVariable,
+  arrays: string[],
   store: ZarrKeyReader,
   axes: SliceAxis[],
   indices: Record<string, number>,
@@ -572,17 +828,22 @@ async function readPointSeries(
     dimension,
     indices[dimension] ?? 0,
     axis.labels.length,
+    POINT_SERIES_BUDGET_BYTES / arrays.length,
   );
   const member = memberDimension(dataset, variable);
   const { zarr, root } = await zarrRoot(store);
-  const array = await zarr.open.v3(root.resolve(variable.name), { kind: "array" });
   const selection = variable.dimensions.map((name) => {
     if (name === dimension) return zarr.slice(start, end);
     if (name === member) return null;
     return cell[name] ?? indices[name] ?? 0;
   });
-  const chunk = await zarr.get(array, selection);
+  const [chunk, second] = await Promise.all(
+    arrays.map(async (name) =>
+      zarr.get(await zarr.open.v3(root.resolve(name), { kind: "array" }), selection),
+    ),
+  );
   const data = chunk.data as ArrayLike<number>;
+  const across = second?.data as ArrayLike<number> | undefined;
   // What is left of the array's dimensions: the series and, for an ensemble, the members.
   const kept = variable.dimensions.filter((name) => name === dimension || name === member);
   const stepStride = chunk.stride[kept.indexOf(dimension)] ?? 1;
@@ -600,7 +861,8 @@ async function readPointSeries(
     times.push(isLeadTimeDimension(dimension) ? runStart + raw * 1000 : raw);
     const row = new Float64Array(memberCount);
     for (let m = 0; m < memberCount; m += 1) {
-      row[m] = Number(data[step * stepStride + m * memberStride]);
+      const at = step * stepStride + m * memberStride;
+      row[m] = across ? Math.hypot(Number(data[at]), Number(across[at])) : Number(data[at]);
     }
     values.push(row);
   }
@@ -898,8 +1160,10 @@ function buildPanel(container: HTMLElement): () => void {
 
   const currentDataset = (): DynamicalDataset | undefined =>
     catalog.find((dataset) => dataset.id === state.datasetId);
-  const currentVariable = (): DynamicalVariable | undefined =>
-    currentDataset()?.variables.find((variable) => variable.name === state.variable);
+  const currentVariable = (): DynamicalVariable | undefined => {
+    const dataset = currentDataset();
+    return dataset && listedVariable(dataset, state.drawing, state.variable);
+  };
 
   /** Whether the 3D globe is the primary map. */
   // eslint-disable-next-line local/no-renderer-kind-checks -- the limit is zarr-cesium's grid support (EPSG:4326/3857 on -180..180, no minimum zoom), a property of that one library rather than an engine capability, and `datasetGlobeUnsupported` is the single place it is spelled out; a capability flag would only restate it.
@@ -909,8 +1173,13 @@ function buildPanel(container: HTMLElement): () => void {
    * Why the dataset cannot be added to the 3D globe that is drawing now, or null when it can (or
    * the map is 2D). The globe still reads point series from it: only the layer is refused.
    */
-  const globeBlock = (dataset: DynamicalDataset | undefined): string | null => {
+  const globeBlock = (dataset: DynamicalDataset | undefined, drawing: Drawing): string | null => {
     if (!dataset || !onGlobe()) return null;
+    if (drawing === "arrows")
+      return tr(
+        "globeArrows",
+        "The 3D globe cannot draw arrows. Switch to a 2D map to add them; point time series still work here.",
+      );
     const reason = datasetGlobeUnsupported(dataset);
     if (reason === "projected")
       return tr(
@@ -932,7 +1201,7 @@ function buildPanel(container: HTMLElement): () => void {
 
   /** Show or clear the globe notice, and keep Add off while it applies. */
   const renderGlobeBlock = (): void => {
-    const reason = globeBlock(currentDataset());
+    const reason = globeBlock(currentDataset(), state.drawing);
     globeLine.textContent = reason ?? "";
     globeLine.style.display = reason ? "" : "none";
     // The regional hint describes a zoom gate the globe does not have.
@@ -952,7 +1221,9 @@ function buildPanel(container: HTMLElement): () => void {
   const currentMinZoom = (): number => {
     const dataset = currentDataset();
     const variable = currentVariable();
-    if (!appRef || !dataset || !variable || !needsRegionalView(dataset, variable)) return 0;
+    if (!appRef || !dataset || !variable) return 0;
+    if (state.drawing === "arrows") return arrowMinZoom(dataset, variable, viewportSize(appRef));
+    if (!needsRegionalView(dataset, variable)) return 0;
     return regionalMinZoom(dataset, variable, viewportSize(appRef));
   };
 
@@ -1041,25 +1312,41 @@ function buildPanel(container: HTMLElement): () => void {
     datasetInfo.append(links);
   };
 
+  const variableOption = (value: string, text: string, comment?: string): HTMLOptionElement => {
+    const option = element("option", undefined, text);
+    option.value = value;
+    if (comment) option.title = comment;
+    return option;
+  };
+
   const renderVariables = (dataset: DynamicalDataset): void => {
-    variableSelect.replaceChildren();
-    for (const variable of dataset.variables) {
-      const option = element(
-        "option",
-        undefined,
-        variable.unit ? `${variable.longName} (${variable.unit})` : variable.longName,
-      );
-      option.value = variable.name;
-      if (variable.comment) option.title = variable.comment;
-      variableSelect.append(option);
+    const colors = dataset.variables.map(({ name, longName, unit, comment }) =>
+      variableOption(name, unit ? `${longName} (${unit})` : longName, comment),
+    );
+    const pairs = vectorPairs(dataset);
+    const arrows = pairs.map((pair) =>
+      variableOption(ARROWS_OPTION + pair.u.name, vectorName(pair, pairs), pair.u.comment),
+    );
+    if (arrows.length) {
+      const arrowGroup = element("optgroup");
+      arrowGroup.label = tr("groupArrows", "As arrows");
+      arrowGroup.append(...arrows);
+      const colorGroup = element("optgroup");
+      colorGroup.label = tr("groupColors", "As colors");
+      colorGroup.append(...colors);
+      variableSelect.replaceChildren(arrowGroup, colorGroup);
+    } else {
+      variableSelect.replaceChildren(...colors);
     }
-    if (!dataset.variables.some((variable) => variable.name === state.variable)) {
+    if (!listedVariable(dataset, state.drawing, state.variable)) {
+      state.drawing = "colors";
       state.variable =
         dataset.variables.find((variable) => variable.name === "temperature_2m")?.name ??
         dataset.variables[0]?.name ??
         null;
     }
-    variableSelect.value = state.variable ?? "";
+    const prefix = state.drawing === "arrows" ? ARROWS_OPTION : "";
+    variableSelect.value = state.variable === null ? "" : prefix + state.variable;
   };
 
   /** Fill the colormap and range from the variable's defaults. */
@@ -1068,10 +1355,12 @@ function buildPanel(container: HTMLElement): () => void {
     state.colormap = style.colormap;
     state.min = style.clim ? String(style.clim[0]) : "";
     state.max = style.clim ? String(style.clim[1]) : "";
+    state.sampledRangeKey = { min: null, max: null };
     renderStyle();
   };
 
   const renderStyle = (): void => {
+    styleBox.style.display = state.drawing === "arrows" ? "none" : "flex";
     colormapSelect.value = state.colormap ?? "viridis";
     minInput.value = state.min;
     maxInput.value = state.max;
@@ -1089,17 +1378,21 @@ function buildPanel(container: HTMLElement): () => void {
     if (isLeadTimeDimension(name)) return tr("axisLead", "Lead time");
     if (name === "time") return tr("axisTime", "Time");
     if (name === "ensemble_member") return tr("axisMember", "Ensemble member");
-    return name;
+    // The archive's own word, like the variables' names: `pressure_level`, `statistic`.
+    const words = name.replaceAll("_", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
   };
 
   const renderSliders = (): void => {
     slidersBox.replaceChildren();
-    for (const axis of axes) {
+    for (const axis of slidingAxes(axes, state.drawing)) {
       const title = axisTitle(axis.name);
       const last = Math.max(0, axis.labels.length - 1);
       const wrap = element("div", CSS.slider);
       const head = element("div", CSS.sliderHead);
       const value = element("span", CSS.sliderValue);
+      // Named hook for panel tests so they do not depend on sibling DOM layout.
+      value.setAttribute("data-axis-value", title);
       head.append(element("span", undefined, title), value);
       const range = element("input", CSS.range);
       range.type = "range";
@@ -1229,9 +1522,10 @@ function buildPanel(container: HTMLElement): () => void {
       for (const axis of axes) {
         const remembered = state.indices[axis.name];
         indices[axis.name] =
-          remembered !== undefined && remembered < axis.labels.length
+          (state.drawing === "arrows" ? windStep(axis) : null) ??
+          (remembered !== undefined && remembered < axis.labels.length
             ? remembered
-            : defaultSliceIndex(dataset, axis.name, axis.labels.length);
+            : defaultSliceIndex(dataset, axis.name, axis.labels.length));
       }
       state.indices = indices;
       axesReady = true;
@@ -1282,7 +1576,7 @@ function buildPanel(container: HTMLElement): () => void {
     void loadAxes();
   };
 
-  /** Re-slice the live layer once the slider settles. */
+  /** Re-slice the live layers once the slider settles. */
   const scheduleLiveSlice = (): void => {
     if (sliceTimer) clearTimeout(sliceTimer);
     sliceTimer = setTimeout(() => {
@@ -1301,29 +1595,85 @@ function buildPanel(container: HTMLElement): () => void {
 
   const applyLiveSlice = async (): Promise<void> => {
     if (disposed) return;
-    const live = state.live;
+    const { drawing } = state;
+    const live = state.live[drawing];
     const dataset = currentDataset();
     if (!liveLayerExists(live) || !dataset || live.datasetId !== dataset.id) return;
     if (live.variable !== state.variable || !axesReady) return;
-    const sliceAxes = axes;
-    const indices = { ...state.indices };
-    const applied = await setZarrLayerSelector(live.id, selectorFor(sliceAxes, indices));
-    if (!applied || disposed) return;
+    const activeAxes = slidingAxes(axes, drawing);
+    const steps = stepsOf(activeAxes, state.indices);
+    const values = valuesOf(activeAxes, state.indices);
+    if (!(await reslice(dataset, drawing, live, steps)) || disposed) return;
     // The slice now shown is fine, whatever an earlier one reported.
     if (sliceErrorShown) {
       sliceErrorShown = false;
       setStatus(null);
     }
-    const store = useAppStore.getState();
-    const layer = store.layers.find((entry) => entry.id === live.id);
-    // The variable that was sliced, even if another is chosen by now.
-    const variable = dataset.variables.find((entry) => entry.name === live.variable);
+    // Arrows and the colors below them stay together: one follows the other's sliders as long as
+    // both showed the same coordinate values on their shared dimensions.
+    const otherDrawing = drawing === "colors" ? "arrows" : "colors";
+    const other = state.live[otherDrawing];
+    if (!liveLayerExists(other) || other.datasetId !== dataset.id) return;
+    const shared = Object.keys(other.values).filter((name) => name in live.values);
+    if (shared.some((name) => other.values[name] !== live.values[name])) return;
+    if (shared.every((name) => values[name] === live.values[name])) return;
+    const otherVariable = listedVariable(dataset, otherDrawing, other.variable);
+    if (!otherVariable) return;
+    const otherAxes = await readSliceAxes(dataset, otherVariable, await openRepository(dataset));
+    if (disposed || state.live[otherDrawing]?.id !== other.id) return;
+    const together: Record<string, number> = {};
+    for (const name of shared) {
+      if (values[name] === live.values[name]) continue;
+      const axis = otherAxes.find((entry) => entry.name === name);
+      const index = axis ? axis.values.indexOf(values[name]) : -1;
+      if (index >= 0) together[name] = index;
+    }
+    if (!Object.keys(together).length) return;
+    await reslice(dataset, otherDrawing, other, { ...other.steps, ...together });
+  };
+
+  /**
+   * Show other steps in a layer this panel added, and say so in its name.
+   *
+   * Returns:
+   *   False when the layer does not show them.
+   */
+  const reslice = async (
+    dataset: DynamicalDataset,
+    drawing: Drawing,
+    live: LiveLayer,
+    steps: Record<string, number>,
+  ): Promise<boolean> => {
+    const variable = listedVariable(dataset, drawing, live.variable);
+    if (!variable) return false;
+    const sliceAxes = await readSliceAxes(dataset, variable, await openRepository(dataset));
+    const indices = Object.fromEntries(
+      sliceAxes.map((axis) => [axis.name, steps[axis.name] ?? windStep(axis) ?? 0]),
+    );
+    if (drawing === "colors") {
+      const applied = await setZarrLayerSelector(live.id, selectorFor(sliceAxes, indices));
+      if (!applied) return false;
+    }
+    if (disposed) return false;
+    const { layers, updateLayer } = useAppStore.getState();
+    const layer = layers.find((entry) => entry.id === live.id);
     // The current record, not the one read before the await: a name the user typed meanwhile wins.
-    const current = state.live;
-    if (!layer || !variable || current?.id !== live.id || layer.name !== current.name) return;
+    const current = state.live[drawing];
+    if (!layer || current?.id !== live.id) return false;
+    const patch: Partial<GeoLibreLayer> = {};
     const name = layerName(dataset, variable, sliceAxes, indices);
-    store.updateLayer(live.id, { name });
-    state.live = { ...current, name };
+    if (layer.name === current.name && layer.name !== name) patch.name = name;
+    // `followArrowLayers` reads the arrows of the new steps, wherever the map is by then.
+    const info = arrowLayerInfo(layer);
+    const slice = arrowSlice(sliceAxes, indices);
+    if (info && !sameSlice(info.slice, slice)) {
+      patch.metadata = { ...layer.metadata, dynamicalArrows: { ...info, slice } };
+    }
+    // A slider moved and moved back leaves nothing to undo.
+    if (Object.keys(patch).length) updateLayer(live.id, patch);
+    const values = valuesOf(slidingAxes(sliceAxes, drawing), indices);
+    state.live[drawing] = { ...current, steps, values, name: patch.name ?? current.name };
+    return true;
   };
 
   const layerName = (
@@ -1334,18 +1684,129 @@ function buildPanel(container: HTMLElement): () => void {
   ): string =>
     [dataset.title, variable.longName, sliceLabel(sliceAxes, indices)].filter(Boolean).join(" · ");
 
-  const readRange = (): [number, number] | null => {
-    const min = state.min.trim() === "" ? Number.NaN : Number(state.min);
-    const max = state.max.trim() === "" ? Number.NaN : Number(state.max);
-    return Number.isFinite(min) && Number.isFinite(max) && max > min ? [min, max] : null;
+  const parseBound = (raw: string): number | null => {
+    if (raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  const sliceRangeKey = (
+    datasetId: string,
+    variableName: string,
+    sliceAxes: SliceAxis[],
+    indices: Record<string, number>,
+  ): string =>
+    JSON.stringify([
+      datasetId,
+      variableName,
+      sliceAxes.map((axis) => [axis.name, indices[axis.name] ?? 0]),
+    ]);
+
+  /** Say that a layer was added, and how it draws. */
+  const showAdded = (name: string, minZoom: number, sliders: number): void =>
+    setStatus(
+      minZoom > 0
+        ? tr(
+            "addedRegional",
+            "Added {{name}}. It draws from zoom {{zoom}} in and hides when zoomed out further; each new region takes a few seconds.",
+            { name, zoom: minZoom },
+          )
+        : sliders
+          ? tr(
+              "addedLive",
+              "Added {{name}}. Move the sliders to re-slice it; the first view of a region can take a few seconds.",
+              { name },
+            )
+          : tr("added", "Added {{name}}.", { name }),
+    );
+
+  /** Add a wind as a layer of arrows, with those of the current view in it. */
+  const addArrows = async (
+    app: GeoLibreAppAPI,
+    dataset: DynamicalDataset,
+    wind: DynamicalVariable,
+    sliceAxes: SliceAxis[],
+    indices: Record<string, number>,
+  ): Promise<void> => {
+    const projectGeneration = useAppStore.getState().projectGeneration;
+    const sameProject = () =>
+      appRef === app && useAppStore.getState().projectGeneration === projectGeneration;
+    const canDraw = () => sameProject() && !globeBlock(dataset, "arrows");
+    const source = await openArrowSource(dataset.id, wind.name);
+    if (!canDraw()) {
+      if (!disposed) setStatus(null);
+      return;
+    }
+    const minZoom = arrowMinZoom(dataset, wind, viewportSize(app));
+    const restoreCamera = zoomInForRegionalLayer(app, dataset, minZoom);
+    try {
+      setStatus(tr("adding", "Adding {{name}}…", { name: wind.longName }));
+      const slice = arrowSlice(sliceAxes, indices);
+      // Where the jump went: the maps that draw arrows here report it before `jumpTo` returns.
+      const view = currentArrowView(useAppStore.getState(), app);
+      const read = view && (await readArrows(source, slice, view, canDraw));
+      if (!canDraw()) {
+        if (!disposed) setStatus(null);
+        return;
+      }
+      if (!read?.arrows.features.length) {
+        throw new Error(
+          tr(
+            "noArrows",
+            "The dataset has no data in this view. Move the map to where it has some, then try again.",
+          ),
+        );
+      }
+      const name = layerName(dataset, wind, sliceAxes, indices);
+      const store = useAppStore.getState();
+      const id = store.addGeoJsonLayer(name, read.arrows, undefined, null, {
+        style: {
+          ...arrowLayerStyle(arrowScale(read.arrows), source.byOrigin),
+          minZoom: Math.max(0, minZoom - REGIONAL_ZOOM_TOLERANCE),
+        },
+        metadata: {
+          dynamicalArrows: {
+            dataset: dataset.id,
+            variable: wind.name,
+            slice,
+            drawn: { slice, grid: read.grid },
+          },
+          // The layer holds one view of its dataset.
+          viewportLoading: true,
+          ...(dataset.bbox ? { bounds: dataset.bbox } : {}),
+          [DATASET_METADATA_KEY]: dataset.id,
+          attribution: dataset.attribution,
+          ...(dataset.license ? { license: dataset.license } : {}),
+        },
+      });
+      store.updateLayer(id, {
+        // The next view would replace what was edited.
+        capabilities: { create: false, update: false, delete: false },
+        // An arrow's id is its place in a grid, which says nothing.
+        popup: { showFeatureId: false },
+      });
+      const arrowAxes = slidingAxes(sliceAxes, "arrows");
+      const steps = stepsOf(arrowAxes, indices);
+      const values = valuesOf(arrowAxes, indices);
+      state.live.arrows = { id, datasetId: dataset.id, variable: wind.name, name, steps, values };
+      showAdded(wind.longName, minZoom, Object.keys(steps).length);
+    } catch (error) {
+      if (!canDraw()) {
+        if (!disposed) setStatus(null);
+        return;
+      }
+      restoreCamera?.();
+      throw error;
+    }
   };
 
   const addLayer = async (): Promise<void> => {
     const app = appRef;
     const dataset = currentDataset();
     const variable = currentVariable();
+    const { drawing } = state;
     if (!app || !dataset || !variable || busy || !axesReady) return;
-    if (globeBlock(dataset)) {
+    if (globeBlock(dataset, drawing)) {
       renderGlobeBlock();
       return;
     }
@@ -1358,12 +1819,28 @@ function buildPanel(container: HTMLElement): () => void {
     let restoreCamera: (() => void) | null = null;
     try {
       setStatus(tr("opening", "Opening {{name}}…", { name: dataset.title }));
+      if (drawing === "arrows") {
+        await addArrows(app, dataset, variable, sliceAxes, indices);
+        return;
+      }
       const store = await openRepository(dataset);
       const style = defaultVariableStyle(variable);
-      let clim = readRange();
+      const rangeKey = sliceRangeKey(dataset.id, variable.name, sliceAxes, indices);
+      const staleMin = state.sampledRangeKey.min !== null && state.sampledRangeKey.min !== rangeKey;
+      const staleMax = state.sampledRangeKey.max !== null && state.sampledRangeKey.max !== rangeKey;
+      const effectiveMin = staleMin ? null : parseBound(state.min);
+      const effectiveMax = staleMax ? null : parseBound(state.max);
+      let clim: [number, number] | null =
+        effectiveMin !== null && effectiveMax !== null && effectiveMax > effectiveMin
+          ? [effectiveMin, effectiveMax]
+          : null;
       if (!clim) {
+        const minBefore = state.min;
+        const maxBefore = state.max;
+        const sampledMinBefore = state.sampledRangeKey.min;
+        const sampledMaxBefore = state.sampledRangeKey.max;
         setStatus(tr("sampling", "Reading a sample to set the color range…"));
-        clim = await sampleClim(
+        const sampled = await sampleClim(
           dataset,
           variable,
           store,
@@ -1371,16 +1848,59 @@ function buildPanel(container: HTMLElement): () => void {
           indices,
           Boolean(style.diverging),
         );
-        if (clim && !disposed && stillChosen()) {
-          state.min = String(clim[0]);
-          state.max = String(clim[1]);
-          renderStyle();
+        if (sampled) {
+          const span = sampled[1] - sampled[0];
+          const manualMin = sampledMinBefore === null ? effectiveMin : null;
+          const manualMax = sampledMaxBefore === null ? effectiveMax : null;
+          if (manualMin !== null && manualMax === null) {
+            const nextMax = sampled[1] > manualMin ? sampled[1] : manualMin + span;
+            clim = nextMax > manualMin ? [manualMin, nextMax] : sampled;
+          } else if (manualMin === null && manualMax !== null) {
+            const nextMin = sampled[0] < manualMax ? sampled[0] : manualMax - span;
+            clim = nextMin < manualMax ? [nextMin, manualMax] : sampled;
+          } else {
+            clim = sampled;
+          }
+        }
+        if (!disposed && stillChosen()) {
+          let changed = false;
+          const writeMin =
+            staleMin ||
+            sampledMinBefore !== null ||
+            effectiveMin === null ||
+            (clim !== null && clim[0] !== effectiveMin);
+          const writeMax =
+            staleMax ||
+            sampledMaxBefore !== null ||
+            effectiveMax === null ||
+            (clim !== null && clim[1] !== effectiveMax);
+          if (
+            writeMin &&
+            state.min === minBefore &&
+            state.sampledRangeKey.min === sampledMinBefore
+          ) {
+            state.min = clim ? String(clim[0]) : "";
+            state.sampledRangeKey.min = clim ? rangeKey : null;
+            changed = true;
+          }
+          if (
+            writeMax &&
+            state.max === maxBefore &&
+            state.sampledRangeKey.max === sampledMaxBefore
+          ) {
+            state.max = clim ? String(clim[1]) : "";
+            state.sampledRangeKey.max = clim ? rangeKey : null;
+            changed = true;
+          }
+          if (changed) renderStyle();
         }
       }
       const projected = projectedDimensions(dataset);
-      const storeProj4 = projected ? await readProjection(store) : null;
+      // Given a projection, even one of plain degrees, the renderer no longer wraps longitudes: of
+      // a grid from 0 to 360 it would draw nothing west of Greenwich.
+      const storeProj4 = isProjectedGrid(dataset) ? await readProjection(store) : null;
       // The renderer can change during the reads above; the globe may refuse this dataset now.
-      if (globeBlock(dataset)) {
+      if (globeBlock(dataset, drawing)) {
         setStatus(null);
         return;
       }
@@ -1411,6 +1931,7 @@ function buildPanel(container: HTMLElement): () => void {
         ...(proj4 ? { proj4 } : {}),
         ...(bounds ? { bounds } : {}),
         ...(minZoom > 0 ? { minZoom: Math.max(0, minZoom - REGIONAL_ZOOM_TOLERANCE) } : {}),
+        beforeLayerId: lowestTopArrowLayer(),
       });
       // The layer is on the map, drawing at the zoom the camera moved to.
       restoreCamera = null;
@@ -1431,22 +1952,15 @@ function buildPanel(container: HTMLElement): () => void {
           },
         });
       }
-      state.live = { id: layerId, datasetId: dataset.id, variable: variable.name, name };
-      setStatus(
-        minZoom > 0
-          ? tr(
-              "addedRegional",
-              "Added {{name}}. It draws from zoom {{zoom}} in and hides when zoomed out further; each new region takes a few seconds.",
-              { name: variable.longName, zoom: minZoom },
-            )
-          : sliceAxes.length
-            ? tr(
-                "addedLive",
-                "Added {{name}}. Move the sliders to re-slice it; the first view of a region can take a few seconds.",
-                { name: variable.longName },
-              )
-            : tr("added", "Added {{name}}.", { name: variable.longName }),
-      );
+      state.live.colors = {
+        id: layerId,
+        datasetId: dataset.id,
+        variable: variable.name,
+        name,
+        steps: stepsOf(sliceAxes, indices),
+        values: valuesOf(sliceAxes, indices),
+      };
+      showAdded(variable.longName, minZoom, sliceAxes.length);
     } catch (error) {
       restoreCamera?.();
       setStatus(
@@ -1486,16 +2000,29 @@ function buildPanel(container: HTMLElement): () => void {
     seriesResult.style.display = "none";
   };
 
+  /** What a series shows: the chosen variable, or the speed of the chosen wind. */
+  const seriesSubject = (): { variable: DynamicalVariable; arrays: string[] } | null => {
+    const dataset = currentDataset();
+    const variable = currentVariable();
+    if (!dataset || !variable) return null;
+    if (state.drawing === "colors") return { variable, arrays: [variable.name] };
+    const pairs = vectorPairs(dataset);
+    const pair = pairs.find(({ u }) => u.name === variable.name);
+    if (!pair) return null;
+    return { variable: vectorSpeed(pair, pairs), arrays: [pair.u.name, pair.v.name] };
+  };
+
   /** Show the card, with the window a pick would read, once the slice axes are known. */
   const renderSeriesHint = (): void => {
     const dataset = currentDataset();
-    const variable = currentVariable();
-    const dimension = dataset && variable ? seriesDimension(dataset, variable) : null;
+    const subject = seriesSubject();
+    const dimension = dataset && subject ? seriesDimension(dataset, subject.variable) : null;
     const axis = axes.find((candidate) => candidate.name === dimension);
-    if (!dataset || !variable || !dimension || !axis || !axesReady) {
+    if (!dataset || !subject || !dimension || !axis || !axesReady) {
       seriesBox.style.display = "none";
       return;
     }
+    const { variable, arrays } = subject;
     seriesBox.style.cssText = CSS.info;
     const [start, end] = seriesWindow(
       dataset,
@@ -1503,6 +2030,7 @@ function buildPanel(container: HTMLElement): () => void {
       dimension,
       state.indices[dimension] ?? 0,
       axis.labels.length,
+      POINT_SERIES_BUDGET_BYTES / arrays.length,
     );
     seriesHint.textContent = tr(
       "seriesHint",
@@ -1605,9 +2133,10 @@ function buildPanel(container: HTMLElement): () => void {
   const readSeries = async (): Promise<void> => {
     const app = appRef;
     const dataset = currentDataset();
-    const variable = currentVariable();
+    const subject = seriesSubject();
     const picked = state.point;
-    if (!app || !dataset || !variable || !picked || !axesReady) return;
+    if (!app || !dataset || !subject || !picked || !axesReady) return;
+    const { variable, arrays } = subject;
     const request = ++seriesRequest;
     const sliceAxes = axes;
     const indices = { ...state.indices };
@@ -1626,7 +2155,15 @@ function buildPanel(container: HTMLElement): () => void {
         );
         return;
       }
-      const read = await readPointSeries(dataset, variable, store, sliceAxes, indices, cell);
+      const read = await readPointSeries(
+        dataset,
+        variable,
+        arrays,
+        store,
+        sliceAxes,
+        indices,
+        cell,
+      );
       if (disposed || request !== seriesRequest) return;
       if (!read) {
         clearSeries();
@@ -1668,7 +2205,7 @@ function buildPanel(container: HTMLElement): () => void {
     if (!state.point) return;
     const current = series;
     const dataset = currentDataset();
-    const variable = currentVariable();
+    const variable = seriesSubject()?.variable;
     // The series reads every member, so another member reads the same values.
     if (current && dataset && variable && dimension === memberDimension(dataset, variable)) return;
     const index = state.indices[dimension] ?? 0;
@@ -1727,7 +2264,8 @@ function buildPanel(container: HTMLElement): () => void {
     if (!current || !state.point) return;
     const unit = current.variable.unit ? ` (${current.variable.unit})` : "";
     appRef?.exportTextFile?.(
-      `${current.datasetId}-${current.variable.name}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
+      // A variable in a group has a slash in its name.
+      `${current.datasetId}-${current.variable.name.replaceAll("/", "-")}-${state.point.lat.toFixed(3)}_${state.point.lng.toFixed(3)}.csv`,
       seriesCsv(current.steps, `${current.variable.name}${unit}`),
       { description: "CSV", extensions: ["csv"], mimeType: "text/csv", promptName: true },
     );
@@ -1735,7 +2273,10 @@ function buildPanel(container: HTMLElement): () => void {
 
   datasetSelect.addEventListener("change", () => chooseDataset(datasetSelect.value));
   variableSelect.addEventListener("change", () => {
-    state.variable = variableSelect.value || null;
+    const { value } = variableSelect;
+    state.drawing = value.startsWith(ARROWS_OPTION) ? "arrows" : "colors";
+    state.variable =
+      (state.drawing === "arrows" ? value.slice(ARROWS_OPTION.length) : value) || null;
     const variable = currentVariable();
     if (variable) applyStyleDefaults(variable);
     renderRegionalHint();
@@ -1747,9 +2288,11 @@ function buildPanel(container: HTMLElement): () => void {
   });
   minInput.addEventListener("input", () => {
     state.min = minInput.value;
+    state.sampledRangeKey.min = null;
   });
   maxInput.addEventListener("input", () => {
     state.max = maxInput.value;
+    state.sampledRangeKey.max = null;
   });
   addButton.addEventListener("click", () => void addLayer());
   // A renderer swap with the panel open moves the dataset onto or off the globe.
@@ -1803,9 +2346,10 @@ function mountPanel(container: HTMLElement): void {
  * Dynamical plugin: browses dynamical.org's catalog of cloud-optimized weather
  * forecasts, ensembles and analyses (NOAA GFS, GEFS, HRRR and MRMS, ECMWF AIFS
  * and IFS, DWD ICON-EU, ECCC HRDPS, NASA IMERG) and adds a variable as a Zarr
- * raster layer read straight from its Icechunk repository, with sliders for the
- * forecast run and lead time. Virtual repositories decode the producers' GRIB2
- * messages in the browser; analyses and ensembles draw from a minimum zoom.
+ * raster layer, or a wind as a point layer of arrows, read straight from its
+ * Icechunk repository, with sliders for the forecast run and lead time. Virtual
+ * repositories decode the producers' GRIB2 messages in the browser; analyses and
+ * ensembles draw from a minimum zoom.
  */
 export const maplibreDynamicalPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("geolibre-dynamical"),
@@ -1853,6 +2397,10 @@ export const maplibreDynamicalPlugin: GeoLibrePlugin = {
     stopResizeWatch();
     regionalLayers.clear();
     gridCache.clear();
+    // Arrow layers still on the map open theirs again when they next need it.
+    arrowSources.clear();
+    arrowFields.clear();
+    arrowBytes.clear();
     appRef = null;
   },
 };

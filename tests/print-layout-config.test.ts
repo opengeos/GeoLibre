@@ -10,6 +10,7 @@ import {
   scrubPrintLayoutForRemovedLayers,
   type PrintLayoutConfig,
 } from "../packages/core/src/print-layout-config";
+import { PAPER_SIZES } from "../apps/geolibre-desktop/src/lib/print-layout";
 
 it("normalizes fixed MGRS intervals to the supported kilometre precision", () => {
   assert.equal(
@@ -60,6 +61,14 @@ describe("normalizePrintLayoutConfig", () => {
     assert.deepEqual(config.tableColumns, []);
     // A project saved before the page background existed keeps a white page.
     assert.equal(config.pageBackground, "#ffffff");
+    // One saved before booklets existed keeps an atlas of single pages.
+    assert.equal(config.atlasBooklet, "none");
+  });
+
+  it("keeps every page size the composer offers", () => {
+    for (const { id } of PAPER_SIZES) {
+      assert.equal(normalizePrintLayoutConfig({ paperSize: id })?.paperSize, id);
+    }
   });
 
   it("keeps only a hex page background", () => {
@@ -110,6 +119,7 @@ describe("normalizePrintLayoutConfig", () => {
       atlasEnabled: true,
       atlasLayerId: "layer-c",
       atlasMarginPct: 15,
+      atlasBooklet: "right",
     });
     assert.deepEqual(normalizePrintLayoutConfig(saved), saved);
   });
@@ -121,6 +131,7 @@ describe("normalizePrintLayoutConfig", () => {
       tablePosition: "middle",
       chartType: "sunburst",
       panelTheme: "sepia",
+      atlasBooklet: "top",
     });
     assert.ok(config);
     assert.equal(config.panelTheme, "light");
@@ -128,6 +139,7 @@ describe("normalizePrintLayoutConfig", () => {
     assert.equal(config.orientation, DEFAULT_PRINT_LAYOUT.orientation);
     assert.equal(config.tablePosition, DEFAULT_PRINT_LAYOUT.tablePosition);
     assert.equal(config.chartType, DEFAULT_PRINT_LAYOUT.chartType);
+    assert.equal(config.atlasBooklet, DEFAULT_PRINT_LAYOUT.atlasBooklet);
   });
 
   it("clamps out-of-range numbers and rejects non-finite ones", () => {

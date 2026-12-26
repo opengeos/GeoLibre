@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { countOps } from "../../lib/edit-sync/edit-outbox";
 import { isNavigatorOnline } from "../../lib/edit-sync/edit-outbox-runner";
 import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
-import { EditOutboxDialog } from "./EditOutboxDialog";
+import { EditOutboxDialog, LazyDialogMount } from "./toolbar/LazyDialogs";
 
 function subscribeOnline(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
@@ -71,14 +71,16 @@ export function EditOutboxStatus({ compact = false }: { compact?: boolean }) {
           {compact ? pending : label}
         </button>
       )}
-      <EditOutboxDialog
-        open={open}
-        onOpenChange={setOpen}
-        entries={snapshot.entries}
-        online={online}
-        durable={snapshot.durable}
-        storageError={snapshot.storageError}
-      />
+      <LazyDialogMount open={open}>
+        <EditOutboxDialog
+          open={open}
+          onOpenChange={setOpen}
+          entries={snapshot.entries}
+          online={online}
+          durable={snapshot.durable}
+          storageError={snapshot.storageError}
+        />
+      </LazyDialogMount>
     </>
   );
 }

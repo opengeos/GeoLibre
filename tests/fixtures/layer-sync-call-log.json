@@ -90,6 +90,7 @@
           }
         ],
         ["getSource", "source-poly"],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["getLayer", "layer-poly-extrusion"],
         ["getLayer", "layer-poly-inverted-fill"],
@@ -3634,6 +3635,7 @@
           }
         ],
         ["getSource", "source-line"],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["getLayer", "layer-line-fill"],
         ["getLayer", "layer-line-extrusion"],
@@ -4331,6 +4333,7 @@
           }
         ],
         ["getSource", "source-pts"],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["getLayer", "layer-pts-fill"],
         ["getLayer", "layer-pts-extrusion"],
@@ -6286,6 +6289,7 @@
           }
         ],
         ["getSource", "source-kml"],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["hasImage", "geolibre-kml-icon-02cb55dd7ef4a14c"],
         ["getLayer", "layer-kml-fill"],
@@ -6606,6 +6610,7 @@
           }
         ],
         ["getSource", "source-mix"],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["getLayer", "layer-mix-extrusion"],
         ["getLayer", "layer-mix-inverted-fill"],
@@ -7808,6 +7813,7 @@
             "maxzoom": 16
           }
         ],
+        ["on", "remove", "[function]"],
         ["setMissingStyleImageResolver", "[function]"],
         ["getLayer", "layer-vt-fill"],
         ["getLayer", "layer-vt-extrusion"],

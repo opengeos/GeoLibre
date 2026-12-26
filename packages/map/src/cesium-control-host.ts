@@ -1234,11 +1234,3 @@ export class CesiumControlHost {
     }
   }
 }
-
-let primaryCesiumControlHost: CesiumControlHost | null = null;
-export function getPrimaryCesiumControlHost() {
-  return primaryCesiumControlHost;
-}
-export function setPrimaryCesiumControlHost(host: CesiumControlHost | null) {
-  primaryCesiumControlHost = host;
-}

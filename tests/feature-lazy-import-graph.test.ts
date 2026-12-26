@@ -182,13 +182,183 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  for (const { implementation, host, component, wrapper } of [
+    {
+      implementation: "layout/AlongTrackProfileWindow.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "AlongTrackProfileWindow",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/BasemapExtractPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "BasemapExtractPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/CogoTracePanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "CogoTracePanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "navigation/NavigationPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "NavigationPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/CollaborateDialog.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "CollaborateDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/DiagnosticsDialog.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "DiagnosticsDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/EditOutboxDialog.tsx",
+      host: "layout/EditOutboxStatus.tsx",
+      component: "EditOutboxDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/LineOfSightPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "LineOfSightPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/NetcdfCubeWindow.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "NetcdfCubeWindow",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/OfflineDataPackagePanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "OfflineDataPackagePanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/ProjectHistoryDialog.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "ProjectHistoryDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/RasterSubsetPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "RasterSubsetPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/StatusReadoutEditor.tsx",
+      host: "layout/StatusBar.tsx",
+      component: "StatusReadoutEditor",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/StreamingLayers.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "StreamingLayers",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/AttributeTable.tsx",
+      host: "layout/BottomPanels.tsx",
+      component: "AttributeTable",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/BasemapPickerDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "BasemapPickerDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/PasteStyleDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "PasteStyleDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/PasteStyleDialog.tsx",
+      host: "panels/style-panel/VectorStylePanel.tsx",
+      component: "PasteStyleDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/RasterAttributeTable.tsx",
+      host: "layout/BottomPanels.tsx",
+      component: "RasterAttributeTable",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "panels/layer-panel/WarehousePushdownDialog.tsx",
+      host: "panels/LayerPanel.tsx",
+      component: "WarehousePushdownDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "storymap/StoryMapPresenter.tsx",
+      host: "layout/desktop-shell/DesktopShellDialogs.tsx",
+      component: "StoryMapPresenter",
+      wrapper: "MountWhenOpened",
+    },
+  ]) {
+    it(`loads ${implementation} only when ${host} opens it`, () => {
+      const file = path.join(root, "apps/geolibre-desktop/src/components", implementation);
+      assert.ok(existsSync(file));
+      assert.equal(firstViewGraph().includes(file), false);
+      const hostSource = read(`apps/geolibre-desktop/src/components/${host}`);
+      assert.match(
+        hostSource,
+        new RegExp(
+          `<${wrapper}\\b(?:(?!<\\/?${wrapper}\\b)[\\s\\S])*?<${component}\\b(?:(?!<\\/?${wrapper}\\b)[\\s\\S])*?<\\/${wrapper}>`,
+        ),
+        `${host} must wrap <${component}> in <${wrapper}> so its chunk stays off first view`,
+      );
+    });
+  }
+
   it("loads raster conversion only from a raster conversion callback", () => {
     const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
-  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider"]) {
+  it("keeps the Mapbox, ArcGIS and Cesium engines out of the first-view static import graph", () => {
+    const graph = new Set(firstViewGraph());
+    const engines = [
+      "mapbox-engine",
+      "arcgis-engine",
+      "arcgis-engine-base",
+      "cesium-engine",
+      "cesium-layer-sync",
+      "cesium-control-host",
+      "cesium-deck-viz",
+    ].map((engine) => `packages/map/src/${engine}.ts`);
+    for (const engine of engines) assert.ok(existsSync(path.join(root, engine)), engine);
+    assert.deepEqual(
+      engines.filter((engine) => graph.has(path.join(root, engine))),
+      [],
+    );
+    assert.ok(graph.has(path.join(root, "packages/map/src/map-controller.ts")));
+  });
+
+  for (const library of [
+    "h3-js",
+    "geotiff",
+    "maplibre-gl-time-slider",
+    "@cesium/engine",
+    "@strands-agents/sdk",
+    "fast-xml-parser",
+    "zod",
+  ]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(
@@ -202,6 +372,32 @@ describe("first-view feature import graph", () => {
     const catalog = path.join(root, "apps/geolibre-desktop/src/lib/whitebox-menu-catalog.ts");
     assert.ok(existsSync(catalog));
     assert.equal(firstViewGraph().includes(catalog), false);
+  });
+
+  for (const file of [
+    "apps/geolibre-desktop/src/lib/edit-sync/register-backends.ts",
+    "apps/geolibre-desktop/src/lib/scripting/set-control-visible.ts",
+    "apps/geolibre-desktop/src/lib/lightweight-html-project.ts",
+    "apps/geolibre-desktop/src/lib/streaming-runtime.ts",
+  ]) {
+    it(`keeps ${file} out of the first-view static import graph`, () => {
+      const module = path.join(root, file);
+      assert.ok(existsSync(module));
+      assert.equal(firstViewGraph().includes(module), false);
+    });
+  }
+
+  it("keeps the QGIS and ArcGIS project importers out of the first-view static import graph", () => {
+    const graph = firstViewGraph();
+    for (const name of [
+      "qgis-project-import",
+      "arcgis-project-import",
+      "arcgis-workspace-repair",
+    ]) {
+      const importer = path.join(root, `apps/geolibre-desktop/src/lib/${name}.ts`);
+      assert.ok(existsSync(importer));
+      assert.equal(graph.includes(importer), false, name);
+    }
   });
 
   it("keeps the vector control out of the chunk with its error helpers", () => {
@@ -265,7 +461,7 @@ describe("first-view feature import graph", () => {
     }
     assert.match(
       host,
-      /<MountWhenOpened open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/MountWhenOpened>/,
+      /<LazyDialogMount open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/LazyDialogMount>/,
     );
   });
 

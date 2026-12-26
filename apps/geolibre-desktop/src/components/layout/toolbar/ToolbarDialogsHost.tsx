@@ -28,7 +28,7 @@ import {
   KeyboardShortcutsDialog,
   LoadFeaturesIntoEditorDialog,
   ManagePluginsDialog,
-  MountWhenOpened,
+  LazyDialogMount,
   NewProjectDialog,
   PerFeatureExportDialog,
   PrintLayoutDialog,
@@ -96,7 +96,7 @@ export function ToolbarDialogsHost({
   const paletteSearch = usePaletteSearch(mapControllerRef);
   return (
     <>
-      <MountWhenOpened open={dialogs.newProjectDialogOpen}>
+      <LazyDialogMount open={dialogs.newProjectDialogOpen}>
         <NewProjectDialog
           open={dialogs.newProjectDialogOpen}
           onOpenChange={dialogs.handleNewProjectDialogOpenChange}
@@ -111,31 +111,31 @@ export function ToolbarDialogsHost({
             })
           }
         />
-      </MountWhenOpened>
+      </LazyDialogMount>
       {/* No plugin marketplace in the Mac App Store build (all its entry
           points are hidden too; this keeps the install surface out of the
           bundle). */}
       {!IS_MAS_BUILD && (
-        <MountWhenOpened open={dialogs.managePluginsOpen}>
+        <LazyDialogMount open={dialogs.managePluginsOpen}>
           <ManagePluginsDialog
             open={dialogs.managePluginsOpen}
             onOpenChange={dialogs.setManagePluginsOpen}
             mapControllerRef={mapControllerRef}
           />
-        </MountWhenOpened>
+        </LazyDialogMount>
       )}
       {/* Remount on every project load so the composer starts from the opened
           project's saved layout instead of keeping the previous project's
           settings and captured map (GeoLibre discussion #1992). It mounts on
           first open, then stays mounted so a closed composer keeps its state. */}
-      <MountWhenOpened open={dialogs.printLayoutOpen}>
+      <LazyDialogMount open={dialogs.printLayoutOpen}>
         <PrintLayoutDialog
           key={`print-layout-${projectGeneration}`}
           open={dialogs.printLayoutOpen}
           onOpenChange={dialogs.setPrintLayoutOpen}
           mapControllerRef={mapControllerRef}
         />
-      </MountWhenOpened>
+      </LazyDialogMount>
       {/* Field Collection and GPS Tracking add features and layers to the
           project, so they follow the Controls menu entries that open them out
           of the read-only viewer preset. Record Tour and Record Video below
@@ -149,61 +149,61 @@ export function ToolbarDialogsHost({
         />
       )}
       {!viewer && (
-        <MountWhenOpened open={dialogs.gpsTrackingOpen}>
+        <LazyDialogMount open={dialogs.gpsTrackingOpen}>
           <GpsTrackingDialog
             open={dialogs.gpsTrackingOpen}
             onOpenChange={dialogs.setGpsTrackingOpen}
             mapControllerRef={mapControllerRef}
             mapReadyGeneration={mapReadyGeneration}
           />
-        </MountWhenOpened>
+        </LazyDialogMount>
       )}
-      <MountWhenOpened open={dialogs.recordTourOpen}>
+      <LazyDialogMount open={dialogs.recordTourOpen}>
         <RecordTourDialog
           open={dialogs.recordTourOpen}
           onOpenChange={dialogs.setRecordTourOpen}
           mapControllerRef={mapControllerRef}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.recordVideoOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.recordVideoOpen}>
         <RecordVideoDialog
           open={dialogs.recordVideoOpen}
           onOpenChange={dialogs.setRecordVideoOpen}
           mapControllerRef={mapControllerRef}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.georeferencerOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.georeferencerOpen}>
         <GeoreferencerDialog
           open={dialogs.georeferencerOpen}
           onOpenChange={dialogs.setGeoreferencerOpen}
           mapControllerRef={mapControllerRef}
           mapReadyGeneration={mapReadyGeneration}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.setViewOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.setViewOpen}>
         <SetViewDialog
           open={dialogs.setViewOpen}
           onOpenChange={dialogs.setSetViewOpen}
           mapControllerRef={mapControllerRef}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={loadEditorFeaturesOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={loadEditorFeaturesOpen}>
         <LoadFeaturesIntoEditorDialog
           open={loadEditorFeaturesOpen}
           onOpenChange={setLoadEditorFeaturesOpen}
           mapControllerRef={mapControllerRef}
           initialLayerId={loadEditorFeaturesLayerId}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={perFeatureExportOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={perFeatureExportOpen}>
         <PerFeatureExportDialog
           open={perFeatureExportOpen}
           onOpenChange={setPerFeatureExportOpen}
           mapControllerRef={mapControllerRef}
           initialLayerId={perFeatureExportLayerId}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.shareDialogOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.shareDialogOpen}>
         <ShareProjectDialog
           open={dialogs.shareDialogOpen}
           onOpenChange={dialogs.setShareDialogOpen}
@@ -228,8 +228,8 @@ export function ToolbarDialogsHost({
             };
           }}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.galleryDialogOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.galleryDialogOpen}>
         <ProjectGalleryDialog
           open={dialogs.galleryDialogOpen}
           onOpenChange={dialogs.handleGalleryDialogOpenChange}
@@ -238,38 +238,38 @@ export function ToolbarDialogsHost({
             projectFiles.openProjectFromShareUrl(url, { authToken, ...options })
           }
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={addData.dialogProps.kind !== null}>
+      </LazyDialogMount>
+      <LazyDialogMount open={addData.dialogProps.kind !== null}>
         <AddDataDialog {...addData.dialogProps} mapControllerRef={mapControllerRef} />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.netcdfDialogOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.netcdfDialogOpen}>
         <AddNetcdfDialog
           open={dialogs.netcdfDialogOpen}
           appApi={appApi}
           onOpenChange={dialogs.setNetcdfDialogOpen}
         />
-      </MountWhenOpened>
-      <MountWhenOpened open={dialogs.spaceborneLidarDialogOpen}>
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.spaceborneLidarDialogOpen}>
         <AddSpaceborneLidarDialog
           open={dialogs.spaceborneLidarDialogOpen}
           appApi={appApi}
           onOpenChange={dialogs.setSpaceborneLidarDialogOpen}
         />
-      </MountWhenOpened>
+      </LazyDialogMount>
       <ProjectFileDialogs projectFiles={projectFiles} />
       <ConsentNoticeDialogs consent={consent} />
       <OsmPbfDialogs osmPbf={osmPbf} />
       <TilePackageDialogs tilePackage={tilePackage} />
-      <MountWhenOpened open={dialogs.aboutOpen}>
+      <LazyDialogMount open={dialogs.aboutOpen}>
         <AboutDialog
           checkForUpdatesRequest={dialogs.checkForUpdatesRequest}
           open={dialogs.aboutOpen}
           renderTrigger={false}
           onOpenChange={dialogs.setAboutOpen}
         />
-      </MountWhenOpened>
+      </LazyDialogMount>
       {!viewer && (
-        <MountWhenOpened open={dialogs.commandPaletteOpen}>
+        <LazyDialogMount open={dialogs.commandPaletteOpen}>
           <CommandPalette
             open={dialogs.commandPaletteOpen}
             commands={paletteCommands.commands}
@@ -277,16 +277,16 @@ export function ToolbarDialogsHost({
             search={paletteSearch}
             onOpenChange={dialogs.setCommandPaletteOpen}
           />
-        </MountWhenOpened>
+        </LazyDialogMount>
       )}
       {!viewer && (
-        <MountWhenOpened open={dialogs.shortcutsOpen}>
+        <LazyDialogMount open={dialogs.shortcutsOpen}>
           <KeyboardShortcutsDialog
             open={dialogs.shortcutsOpen}
             commands={allowedCommands}
             onOpenChange={dialogs.setShortcutsOpen}
           />
-        </MountWhenOpened>
+        </LazyDialogMount>
       )}
     </>
   );

@@ -40,14 +40,25 @@ const SUFFIX_LABELS: Record<string, string> = {
   markers: "Markers",
   text: "Text",
   raster: "Raster",
+  // The layers a style option adds beside a layer's own, in the Style panel's
+  // words.
+  "fill-inverted": "Inverted fill",
+  "line-decoration": "Line decorations",
+  "generator-fill": "Derived polygons",
+  "generator-line": "Derived lines",
+  "generator-circle": "Derived points",
+  "generator-arrow": "Derived arrows",
+  // Deduplicated labels, which the Mapbox engine draws from derived points.
+  "geojson-labels": "Labels",
 };
 
 /**
  * The display name for one style layer of a store layer.
  *
  * @param layer - The store layer it belongs to.
- * @param suffix - The style layer id's trailing kind (`fill`, `line`, …), or
- *   nothing when the layer draws through a single style layer.
+ * @param suffix - The style layer id's trailing kind (`fill`, `line`,
+ *   `generator-fill`, …), or nothing when the layer draws through a single
+ *   style layer.
  * @param siblings - How many style layers this store layer currently draws
  *   through. One needs no qualifier: "Counties", not "Counties Polygons".
  */

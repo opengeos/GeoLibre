@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Input, Label, Select } from "@geolibre/ui";
 import { MAX_LINE_ATLAS_PAGES } from "../../../lib/print-atlas";
+import { BookletField } from "./BookletField";
 import { ToggleField } from "./ToggleField";
 import type { LayoutEditorProps } from "./state";
 import type { AtlasSeries } from "./useAtlasSeries";
@@ -277,6 +278,12 @@ export function AtlasEditor({
                   onChange={(e) => set({ atlasFilenamePattern: e.target.value })}
                 />
               </div>
+              <BookletField
+                layout={layout}
+                dispatch={dispatch}
+                atlasPageCount={atlasPageCount}
+                disabled={atlasBusy}
+              />
               <p className="text-sm text-muted-foreground">
                 {atlasPageCount > 0
                   ? t("printLayout.atlas.pages", {

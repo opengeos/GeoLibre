@@ -15,7 +15,7 @@ import {
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
-import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./sld-export";
+import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
 
 /** Default font family written to exported QML label text-styles. */
 const DEFAULT_FONT_FAMILY = "Open Sans";

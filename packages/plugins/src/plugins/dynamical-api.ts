@@ -72,6 +72,8 @@ export interface DynamicalVariable {
   unit: string;
   dimensions: string[];
   chunks: number[];
+  /** The CF standard name, which says what a wind component is measured along. */
+  standardName?: string;
   comment?: string;
 }
 
@@ -221,6 +223,7 @@ export function parseDynamicalCollection(document: unknown): DynamicalDataset | 
         unit: text(raw.unit),
         dimensions: dims,
         chunks: chunks.length === dims.length ? chunks : [],
+        ...(text(raw.standard_name) ? { standardName: text(raw.standard_name) } : {}),
         ...(text(raw.comment) ? { comment: text(raw.comment) } : {}),
       });
     }
@@ -429,11 +432,36 @@ export function chunkFootprint(
 }
 
 /**
- * The lowest zoom at which a view of a regional variable stays within the decode budget.
+ * The lowest whole zoom at which a view touches at most a number of a variable's chunks.
  *
  * A view `width` pixels wide spans `360 * width / (512 * 2^zoom)` degrees of longitude, and as
  * many of latitude per pixel at the equator, where a Mercator pixel covers the most; the chunks it
  * touches are counted with one extra row and column for a view that straddles chunk edges.
+ */
+function minZoomForChunks(
+  dataset: DynamicalDataset,
+  variable: DynamicalVariable,
+  viewport: { width: number; height: number },
+  allowed: number,
+): number {
+  const footprint = chunkFootprint(dataset, variable);
+  if (!footprint) return MAX_REGIONAL_MIN_ZOOM;
+  const width = Math.max(1, viewport.width);
+  const height = Math.max(1, viewport.height);
+  for (let zoom = 0; zoom < MAX_REGIONAL_MIN_ZOOM; zoom += 1) {
+    const degreesPerPixel = 360 / (WORLD_TILE_PIXELS * 2 ** zoom);
+    const columns = Math.min(
+      footprint.columns,
+      Math.ceil((width * degreesPerPixel) / footprint.x) + 1,
+    );
+    const rows = Math.min(footprint.rows, Math.ceil((height * degreesPerPixel) / footprint.y) + 1);
+    if (columns * rows <= allowed) return zoom;
+  }
+  return MAX_REGIONAL_MIN_ZOOM;
+}
+
+/**
+ * The lowest zoom at which a view of a regional variable stays within the decode budget.
  *
  * Args:
  *   dataset: The dataset.
@@ -451,22 +479,39 @@ export function regionalMinZoom(
   budget: number = REGIONAL_VIEW_BUDGET_BYTES,
 ): number {
   if (!needsRegionalView(dataset, variable)) return 0;
-  const footprint = chunkFootprint(dataset, variable);
   const bytes = chunkBytes(variable);
-  if (!footprint || !bytes) return MAX_REGIONAL_MIN_ZOOM;
+  if (!bytes) return MAX_REGIONAL_MIN_ZOOM;
   const allowed = Math.max(1, Math.floor(budget / bytes));
-  const width = Math.max(1, viewport.width);
-  const height = Math.max(1, viewport.height);
-  for (let zoom = 0; zoom < MAX_REGIONAL_MIN_ZOOM; zoom += 1) {
-    const degreesPerPixel = 360 / (WORLD_TILE_PIXELS * 2 ** zoom);
-    const columns = Math.min(
-      footprint.columns,
-      Math.ceil((width * degreesPerPixel) / footprint.x) + 1,
-    );
-    const rows = Math.min(footprint.rows, Math.ceil((height * degreesPerPixel) / footprint.y) + 1);
-    if (columns * rows <= allowed) return zoom;
-  }
-  return MAX_REGIONAL_MIN_ZOOM;
+  return minZoomForChunks(dataset, variable, viewport, allowed);
+}
+
+/**
+ * Most chunks of a wind's first component to read for one view of its arrows. The second component
+ * costs as much again. A view can always lie on the corner of four chunks.
+ */
+export function arrowViewChunks(variable: DynamicalVariable): number {
+  const bytes = 2 * Math.max(1, chunkBytes(variable));
+  return Math.max(4, Math.floor(REGIONAL_VIEW_BUDGET_BYTES / bytes));
+}
+
+/**
+ * The lowest zoom at which a view of a wind's arrows stays within the decode budget. It can be
+ * above 0 for a dataset whose colors draw at any zoom.
+ *
+ * Args:
+ *   dataset: The dataset.
+ *   variable: The wind's first component.
+ *   viewport: The map's size in CSS pixels.
+ *
+ * Returns:
+ *   A whole zoom level.
+ */
+export function arrowMinZoom(
+  dataset: DynamicalDataset,
+  variable: DynamicalVariable,
+  viewport: { width: number; height: number },
+): number {
+  return minZoomForChunks(dataset, variable, viewport, arrowViewChunks(variable));
 }
 
 /** A variable's non-spatial dimensions, in array order: the ones the panel picks a slice of. */
@@ -486,6 +531,14 @@ export function projectedDimensions(
   const y = spatial.find((dim) => dim.axis === "y");
   if (!x || !y || (x.name === "longitude" && y.name === "latitude")) return null;
   return { lat: y.name, lon: x.name };
+}
+
+/**
+ * Whether a dataset's cells are placed by its CRS. The names of its axes alone do not say so:
+ * WeatherNext calls its longitudes and latitudes x and y.
+ */
+export function isProjectedGrid(dataset: DynamicalDataset): boolean {
+  return projectedDimensions(dataset) !== null && !isGeographicGrid(dataset);
 }
 
 /**
@@ -649,6 +702,18 @@ export interface DynamicalVariableStyle {
  * runs and models; elsewhere the panel samples the data.
  */
 export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVariableStyle {
+  const style = surfaceStyle(variable);
+  // A variable in a group has levels, from the ground up to the stratosphere: only a percentage
+  // keeps to one range on all of them.
+  const hasLevels = variable.name.includes("/");
+  return hasLevels && !isPercentage(variable) ? { ...style, clim: undefined } : style;
+}
+
+function isPercentage({ unit }: DynamicalVariable): boolean {
+  return unit === "percent" || unit === "%";
+}
+
+function surfaceStyle(variable: DynamicalVariable): DynamicalVariableStyle {
   const name = variable.name.toLowerCase();
   const unit = variable.unit;
   if (unit === "degree_Celsius" || unit === "K") {
@@ -657,14 +722,15 @@ export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVari
     }
     return { colormap: "coolwarm" };
   }
-  if (unit === "percent" || unit === "%") {
+  if (isPercentage(variable)) {
     if (name.includes("cloud")) return { colormap: "gray", clim: [0, 100] };
     if (name.includes("frozen")) return { colormap: "blues", clim: [0, 100] };
     return { colormap: "viridis", clim: [0, 100] };
   }
   if (unit === "1" && name.startsWith("categorical")) return { colormap: "blues", clim: [0, 1] };
   if (unit === "m s-1" || unit === "m/s") {
-    if (/(^|_)wind_[uv]_/.test(name) || /_[uv]_component/.test(name)) {
+    // One component of a wind, as in `wind_u_10m` and `pressure_level/wind_v`: it has a sign.
+    if (/(^|[_/])[uv](_|$)/.test(name)) {
       return { colormap: "coolwarm", clim: [-25, 25], diverging: true };
     }
     return { colormap: "viridis", clim: [0, 30] };
@@ -731,7 +797,10 @@ function roundSignificant(value: number, round: (value: number) => number): numb
   return Number((round(Number((value / magnitude).toPrecision(12))) * magnitude).toPrecision(12));
 }
 
-/** Whether a `[west, south, east, north]` box holds a point; `west > east` crosses 180°. */
+/**
+ * Whether a `[west, south, east, north]` box holds a point. A box across 180° may be written with
+ * `west > east`, or as a map reports its view, with an edge past 180° or below -180°.
+ */
 export function bboxContains(
   bbox: readonly [number, number, number, number],
   lng: number,
@@ -739,8 +808,7 @@ export function bboxContains(
 ): boolean {
   const [west, south, east, north] = bbox;
   if (lat < south || lat > north) return false;
-  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
-  return west <= east ? wrapped >= west && wrapped <= east : wrapped >= west || wrapped <= east;
+  return (((lng - west) % 360) + 360) % 360 <= (west <= east ? east : east + 360) - west;
 }
 
 /** The centre of a `[west, south, east, north]` box, across 180° when `west > east`. */
