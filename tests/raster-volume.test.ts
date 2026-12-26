@@ -2,14 +2,14 @@
  * Cut-and-fill / surface volume (issue #3530).
  *
  * Every case has a hand-computed answer: uniform blocks of known depth over
- * cells of known area, a spherical-zone area for a degree cell, and unit
+ * cells of known area, the ellipsoid's area for a degree cell, and unit
  * conversions with exact factors.
  */
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { setActiveEllipsoidId } from "@geolibre/core";
 import {
-  AUTHALIC_EARTH_RADIUS_METERS,
   cellAreasByRow,
   cutFill,
   projectedAreaScale,
@@ -120,8 +120,8 @@ describe("cutFill against a second surface", () => {
 });
 
 describe("cell areas", () => {
-  it("uses the spherical zone area for degree cells", () => {
-    // A 1 degree cell on the equator: R² · (π/180) · sin(1°) ≈ 12,363.7 km².
+  it("uses the area on the WGS84 ellipsoid for degree cells", () => {
+    // A 1 degree cell on the equator is 12,308.5 km².
     const raster: RasterData = {
       bands: [new Float32Array(2)],
       width: 1,
@@ -134,10 +134,8 @@ describe("cell areas", () => {
       geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
     };
     const [north, south] = cellAreasByRow(raster, 1);
-    const expected = AUTHALIC_EARTH_RADIUS_METERS ** 2 * (Math.PI / 180) * Math.sin(Math.PI / 180);
-    near(north, expected, 1e-3, "row straddling 0-1N");
-    near(south, expected, 1e-3, "row straddling 0-1S, by symmetry");
-    near(north / 1e6, 12_363.7, 0.1, "km²");
+    near(north / 1e6, 12_308.5, 0.1, "row straddling 0-1N, km²");
+    near(south, north, 1e-3, "row straddling 0-1S, by symmetry");
   });
 
   it("shrinks degree cells toward the poles", () => {
@@ -153,8 +151,70 @@ describe("cell areas", () => {
       geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
     };
     const [area] = cellAreasByRow(raster, 1);
-    // About cos(60.5°) of the equatorial cell.
-    near(area / 12_363.7e6, Math.cos((60.5 * Math.PI) / 180), 1e-3);
+    // About cos(60.5°) of the equatorial cell, and 1% more for the flattening.
+    near(area / 12_308.5e6, 1.0103 * Math.cos((60.5 * Math.PI) / 180), 1e-3);
+  });
+});
+
+describe("volumes on the Moon", () => {
+  beforeEach(() => setActiveEllipsoidId("moon"));
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  /** The volume of a slab 1 m thick over a 10 x 10 raster. */
+  async function slab(extra: Partial<RasterData>): Promise<number> {
+    const raster = utm(Array<number>(100).fill(1), 10, 10, extra);
+    const run = await runRasterToolClientAsync("cut-fill", { raster }, { plane_elevation: 0 });
+    if (run.kind !== "raster") throw new Error("expected a raster result");
+    return run.cutFill!.cutVolume;
+  }
+
+  it("measures degree cells with the Moon's radius", async () => {
+    const volume = await slab({
+      originX: 10,
+      originY: 0.005,
+      resX: 0.001,
+      resY: 0.001,
+      geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
+    });
+    // 0.01 degrees of the Moon are 303.23 m.
+    near(volume, (0.01 * (Math.PI / 180) * 1_737_400) ** 2, 1);
+  });
+
+  it("keeps the cell size of a lunar map projection", async () => {
+    // Equirectangular on the 1737.4 km sphere, as lunar DEMs are published.
+    const volume = await slab({
+      originX: 100_000,
+      originY: 50,
+      resX: 10,
+      resY: 10,
+      geoKeys: {
+        GTModelTypeGeoKey: 1,
+        GeographicTypeGeoKey: 32767,
+        GeogSemiMajorAxisGeoKey: 1_737_400,
+        GeogSemiMinorAxisGeoKey: 1_737_400,
+        ProjectedCSTypeGeoKey: 32767,
+        ProjCoordTransGeoKey: 17,
+        ProjLinearUnitsGeoKey: 9001,
+        ProjStdParallel1GeoKey: 0,
+        ProjCenterLongGeoKey: 0,
+        ProjCenterLatGeoKey: 0,
+      },
+    });
+    near(volume, 10_000, 0.01);
+  });
+
+  it("scales the Earth's metres of Web Mercator down to the Moon", async () => {
+    const mercator = {
+      originX: 1_000_000,
+      originY: 50,
+      resX: 10,
+      resY: 10,
+      geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
+    };
+    const expected = 10_000 * (1_737_400 / 6_378_137) ** 2;
+    near(await slab(mercator), expected, 0.01, "through the inverse projection");
+    const areas = cellAreasByRow(utm(Array<number>(100).fill(1), 10, 10, mercator), 1);
+    near(areas[5] * 100, expected, 0.01, "from the EPSG code alone");
   });
 });
 

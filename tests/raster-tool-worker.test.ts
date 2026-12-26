@@ -3,6 +3,7 @@
 // call does.
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { setActiveEllipsoidId } from "@geolibre/core";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   runRasterToolClientAsync,
@@ -163,6 +164,7 @@ describe("raster tool worker protocol", () => {
         toolId: "building-shadows",
         inputs: { vectors: { input: buildings } },
         parameters: sunHoursParams,
+        ellipsoidId: "earth",
       },
       (message, transfer) => messages.push({ message, transfer }),
     );
@@ -188,7 +190,7 @@ describe("raster tool worker protocol", () => {
   it("posts an error with the thrown error's name and message", async () => {
     const messages: RasterToolWorkerMessage[] = [];
     await handleRasterToolRequest(
-      { toolId: "no-such-tool", inputs: { raster: dem() }, parameters: {} },
+      { toolId: "no-such-tool", inputs: { raster: dem() }, parameters: {}, ellipsoidId: "earth" },
       (message) => messages.push(message),
     );
     assert.deepEqual(messages, [
@@ -216,6 +218,39 @@ describe("raster tool worker protocol", () => {
 });
 
 describe("runRasterToolInBackground", () => {
+  it("runs on the active body, which a new worker does not know", async () => {
+    /** A worker whose copy of the module state starts at Earth. */
+    class FreshWorker extends LoopbackWorker {
+      override postMessage(message: RasterToolWorkerRequest, transfer: Transferable[] = []) {
+        setActiveEllipsoidId("earth");
+        super.postMessage(message, transfer);
+      }
+    }
+    globalThis.Worker = FreshWorker as unknown as typeof Worker;
+    // 0.001 degrees of the Moon's equator are 30.32 m, and so is each step up.
+    const step = 0.001 * (Math.PI / 180) * 1_737_400;
+    const raster: RasterData = {
+      bands: [Float32Array.from([0, 1, 2, 0, 1, 2, 0, 1, 2], (column) => column * step)],
+      width: 3,
+      height: 3,
+      originX: 10,
+      originY: 0.0015,
+      resX: 0.001,
+      resY: 0.001,
+      nodata: null,
+      geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
+    };
+    try {
+      setActiveEllipsoidId("moon");
+      const run = await runRasterToolInBackground("slope", { raster }, { units: "degrees" });
+      if (run.kind !== "raster") throw new Error("expected a raster result");
+      const degrees = run.raster.bands[0][4];
+      assert.ok(Math.abs(degrees - 45) < 0.1, `${degrees} degrees`);
+    } finally {
+      setActiveEllipsoidId("earth");
+    }
+  });
+
   it("runs inline where there is no Worker, with the direct call's result", async () => {
     delete (globalThis as { Worker?: typeof Worker }).Worker;
     const direct = await runRasterToolClientAsync("hillshade", { raster: dem() }, {});
@@ -415,6 +450,7 @@ describe("runRasterToolInBackground", () => {
       toolId: "hillshade",
       inputs: { raster: inputDem, primaryBytes: rawBytes },
       parameters: {},
+      ellipsoidId: "earth",
     });
     assert.equal(transfers.includes(rawBytes), false);
 

@@ -1,3 +1,4 @@
+import { earthLengthToBody } from "@geolibre/core/worker-safe";
 import { fromArrayBuffer, writeArrayBuffer } from "geotiff";
 import type { FeatureCollection } from "geojson";
 import type { RasterToolId } from "./raster-tools";
@@ -445,7 +446,8 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
  * default scale for lat/long DEMs) plus a cos(latitude) correction on the
  * east-west axis, where a degree of longitude shrinks away from the equator.
  * Without this, slope on a 4326 DEM comes back ~111,320x too steep and
- * saturates at 90 degrees.
+ * saturates at 90 degrees. The length of a degree is the active body's: a
+ * lunar one is 3.7 times shorter than the Earth's.
  */
 function gradientResolutions(input: RasterData): {
   resX: number;
@@ -475,9 +477,10 @@ function gradientResolutions(input: RasterData): {
   // Clamped so near-polar extents (cos -> 0) cannot collapse the east-west
   // denominators to zero; at the clamp the correction is meaningless anyway.
   const lonScale = Math.max(Math.cos((midLat * Math.PI) / 180), 1e-4);
+  const metersPerDegree = earthLengthToBody(METERS_PER_DEGREE_LAT);
   return {
-    resX: input.resX * degreesPerUnit * METERS_PER_DEGREE_LAT * lonScale,
-    resY: input.resY * degreesPerUnit * METERS_PER_DEGREE_LAT,
+    resX: input.resX * degreesPerUnit * metersPerDegree * lonScale,
+    resY: input.resY * degreesPerUnit * metersPerDegree,
   };
 }
 

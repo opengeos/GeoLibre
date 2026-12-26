@@ -6,6 +6,7 @@
 // long as it took. This follows the Felzenszwalb worker: one worker per run,
 // terminated on the result or on Cancel, the input bands transferred rather
 // than copied, and an inline fallback where there is no Worker (node, tests).
+import { getActiveEllipsoid } from "@geolibre/core/worker-safe";
 import {
   runRasterToolClientAsync,
   runRasterToolStripStreamed,
@@ -125,6 +126,7 @@ export function runRasterToolInBackground(
   } catch {
     return runInline(toolId, inputs, parameters, options);
   }
+  const ellipsoidId = getActiveEllipsoid().id;
   return new Promise<ClientToolResult>((resolve, reject) => {
     let settled = false;
     const settle = (fn: () => void) => {
@@ -159,6 +161,7 @@ export function runRasterToolInBackground(
           toolId,
           inputs: workerInputs,
           parameters,
+          ellipsoidId,
           ...(options.stripRows !== undefined ? { stripRows: options.stripRows } : {}),
         };
         try {
