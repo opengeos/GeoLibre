@@ -708,6 +708,7 @@ export async function exportAtlasPdf(
     const orientation = widthMm >= heightMm ? "landscape" : "portrait";
     const canvas = renderToCanvas(opts, dpi);
     let x = 0;
+    let y = 0;
     if (sides) {
       // The outermost sheet holds the first pages and the last ones, so every
       // side exists before the first page is placed. That way the atlas still
@@ -720,6 +721,7 @@ export async function exportAtlasPdf(
       pdf.setPage(side + 1);
       const fold = sheet.widthMm / 2;
       x = sides[side][0] === i ? fold - widthMm : fold;
+      y = (sheet.heightMm - heightMm) / 2;
     } else if (!pdf) {
       pdf = new JsPdf({ orientation, unit: "mm", format: [widthMm, heightMm] });
     } else {
@@ -727,7 +729,7 @@ export async function exportAtlasPdf(
       // anyway so a mid-export change can never mis-scale the remaining pages.
       pdf.addPage([widthMm, heightMm], orientation);
     }
-    pdf.addImage(canvas, "PNG", x, 0, widthMm, heightMm, undefined, "FAST");
+    pdf.addImage(canvas, "PNG", x, y, widthMm, heightMm, undefined, "FAST");
     if (!sides) viewports.push(geoPdfPageEntry(opts, canvas, widthMm, heightMm));
   }
   throwIfAtlasAborted(signal);

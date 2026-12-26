@@ -53,6 +53,8 @@ describe("bookletSides", () => {
   it("leaves the pages missing from the last sheet blank", () => {
     assert.deepEqual(pageNumbers(bookletSides(5, "left")), ["– | 1", "2 | –", "– | 3", "4 | 5"]);
     assert.deepEqual(pageNumbers(bookletSides(1, "left")), ["– | 1", "– | –"]);
+    assert.equal(bookletSheetCount(0), 0);
+    assert.deepEqual(bookletSides(0, "left"), []);
   });
 
   for (const binding of ["left", "right"] as const) {
@@ -107,6 +109,21 @@ describe("bookletSheet", () => {
       heightMm: 297,
       orientation: "portrait",
       paper: getPaperSize("a4"),
+    });
+  });
+
+  it("does not snap pages larger than a paper size down onto smaller paper", () => {
+    assert.deepEqual(bookletSheet(149, 210), {
+      widthMm: 298,
+      heightMm: 210,
+      orientation: "landscape",
+      paper: null,
+    });
+    assert.deepEqual(bookletSheet(148, 211), {
+      widthMm: 296,
+      heightMm: 211,
+      orientation: "landscape",
+      paper: null,
     });
   });
 });

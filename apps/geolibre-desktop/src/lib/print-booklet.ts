@@ -14,7 +14,7 @@ export type BookletSide = [left: number | null, right: number | null];
 
 /** The number of sheets a booklet takes: one for every four pages. */
 export function bookletSheetCount(pageCount: number): number {
-  return Math.ceil(pageCount / 4);
+  return Math.max(0, Math.ceil(pageCount / 4));
 }
 
 /**
@@ -45,12 +45,17 @@ export interface BookletSheet {
   paper: PaperSize | null;
 }
 
-/** How far a sheet may be off a paper size and still be that paper: two A5 pages are 296 mm wide, A4 is 297 mm. */
+/**
+ * How much wider or taller a paper size may be than two pages and still match:
+ * two A5 pages are 296 mm wide, A4 is 297 mm.
+ */
 const PAPER_TOLERANCE_MM = 1;
+const PAPER_EPSILON_MM = 1e-6;
 
 /**
- * The sheet for a booklet: twice the page's width at the same height. If that is
- * a paper size, give or take {@link PAPER_TOLERANCE_MM}, it is exactly that paper.
+ * The sheet for a booklet: twice the page's width at the same height. If a
+ * paper size is at least that large and at most {@link PAPER_TOLERANCE_MM}
+ * larger in either dimension, the sheet is exactly that paper.
  *
  * @param pageWidthMm - Width of one booklet page in millimetres.
  * @param pageHeightMm - Height of one booklet page in millimetres.
@@ -63,8 +68,10 @@ export function bookletSheet(pageWidthMm: number, pageHeightMm: number): Booklet
     const size = resolvePageSize({ paperSize: paper.id, orientation });
     if (
       size.unit === "mm" &&
-      Math.abs(size.width - widthMm) <= PAPER_TOLERANCE_MM &&
-      Math.abs(size.height - pageHeightMm) <= PAPER_TOLERANCE_MM
+      size.width >= widthMm - PAPER_EPSILON_MM &&
+      size.width - widthMm <= PAPER_TOLERANCE_MM &&
+      size.height >= pageHeightMm - PAPER_EPSILON_MM &&
+      size.height - pageHeightMm <= PAPER_TOLERANCE_MM
     ) {
       return { widthMm: size.width, heightMm: size.height, orientation, paper };
     }
