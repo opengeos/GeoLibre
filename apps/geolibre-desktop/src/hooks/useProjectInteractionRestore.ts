@@ -42,6 +42,10 @@ export function useProjectInteractionRestore(
   loadSetControlVisible: () => Promise<SetControlVisibleModule> = loadSetControlVisibleDefault,
 ): void {
   const appliedGeneration = useRef<number | null>(null);
+  const baselineRef = useRef<{
+    generation: number;
+    versions: Map<ScriptableMapControl, number>;
+  } | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -55,12 +59,18 @@ export function useProjectInteractionRestore(
     appliedGeneration.current = projectGeneration;
     const controls = useAppStore.getState().projectInteraction?.controls;
     if (!controls) return;
-    const userControlVersions = new Map<ScriptableMapControl, number>();
-    for (const control of Object.keys(controls)) {
-      if (isScriptableMapControl(control)) {
-        userControlVersions.set(control, getUserMapControlVersion(control));
+    // Reuse the initial baseline across retries of the same project generation
+    // so a user toggle made after a failed first load is still preserved.
+    if (baselineRef.current?.generation !== projectGeneration) {
+      const versions = new Map<ScriptableMapControl, number>();
+      for (const control of Object.keys(controls)) {
+        if (isScriptableMapControl(control)) {
+          versions.set(control, getUserMapControlVersion(control));
+        }
       }
+      baselineRef.current = { generation: projectGeneration, versions };
     }
+    const userControlVersions = baselineRef.current.versions;
     const report = (control: string, error: unknown) => {
       console.warn(`[GeoLibre] could not apply the project's "${control}" control`, error);
       notify.warning(i18next.t("notifications.projectControlFailed", { control }), {
@@ -104,7 +114,11 @@ export function useProjectInteractionRestore(
       (error) => {
         if (isStale()) return;
         appliedGeneration.current = null;
-        report(Object.keys(controls).join(", "), error);
+        for (const control of Object.keys(controls)) {
+          if (isScriptablePanel(control) || isScriptableMapControl(control)) {
+            report(control, error);
+          }
+        }
       },
     );
   }, [mapControllerRef, mapReadyGeneration, projectGeneration, loadSetControlVisible]);

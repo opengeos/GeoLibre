@@ -124,7 +124,7 @@ describe("useProjectInteractionRestore", () => {
     ]);
   });
 
-  it("clears the applied marker on import failure so the next readiness change retries", async () => {
+  it("clears the applied marker on import failure so the next readiness change retries while preserving user toggles", async () => {
     const calls: Array<Record<string, unknown>> = [];
     const first = deferred<Awaited<ReturnType<Loader>>>();
     const second = deferred<Awaited<ReturnType<Loader>>>();
@@ -135,7 +135,7 @@ describe("useProjectInteractionRestore", () => {
     };
     const generation = useAppStore.getState().projectGeneration;
     useAppStore.setState({
-      projectInteraction: { controls: { scale: true } },
+      projectInteraction: { controls: { navigation: true, scale: true } },
     });
 
     const ref = { current: fakeMap };
@@ -159,6 +159,9 @@ describe("useProjectInteractionRestore", () => {
       console.warn = originalWarn;
     }
     assert.equal(calls.length, 0);
+
+    // User toggles Navigation after the failed load, before the retry runs.
+    forgetScriptMapControl("navigation");
 
     view.rerender(
       createElement(Harness, {

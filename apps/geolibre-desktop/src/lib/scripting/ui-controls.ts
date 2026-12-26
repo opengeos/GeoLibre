@@ -122,7 +122,6 @@ export function getUserMapControlVersion(control: ScriptableMapControl): number 
  */
 export function clearScriptMapControls(): void {
   scriptMapControls.clear();
-  userMapControlVersions.clear();
 }
 
 /**
