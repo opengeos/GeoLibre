@@ -668,9 +668,14 @@ function rampGradient(
   anchors: readonly string[],
   range: readonly [number, number] | null,
   locale: string | undefined,
+  preserveShort = false,
 ): AutoLegendGradient {
   const [minLabel, maxLabel] = range ? formatDistinctLegendPair(range, locale) : [null, null];
-  return { colors: sampleColors(anchors, GRADIENT_SAMPLES), minLabel, maxLabel };
+  const colors =
+    preserveShort && anchors.length >= 2 && anchors.length < GRADIENT_SAMPLES
+      ? [...anchors]
+      : sampleColors(anchors, GRADIENT_SAMPLES);
+  return { colors, minLabel, maxLabel };
 }
 
 /** Raster entry parts: RAT / classified class rows, or a continuous gradient. */
@@ -692,7 +697,7 @@ function rasterParts(
   }
   if (layer.type === "zarr") {
     const { anchors, range } = readZarrColors(layer.source);
-    return { rows: [], gradient: rampGradient(anchors, range, locale) };
+    return { rows: [], gradient: rampGradient(anchors, range, locale, true) };
   }
   const state = readRasterRenderState(layer);
 

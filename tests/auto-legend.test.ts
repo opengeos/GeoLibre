@@ -1082,6 +1082,12 @@ describe("buildAutoLegend — raster layers", () => {
       interpolateRampColors("viridis", 6),
       "named",
     );
+    // Short explicit ramps stay unrepeated so CSS interpolates cleanly end to end.
+    assert.deepEqual(
+      gradient({ colormap: ["#000000", "#ffffff"] })?.colors,
+      ["#000000", "#ffffff"],
+      "short explicit ramp",
+    );
     const plain = { colors: gradient({})?.colors, minLabel: null, maxLabel: null };
     assert.deepEqual(gradient({ colormap: [1, null], clim: [0, "9"] }), plain, "nothing usable");
     assert.deepEqual(gradient({ clim: [40, -30] }), plain, "inverted clim");
