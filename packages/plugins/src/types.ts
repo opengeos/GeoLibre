@@ -597,6 +597,33 @@ export interface GeoLibreFileDialogOptions {
   promptName?: boolean;
 }
 
+/** Options for {@link GeoLibreAppAPI.startMapRecording}. */
+export interface GeoLibreMapRecordingOptions {
+  /** Frames per second, 10 to 60. Default 30. */
+  fps?: number;
+  /** A title burned into the video. */
+  title?: string;
+  /** A subtitle or data source burned into the video, under the title. */
+  caption?: string;
+  /** The recording stops by itself after this many seconds, 1 to 120. Default 60. */
+  maxSeconds?: number;
+}
+
+/** A finished map recording. */
+export interface GeoLibreMapRecording {
+  blob: Blob;
+  mimeType: string;
+  extension: "mp4" | "webm";
+}
+
+/** A running map recording (see {@link GeoLibreAppAPI.startMapRecording}). */
+export interface GeoLibreMapRecordingHandle {
+  /** End the recording and get it. Also works after it has ended by itself. */
+  stop: () => Promise<GeoLibreMapRecording>;
+  /** Settles when the recording ends, whatever ended it, with the same result as `stop()`. */
+  finished: Promise<GeoLibreMapRecording>;
+}
+
 /** The Time Slider's position, as plain values (see {@link GeoLibreAppAPI.getTimelineState}). */
 export interface GeoLibreTimelineState {
   /** The marker position. */
@@ -1793,6 +1820,23 @@ export interface GeoLibreAppAPI {
    * optional for forward-compatibility, so call it with optional chaining.
    */
   setDeckLayers?: (layers: import("@deck.gl/core").Layer[]) => void;
+  /**
+   * Record the live map to a video, as the Record Video dialog does, including
+   * the layers drawn with {@link setDeckLayers}. Resolves once capture has begun,
+   * so start an animation after it.
+   *
+   * The recording ends when the plugin calls `stop()`, after `maxSeconds`, when
+   * the user presses Stop on the indicator GeoLibre shows, when the plugin
+   * deactivates, or when the map renderer changes. `finished` tells the plugin
+   * in every case. The host does not save the video: the plugin gets the `Blob`,
+   * which is empty when the recording ended before its first frame.
+   *
+   * Rejects when the browser cannot record the map, while another recording
+   * runs (the dialog's included), and for a plugin that is not active.
+   */
+  startMapRecording?: (
+    options?: GeoLibreMapRecordingOptions,
+  ) => Promise<GeoLibreMapRecordingHandle>;
   /**
    * Resolve GeoLibre's own `maplibre-gl-raster` module so an external plugin can
    * render Cloud-Optimized GeoTIFFs through the host's instance instead of

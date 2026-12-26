@@ -203,6 +203,7 @@ function fakeHost(overrides: Partial<AppApiHost> = {}): { host: AppApiHost; call
     clearTimelineRange: () => false,
     setTimelineGranularity: () => false,
     setPluginDeckLayers: () => undefined,
+    startPluginMapRecording: unused("startPluginMapRecording"),
     queryOvertureFeatures: unused("queryOvertureFeatures"),
     registerRightPanel,
     unregisterRightPanel,
@@ -303,6 +304,30 @@ describe("plugin app API contract", () => {
     const api = createAppAPI(engineRef(), fakeHost().host);
     const extra = Object.keys(api).filter((name) => !declared.has(name));
     assert.deepEqual(extra, []);
+  });
+});
+
+describe("plugin app API map recording", () => {
+  it("records the current map for the owner the plugin scope injects", async () => {
+    const calls: unknown[][] = [];
+    const { host } = fakeHost({
+      startPluginMapRecording: (async (...args: unknown[]) => {
+        calls.push(args);
+        return "recording";
+      }) as unknown as AppApiHost["startPluginMapRecording"],
+    });
+    const surface = {};
+    const api = createAppAPI(engineRef({ getRenderSurface: () => surface as never }), host);
+    const start = api.startMapRecording as unknown as (...args: unknown[]) => Promise<unknown>;
+    const options = { fps: 24 };
+    const owner = { name: "A", signal: new AbortController().signal };
+    assert.equal(await start(options, owner), "recording");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]![0], surface);
+    assert.equal(calls[0]![1], options);
+    assert.equal(calls[0]![2], owner);
+    await assert.rejects(start(options), /Only a plugin/);
+    assert.equal(calls.length, 1);
   });
 });
 

@@ -102,6 +102,7 @@ import { createPluginHttpSend, createPluginNativeFetch } from "./plugin-native-f
 import { authorizeInPopup, getPluginOAuthRedirectUri } from "./plugin-oauth";
 import { openProjectFromUrlForPlugin } from "./plugin-open-project";
 import { addPluginIcebergLayer } from "./plugin-iceberg-layer";
+import type { PluginRecordingOwner, startPluginMapRecording } from "./plugin-map-recording";
 import { addPluginPMTilesLayer } from "./plugin-pmtiles-layer";
 import { addPluginPointCloudLayer } from "./plugin-point-cloud-layer";
 import {
@@ -207,6 +208,8 @@ export interface AppApiHost extends Pick<
     ownerPluginId: string,
     layers: Parameters<NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setDeckLayers"]>>[0],
   ) => void;
+  /** Records the map for one plugin (see `lib/plugin-map-recording`). */
+  startPluginMapRecording: typeof startPluginMapRecording;
   /** Metadata needed to decide whether the edit session supports the engine. */
   maplibreGeoEditorPlugin: Parameters<PluginsModule["isPluginEngineSupported"]>[0];
   /** The shared plugin manager, for `activatePlugin`/`deactivatePlugin`. */
@@ -818,6 +821,12 @@ export function createAppAPI(
     setDeckLayers: ((layers, ownerPluginId?: string) => {
       if (ownerPluginId) host.setPluginDeckLayers(api, ownerPluginId, layers);
     }) as GeoLibrePlugins.GeoLibreAppAPI["setDeckLayers"],
+    // The owner (name and deactivation signal) is injected the same way.
+    startMapRecording: (async (options, owner?: PluginRecordingOwner) => {
+      if (!owner) throw new Error("Only a plugin can start a map recording.");
+      const map = mapControllerRef?.current?.getRenderSurface();
+      return host.startPluginMapRecording(map, options, owner);
+    }) as GeoLibrePlugins.GeoLibreAppAPI["startMapRecording"],
     queryOvertureFeatures: host.queryOvertureFeatures,
     ...createPluginLayerGroupActions(),
     ...createPluginLayerStyleActions(),

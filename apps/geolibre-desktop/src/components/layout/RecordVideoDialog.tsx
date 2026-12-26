@@ -22,6 +22,7 @@ import {
   DEFAULT_FPS,
   hasCaptionText,
   isMapRecordingSupported,
+  MapRecordingBusyError,
   MapRecordingUnsupportedError,
   MAX_FPS,
   MIN_FPS,
@@ -272,7 +273,9 @@ export function RecordVideoDialog({
       setError(
         err instanceof MapRecordingUnsupportedError
           ? t("recordVideo.unsupported")
-          : t("recordVideo.recordError"),
+          : err instanceof MapRecordingBusyError
+            ? t("recordVideo.busy")
+            : t("recordVideo.recordError"),
       );
       setStatus("idle");
     } finally {
