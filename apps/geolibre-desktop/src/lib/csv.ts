@@ -12,10 +12,12 @@ export function csvCell(value: unknown): string {
 }
 
 /**
- * A signed number as text, with any decimal and grouping separators. It holds no
- * operator, reference, or function, so a spreadsheet cannot run it as a formula.
+ * A signed number as text, with standard decimal and thousands grouping
+ * separators. It holds no operator, reference, or function, so a spreadsheet
+ * cannot run it as a formula.
  */
-const SIGNED_NUMBER = /^[+-](?:\d[\d.,]*|[.,]\d+)(?:e[+-]?\d+)?$/i;
+const SIGNED_NUMBER =
+  /^[+-](?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * Neutralizes spreadsheet formula injection in untrusted text destined for a

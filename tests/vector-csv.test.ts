@@ -107,10 +107,43 @@ test("signed numbers held as text stay numbers, so an exported CSV imports again
 });
 
 test("only a whole signed number is exempt from the formula guard", () => {
-  for (const number of ["-3", "+1", "-.5", "-74,01", "-1.234,5", "-1e-7"]) {
+  for (const number of [
+    "-3",
+    "+1",
+    "-.5",
+    "-,5",
+    "-74,01",
+    "-1,234.5",
+    "-1.234,5",
+    "-1,234,567",
+    "-1.234.567",
+    "-1e-7",
+    "+1.5E+3",
+  ]) {
     assert.equal(spreadsheetSafeText(number), number);
   }
-  for (const text of ["-1+1", "-1-SUM(A1)", "-A1", "+1 cmd", "-", "-1e", "=1", "@1", "\t-1"]) {
+  for (const text of [
+    "-1+1",
+    "-1-SUM(A1)",
+    "-A1",
+    "+1 cmd",
+    "-",
+    "-.",
+    "-1.",
+    "-1,",
+    "+1..2",
+    "-1,,",
+    "-1.2.3",
+    "-1,2,3",
+    "-1,234,56",
+    "-1.23,4",
+    "-1,e1",
+    "-1e",
+    "-1\n",
+    "=1",
+    "@1",
+    "\t-1",
+  ]) {
     assert.equal(spreadsheetSafeText(text), `'${text}`);
   }
 });
