@@ -163,6 +163,8 @@ interface PanelState {
   colormap: string | null;
   min: string;
   max: string;
+  /** Slice key that last auto-filled `min`/`max`, or null when defaults or the user set them. */
+  sampledRangeKey: string | null;
   aboutOpen: boolean;
   live: LiveLayer | null;
   /** The point a time series was read at; it carries over to other variables and datasets. */
@@ -177,6 +179,7 @@ function initialState(): PanelState {
     colormap: null,
     min: "",
     max: "",
+    sampledRangeKey: null,
     aboutOpen: false,
     live: null,
     point: null,
@@ -276,8 +279,13 @@ function durationUnitMs(units: unknown): number | null {
  * Returns:
  *   The array, or null when the repository has none.
  */
-async function openCoordinate(store: ZarrKeyReader, variable: DynamicalVariable, name: string) {
-  const { zarr, root } = await zarrRoot(store);
+async function openCoordinate(
+  store: ZarrKeyReader,
+  zarr: Awaited<ReturnType<typeof zarrRoot>>["zarr"],
+  root: Awaited<ReturnType<typeof zarrRoot>>["root"],
+  variable: DynamicalVariable,
+  name: string,
+) {
   const group = variable.name.slice(0, variable.name.lastIndexOf("/") + 1);
   for (const path of new Set([group + name, name])) {
     if (!(await store.get(`/${path}/zarr.json`))) continue;
@@ -300,14 +308,14 @@ function readSliceAxes(
   let pending = axesCache.get(key);
   if (!pending) {
     pending = (async () => {
-      const { zarr } = await zarrRoot(store);
+      const { zarr, root } = await zarrRoot(store);
       const axes: SliceAxis[] = [];
       for (const name of sliceDimensions(dataset, variable)) {
         let coordinates: number[] = [];
         let attributes: Record<string, unknown> = {};
         // Only a coordinate the repository lacks falls back to indices. A failed read rejects,
         // which drops the cached promise, rather than labelling the sliders with indices all session.
-        const array = await openCoordinate(store, variable, name);
+        const array = await openCoordinate(store, zarr, root, variable, name);
         if (array) {
           attributes = array.attrs as Record<string, unknown>;
           const steps = Array.from((await zarr.get(array)).data as ArrayLike<unknown>);
@@ -381,8 +389,8 @@ function sliceLabel(axes: SliceAxis[], indices: Record<string, number>): string 
       const label = axis.labels[indices[axis.name] ?? 0] ?? "";
       if (axis.name === "init_time") return tr("initLabel", "init {{time}}", { time: label });
       if (isLeadTimeDimension(axis.name) || axis.name === "time") return label;
-      // `500 hPa` and `mean` speak for themselves; a bare number needs its axis.
-      return /[a-z]/i.test(label) ? label : `${axis.name} ${label}`;
+      // `500 hPa` and `mean` speak for themselves; a bare number or extra time axis needs its axis.
+      return !axis.temporal && /[a-z]/i.test(label) ? label : `${axis.name} ${label}`;
     })
     .join(" ");
 }
@@ -1100,6 +1108,7 @@ function buildPanel(container: HTMLElement): () => void {
     state.colormap = style.colormap;
     state.min = style.clim ? String(style.clim[0]) : "";
     state.max = style.clim ? String(style.clim[1]) : "";
+    state.sampledRangeKey = null;
     renderStyle();
   };
 
@@ -1134,6 +1143,7 @@ function buildPanel(container: HTMLElement): () => void {
       const wrap = element("div", CSS.slider);
       const head = element("div", CSS.sliderHead);
       const value = element("span", CSS.sliderValue);
+      value.setAttribute("data-axis-value", title);
       head.append(element("span", undefined, title), value);
       const range = element("input", CSS.range);
       range.type = "range";
@@ -1374,6 +1384,18 @@ function buildPanel(container: HTMLElement): () => void {
     return Number.isFinite(min) && Number.isFinite(max) && max > min ? [min, max] : null;
   };
 
+  const sliceRangeKey = (
+    datasetId: string,
+    variableName: string,
+    sliceAxes: SliceAxis[],
+    indices: Record<string, number>,
+  ): string =>
+    JSON.stringify([
+      datasetId,
+      variableName,
+      sliceAxes.map((axis) => [axis.name, indices[axis.name] ?? 0]),
+    ]);
+
   const addLayer = async (): Promise<void> => {
     const app = appRef;
     const dataset = currentDataset();
@@ -1394,8 +1416,13 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(tr("opening", "Opening {{name}}…", { name: dataset.title }));
       const store = await openRepository(dataset);
       const style = defaultVariableStyle(variable);
-      let clim = readRange();
+      const rangeKey = sliceRangeKey(dataset.id, variable.name, sliceAxes, indices);
+      const staleSample = state.sampledRangeKey !== null && state.sampledRangeKey !== rangeKey;
+      let clim = staleSample ? null : readRange();
       if (!clim) {
+        const minBefore = state.min;
+        const maxBefore = state.max;
+        const sampledBefore = state.sampledRangeKey;
         setStatus(tr("sampling", "Reading a sample to set the color range…"));
         clim = await sampleClim(
           dataset,
@@ -1405,10 +1432,22 @@ function buildPanel(container: HTMLElement): () => void {
           indices,
           Boolean(style.diverging),
         );
-        if (clim && !disposed && stillChosen()) {
-          state.min = String(clim[0]);
-          state.max = String(clim[1]);
-          renderStyle();
+        const unchanged =
+          state.min === minBefore &&
+          state.max === maxBefore &&
+          state.sampledRangeKey === sampledBefore;
+        if (!disposed && stillChosen() && unchanged) {
+          if (clim) {
+            state.min = String(clim[0]);
+            state.max = String(clim[1]);
+            state.sampledRangeKey = rangeKey;
+            renderStyle();
+          } else if (staleSample) {
+            state.min = "";
+            state.max = "";
+            state.sampledRangeKey = null;
+            renderStyle();
+          }
         }
       }
       const projected = projectedDimensions(dataset);
@@ -1784,9 +1823,11 @@ function buildPanel(container: HTMLElement): () => void {
   });
   minInput.addEventListener("input", () => {
     state.min = minInput.value;
+    state.sampledRangeKey = null;
   });
   maxInput.addEventListener("input", () => {
     state.max = maxInput.value;
+    state.sampledRangeKey = null;
   });
   addButton.addEventListener("click", () => void addLayer());
   // A renderer swap with the panel open moves the dataset onto or off the globe.

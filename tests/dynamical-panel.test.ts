@@ -280,9 +280,10 @@ describe("Dynamical panel", () => {
     files.coordinate("pressure_level/pressure_level", [1000, 500], "hPa");
     files.coordinate(dataset === world ? "y" : "latitude", [1, 0], "degree_north");
     files.coordinate(dataset === world ? "x" : "longitude", longitudes, "degree_east");
-    // Three times as strong at 500 hPa, and one stronger in the second step.
+    // Three times as strong at 500 hPa, stronger in the second step, and varying across latitude
+    // so range sampling sees a non-degenerate span while keeping lat=0 (at[2]=1) at 3 + at[1].
     files.variable("pressure_level/wind_u", [2, 2, 2, columns, 2], "m s-1", (at) => {
-      return (3 + at[1]) * (at[4] ? 3 : 1);
+      return (2 + at[1] + at[2]) * (at[4] ? 3 : 1);
     });
     files.variable("temperature_2m", [2, 2, 2, 2, columns], "degree_Celsius", (at) => {
       return at[3] + at[4];
@@ -320,10 +321,13 @@ describe("Dynamical panel", () => {
 
   /** What a slider says, after a step to the right when asked for. */
   const sliderText = async (axis: string, next = false): Promise<string | null | undefined> => {
-    const slider = await found(() => container.querySelector(`input[aria-label="${axis}"]`));
-    const buttons = slider.parentElement?.querySelectorAll("button");
-    if (next) buttons?.[1].click();
-    return slider.parentElement?.previousElementSibling?.lastElementChild?.textContent;
+    await found(() => container.querySelector(`input[aria-label="${axis}"]`));
+    if (next) {
+      const nextButton = container.querySelector(`button[aria-label="Next ${axis}"]`);
+      assert.ok(nextButton instanceof window.HTMLButtonElement, `missing Next ${axis} button`);
+      nextButton.click();
+    }
+    return container.querySelector(`[data-axis-value="${axis}"]`)?.textContent;
   };
 
   /** Pick a point on the map, and wait for its chart. */
@@ -353,7 +357,10 @@ describe("Dynamical panel", () => {
   /** The lines of the CSV file the chart is saved to. */
   const exportedLines = (): string[] => {
     const buttons = Array.from(container.querySelectorAll("button"));
-    buttons.find((button) => button.textContent === "Download CSV")?.click();
+    const button = buttons.find((candidate) => candidate.textContent === "Download CSV");
+    assert.ok(button, "missing Download CSV button");
+    button.click();
+    assert.ok(exported.length > 0, "Download CSV did not export a file");
     return exported[0].text.trim().split("\n");
   };
 
@@ -407,5 +414,56 @@ describe("Dynamical panel", () => {
     // With a projection, longitudes would no longer wrap at Greenwich.
     assert.equal(drawn[0].proj4, undefined);
     assert.deepEqual(drawn[0].spatialDimensions, { lat: "y", lon: "x" });
+  });
+
+  it("recomputes sampled limits for a new level while keeping manual overrides", async () => {
+    await openDataset("pressure_level/wind_u");
+    const drawn: { clim?: [number, number] }[] = [];
+    const control = class {
+      on() {}
+      off() {}
+      hide() {}
+      async addLayer(_url: string, _variable: string, options: (typeof drawn)[number]) {
+        drawn.push(options);
+      }
+    };
+    __setComponentsModuleLoaderForTests(
+      async () => [{ ZarrLayerControl: control }, null] as unknown as ComponentsModules,
+    );
+    const addButton = (): HTMLButtonElement => {
+      const button = Array.from(container.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent === "Add to map",
+      );
+      assert.ok(button instanceof window.HTMLButtonElement, "missing Add to map button");
+      return button;
+    };
+
+    assert.equal(await sliderText("Pressure level"), "1000 hPa");
+    addButton().click();
+    await found(() => (drawn.length === 1 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[0].clim, [-3, 3]);
+
+    // Stepping to 500 hPa must resample rather than reuse 1000 hPa's auto-filled range.
+    assert.equal(await sliderText("Pressure level", true), "500 hPa");
+    addButton().click();
+    await found(() => (drawn.length === 2 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[1].clim, [-9, 9]);
+
+    // Typing an explicit range preserves that override across slice changes.
+    const numberInputs = Array.from(container.querySelectorAll('input[type="number"]'));
+    assert.equal(numberInputs.length, 2, "expected Min and Max inputs");
+    const [minInput, maxInput] = numberInputs as HTMLInputElement[];
+    minInput.value = "-5";
+    minInput.dispatchEvent(new window.Event("input"));
+    maxInput.value = "5";
+    maxInput.dispatchEvent(new window.Event("input"));
+
+    const previousButton = container.querySelector('button[aria-label="Previous Pressure level"]');
+    assert.ok(previousButton instanceof window.HTMLButtonElement);
+    previousButton.click();
+    assert.equal(await sliderText("Pressure level"), "1000 hPa");
+    addButton().click();
+    await found(() => (drawn.length === 3 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[2].clim, [-5, 5]);
   });
 });
