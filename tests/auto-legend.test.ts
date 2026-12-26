@@ -1084,6 +1084,8 @@ describe("buildAutoLegend — raster layers", () => {
     );
     const plain = { colors: gradient({})?.colors, minLabel: null, maxLabel: null };
     assert.deepEqual(gradient({ colormap: [1, null], clim: [0, "9"] }), plain, "nothing usable");
+    assert.deepEqual(gradient({ clim: [40, -30] }), plain, "inverted clim");
+    assert.deepEqual(gradient({ clim: [5, 5] }), plain, "degenerate clim");
   });
 
   it("tells the ends of a small range apart", () => {
@@ -1093,6 +1095,8 @@ describe("buildAutoLegend — raster layers", () => {
       return [gradient?.minLabel, gradient?.maxLabel];
     };
     assert.deepEqual(labels([0, 0.002]), ["0", "0.002"]);
+    assert.deepEqual(labels([-0.002, 0.002]), ["-0.002", "0.002"]);
+    assert.deepEqual(labels([-0.002, 0]), ["-0.002", "0"]);
     assert.deepEqual(labels([101_300, 101_340]), ["101,300", "101,340"]);
     assert.deepEqual(labels([0, 5e-9]), ["0", "5e-9"]);
     assert.deepEqual(labels([98_000, 104_000]), ["98.0K", "104.0K"], "already apart");

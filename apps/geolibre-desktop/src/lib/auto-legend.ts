@@ -181,15 +181,19 @@ function formatDistinctLegendPair(
   [low, high]: readonly [number, number],
   locale?: string,
 ): [string, string] {
+  const zero = (0).toLocaleString(locale);
+  const negZero = (-0).toLocaleString(locale);
+  const sameLabel = (a: string, b: string) =>
+    (a === negZero ? zero : a) === (b === negZero ? zero : b);
   const compact: [string, string] = [
     formatLegendNumber(low, locale),
     formatLegendNumber(high, locale),
   ];
-  if (low === high || compact[0] !== compact[1]) return compact;
+  if (low === high || !sameLabel(compact[0], compact[1])) return compact;
   for (const maximumFractionDigits of [0, 2, 4, 6]) {
     const lowFull = low.toLocaleString(locale, { maximumFractionDigits });
     const highFull = high.toLocaleString(locale, { maximumFractionDigits });
-    if (lowFull !== highFull) return [lowFull, highFull];
+    if (!sameLabel(lowFull, highFull)) return [lowFull, highFull];
   }
   return [String(low), String(high)];
 }
@@ -647,11 +651,12 @@ function readZarrColors({ colormap, clim }: GeoLibreLayer["source"]): {
   range: [number, number] | null;
 } {
   const colors = Array.isArray(colormap)
-    ? colormap.filter((color) => typeof color === "string")
+    ? colormap.filter((color) => typeof color === "string" && color.trim().length > 0)
     : typeof colormap === "string" && colormap.trim()
       ? interpolateRampColors(colormap.trim(), GRADIENT_SAMPLES)
       : [];
-  const known = Array.isArray(clim) && clim.length === 2 && clim.every(Number.isFinite);
+  const known =
+    Array.isArray(clim) && clim.length === 2 && clim.every(Number.isFinite) && clim[1] > clim[0];
   return {
     anchors: colors.length > 0 ? colors : GRAYSCALE,
     range: known ? [clim[0], clim[1]] : null,

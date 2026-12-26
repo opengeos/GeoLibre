@@ -318,6 +318,29 @@ describe("addZarrRasterLayer", () => {
     const top = useAppStore.getState().layers.at(-1);
     assert.equal(top?.id, below);
     assert.equal(top?.beforeId, "basemap-labels");
+
+    // Inserting below a non-first member of a group keeps the new layer
+    // directly beneath it inside the same group rather than pushing it above.
+    const { addLayerGroup } = useAppStore.getState();
+    const groupedA = addGeoJsonLayer("Grouped A", empty);
+    const groupedB = addGeoJsonLayer("Grouped B", empty);
+    const groupId = addLayerGroup("Climate", [groupedA, groupedB]);
+
+    const insideGroup = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "precip",
+      beforeLayerId: groupedB,
+    });
+    const groupedLayers = useAppStore
+      .getState()
+      .layers.filter((layer) => layer.groupId === groupId);
+    assert.deepEqual(
+      groupedLayers.map((layer) => layer.id),
+      [groupedA, insideGroup, groupedB],
+    );
+    const inserted = groupedLayers.find((layer) => layer.id === insideGroup);
+    assert.equal(inserted?.groupId, groupId);
+    assert.equal(inserted?.beforeId, undefined);
   });
 
   it("records a spatial reference the control resolved without being asked", async () => {
