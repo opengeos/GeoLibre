@@ -14,7 +14,10 @@ export {
   getActiveBodyRadiusRatio,
   getActiveEllipsoid,
   getActiveMeanRadiusMeters,
+  getEllipsoid,
+  latLonBoxArea,
   setActiveEllipsoidId,
+  type Ellipsoid,
 } from "./ellipsoids";
 export { decodePolyline, decodePolylineDetailed, encodePolyline } from "./polyline";
 export { horizontalBbox } from "./geojson-z";

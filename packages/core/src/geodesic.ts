@@ -166,44 +166,7 @@ export function geodesicRingArea(
   return Math.abs(polygon.Compute(false, true).area ?? 0);
 }
 
-/**
- * Area in square metres of the box bounded by the meridians `west` and `east`
- * and the parallels `south` and `north` (degrees). `east - west` may span up
- * to 360°; a box with `east < west` crosses the antimeridian and spans
- * `east - west + 360`. Latitudes are clamped to ±90°.
- *
- * Its edges along parallels are not geodesics, so this is the closed form for
- * a zone of the ellipsoid, b² Δλ [F(φ₂) − F(φ₁)] with
- * F(φ) = sin φ / (2 (1 − e² sin² φ)) + atanh(e sin φ) / (2e), which reduces to
- * R² Δλ (sin φ₂ − sin φ₁) on a sphere and uses atan for a prolate figure
- * (e² < 0). It holds up to the whole body, unlike a ring of geodesics, which
- * would go the short way round a box wider than 180°.
- */
-export function latLonBoxArea(
-  west: number,
-  south: number,
-  east: number,
-  north: number,
-  ellipsoid: Ellipsoid = getActiveEllipsoid(),
-): number {
-  const a = ellipsoid.semiMajorAxisMeters;
-  const f = ellipsoid.inverseFlattening ? 1 / ellipsoid.inverseFlattening : 0;
-  const b = a * (1 - f);
-  const e2 = f * (2 - f);
-  const e = Math.sqrt(Math.abs(e2));
-  const zone = (lat: number): number => {
-    const s = Math.sin(Math.max(-90, Math.min(90, lat)) * DEG_TO_RAD);
-    if (e === 0) return s;
-    const tail = e2 > 0 ? Math.atanh(e * s) : Math.atan(e * s);
-    return s / (2 * (1 - e2 * s * s)) + tail / (2 * e);
-  };
-  // A negative span crosses the antimeridian; wrapping it into [0°, 360°)
-  // also keeps unwrapped longitudes such as 200 to -200 from giving a
-  // negative area.
-  const span = east < west ? (((east - west) % 360) + 360) % 360 : east - west;
-  const dLon = Math.min(360, span) * DEG_TO_RAD;
-  return b * b * dLon * Math.abs(zone(north) - zone(south));
-}
+export { latLonBoxArea } from "./ellipsoids";
 
 /**
  * Whether a position is a usable lon/lat: both finite and |lat| <= 90°.

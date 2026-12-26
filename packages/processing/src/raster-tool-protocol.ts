@@ -113,6 +113,7 @@ export async function handleRasterToolRequest(
       request.parameters,
       {
         onProgress: (progress) => post({ type: "progress", progress }, []),
+        ellipsoidId: request.ellipsoidId,
         ...(request.stripRows !== undefined ? { stripRows: request.stripRows } : {}),
       },
     );

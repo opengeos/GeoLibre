@@ -1,4 +1,9 @@
-import { earthLengthToBody } from "@geolibre/core/worker-safe";
+import {
+  earthLengthToBody,
+  getActiveEllipsoid,
+  getEllipsoid,
+  type Ellipsoid,
+} from "@geolibre/core/worker-safe";
 import { fromArrayBuffer, writeArrayBuffer } from "geotiff";
 import type { FeatureCollection } from "geojson";
 import type { RasterToolId } from "./raster-tools";
@@ -449,7 +454,10 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
  * saturates at 90 degrees. The length of a degree is the active body's: a
  * lunar one is 3.7 times shorter than the Earth's.
  */
-function gradientResolutions(input: RasterData): {
+function gradientResolutions(
+  input: RasterData,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): {
   resX: number;
   resY: number;
 } {
@@ -477,7 +485,7 @@ function gradientResolutions(input: RasterData): {
   // Clamped so near-polar extents (cos -> 0) cannot collapse the east-west
   // denominators to zero; at the clamp the correction is meaningless anyway.
   const lonScale = Math.max(Math.cos((midLat * Math.PI) / 180), 1e-4);
-  const metersPerDegree = earthLengthToBody(METERS_PER_DEGREE_LAT);
+  const metersPerDegree = earthLengthToBody(METERS_PER_DEGREE_LAT, ellipsoid);
   return {
     resX: input.resX * degreesPerUnit * metersPerDegree * lonScale,
     resY: input.resY * degreesPerUnit * metersPerDegree,
@@ -1051,6 +1059,7 @@ export function runRasterToolClient(
   input: RasterData,
   parameters: Record<string, unknown>,
   additionalInputs?: Record<string, RasterData>,
+  ellipsoid?: Ellipsoid,
 ): ClientRasterResult {
   const messages: string[] = [
     `Loaded raster: ${input.width}×${input.height}, ${input.bands.length} band(s).`,
@@ -1072,20 +1081,28 @@ export function runRasterToolClient(
   let raster: RasterData;
   switch (toolId) {
     case "hillshade":
-      raster = hillshade(input, {
-        azimuth: num("azimuth", 315),
-        altitude: num("altitude", 45),
-        z_factor: num("z_factor", 1),
-      });
+      raster = hillshade(
+        input,
+        {
+          azimuth: num("azimuth", 315),
+          altitude: num("altitude", 45),
+          z_factor: num("z_factor", 1),
+        },
+        ellipsoid ? gradientResolutions(input, ellipsoid) : undefined,
+      );
       break;
     case "slope":
-      raster = slope(input, {
-        units: (parameters.units as "degrees" | "percent") ?? "degrees",
-        z_factor: num("z_factor", 1),
-      });
+      raster = slope(
+        input,
+        {
+          units: (parameters.units as "degrees" | "percent") ?? "degrees",
+          z_factor: num("z_factor", 1),
+        },
+        ellipsoid ? gradientResolutions(input, ellipsoid) : undefined,
+      );
       break;
     case "aspect":
-      raster = aspect(input);
+      raster = aspect(input, ellipsoid ? gradientResolutions(input, ellipsoid) : undefined);
       break;
     case "clip-extent":
       raster = clipByExtent(input, {
@@ -1289,6 +1306,8 @@ export interface StripStreamedRasterOptions {
    * single-raster tools, so passing non-empty secondary rasters throws.
    */
   rasters?: Record<string, RasterData>;
+  /** Planetary body id captured for this run (defaults to the active body). */
+  ellipsoidId?: string;
 }
 
 const MAX_STRIP_BLOCK_CACHE_BYTES = 64 * 1024 * 1024;
@@ -1370,6 +1389,8 @@ export async function runRasterToolStripStreamed(
   parameters: Record<string, unknown>,
   options: StripStreamedRasterOptions = {},
 ): Promise<Extract<ClientToolResult, { kind: "raster" }>> {
+  const ellipsoid =
+    options.ellipsoidId !== undefined ? getEllipsoid(options.ellipsoidId) : getActiveEllipsoid();
   const hasSecondaryRasters = Boolean(options.rasters && Object.keys(options.rasters).length > 0);
   if (!supportsStripStreamedRaster(toolId, hasSecondaryRasters)) {
     throw new Error(
@@ -1493,7 +1514,7 @@ export async function runRasterToolStripStreamed(
     case "hillshade":
       samples = [0];
       haloRows = 1;
-      resolvedTerrainRes = gradientResolutions(fullMetaGrid);
+      resolvedTerrainRes = gradientResolutions(fullMetaGrid, ellipsoid);
       hsAzimuth = num("azimuth", 315);
       hsAltitude = num("altitude", 45);
       hsZFactor = num("z_factor", 1);
@@ -1501,14 +1522,14 @@ export async function runRasterToolStripStreamed(
     case "slope":
       samples = [0];
       haloRows = 1;
-      resolvedTerrainRes = gradientResolutions(fullMetaGrid);
+      resolvedTerrainRes = gradientResolutions(fullMetaGrid, ellipsoid);
       slopeUnits = (parameters.units as "degrees" | "percent") ?? "degrees";
       slopeZFactor = num("z_factor", 1);
       break;
     case "aspect":
       samples = [0];
       haloRows = 1;
-      resolvedTerrainRes = gradientResolutions(fullMetaGrid);
+      resolvedTerrainRes = gradientResolutions(fullMetaGrid, ellipsoid);
       break;
     case "reclassify": {
       const band1 = num("band", 1);
@@ -1842,6 +1863,8 @@ export interface ClientToolRunOptions {
   onProgress?: (progress: ClientToolProgress) => void;
   /** Number of output rows per strip when streaming raw GeoTIFF bytes. */
   stripRows?: number;
+  /** Planetary body id captured for this run (defaults to the active body). */
+  ellipsoidId?: string;
 }
 
 /**
@@ -1866,12 +1889,15 @@ export async function runRasterToolClientAsync(
   parameters: Record<string, unknown>,
   options: ClientToolRunOptions = {},
 ): Promise<ClientToolResult> {
+  const ellipsoid =
+    options.ellipsoidId !== undefined ? getEllipsoid(options.ellipsoidId) : getActiveEllipsoid();
   if (!inputs.raster && inputs.primaryBytes) {
     const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
     if (supportsStripStreamedRaster(toolId, hasSecondaries)) {
       return runRasterToolStripStreamed(toolId, inputs.primaryBytes, parameters, {
         onProgress: options.onProgress,
         stripRows: options.stripRows,
+        ellipsoidId: ellipsoid.id,
       });
     }
     const decoded = await readRasterData(inputs.primaryBytes);
@@ -1883,6 +1909,7 @@ export async function runRasterToolClientAsync(
       requireRaster(inputs, toolId),
       parameters,
       inputs.rasters,
+      ellipsoid,
     );
     return { kind: "raster", raster, bytes, messages, detailMessages };
   }
@@ -2096,7 +2123,7 @@ export async function runRasterToolClientAsync(
           // The projection's own area distortion, via its inverse.
           try {
             const inverse = await crsTransform(definition, "EPSG:4326");
-            const projected = projectedAreaScale(existing, inverse, metersPerUnit);
+            const projected = projectedAreaScale(existing, inverse, metersPerUnit, ellipsoid);
             areaScale = projected.scaleAt;
             if (projected.failedNodes > 0) {
               extra.push(
@@ -2131,7 +2158,14 @@ export async function runRasterToolClientAsync(
           );
         }
       }
-      const out = cutFill(existing, surface, p as CutFillParams, metersPerUnit, areaScale);
+      const out = cutFill(
+        existing,
+        surface,
+        p as CutFillParams,
+        metersPerUnit,
+        areaScale,
+        ellipsoid,
+      );
       return {
         ...rasterResult(out.raster, [...extra, ...out.messages]),
         cutFill: out.summary,

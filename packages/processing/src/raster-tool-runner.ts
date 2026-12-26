@@ -52,6 +52,7 @@ async function runInline(
   inputs: ClientToolInputs,
   parameters: Record<string, unknown>,
   options: RasterToolBackgroundOptions,
+  ellipsoidId: string,
 ): Promise<ClientToolResult> {
   if (!inputs.raster && inputs.primaryBytes) {
     const hasSecondaries = Boolean(inputs.rasters && Object.keys(inputs.rasters).length > 0);
@@ -60,6 +61,7 @@ async function runInline(
         onProgress: options.onProgress,
         signal: options.signal,
         stripRows: options.stripRows,
+        ellipsoidId,
       });
       if (options.signal?.aborted) throw aborted();
       return result;
@@ -68,6 +70,7 @@ async function runInline(
   const result = await runRasterToolClientAsync(toolId, inputs, parameters, {
     onProgress: options.onProgress,
     stripRows: options.stripRows,
+    ellipsoidId,
   });
   if (options.signal?.aborted) throw aborted();
   return result;
@@ -119,14 +122,16 @@ export function runRasterToolInBackground(
 ): Promise<ClientToolResult> {
   const { signal, onProgress } = options;
   if (signal?.aborted) return Promise.reject(aborted());
-  if (typeof Worker === "undefined") return runInline(toolId, inputs, parameters, options);
+  const ellipsoidId = getActiveEllipsoid().id;
+  if (typeof Worker === "undefined") {
+    return runInline(toolId, inputs, parameters, options, ellipsoidId);
+  }
   let worker: Worker;
   try {
     worker = spawnWorker();
   } catch {
-    return runInline(toolId, inputs, parameters, options);
+    return runInline(toolId, inputs, parameters, options, ellipsoidId);
   }
-  const ellipsoidId = getActiveEllipsoid().id;
   return new Promise<ClientToolResult>((resolve, reject) => {
     let settled = false;
     const settle = (fn: () => void) => {
@@ -142,7 +147,7 @@ export function runRasterToolInBackground(
     // (and the bands transferred) once the worker reports it has loaded.
     const fallBackInline = () =>
       settle(() => {
-        runInline(toolId, inputs, parameters, options).then(resolve, reject);
+        runInline(toolId, inputs, parameters, options, ellipsoidId).then(resolve, reject);
       });
     let posted = false;
     worker.addEventListener("message", (event: MessageEvent<RasterToolWorkerMessage>) => {

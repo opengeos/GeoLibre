@@ -251,6 +251,69 @@ describe("runRasterToolInBackground", () => {
     }
   });
 
+  it("keeps the dispatched body on inline fallback and raw-byte streaming", async () => {
+    const step = 0.001 * (Math.PI / 180) * 1_737_400;
+    const lunarRamp = (): RasterData => ({
+      bands: [Float32Array.from([0, 1, 2, 0, 1, 2, 0, 1, 2], (column) => column * step)],
+      width: 3,
+      height: 3,
+      originX: 10,
+      originY: 0.0015,
+      resX: 0.001,
+      resY: 0.001,
+      nodata: null,
+      geoKeys: { GTModelTypeGeoKey: 2, GeographicTypeGeoKey: 4326 },
+    });
+
+    class FailingLoadWorker {
+      listeners = new Map<string, (event: unknown) => void>();
+      constructor() {
+        setTimeout(() => this.listeners.get("error")?.({ message: "blocked" }), 0);
+      }
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        this.listeners.set(type, listener);
+      }
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {}
+    }
+
+    try {
+      // 1. Worker fails to load after the active body changes to Earth.
+      globalThis.Worker = FailingLoadWorker as unknown as typeof Worker;
+      setActiveEllipsoidId("moon");
+      const fallbackPromise = runRasterToolInBackground(
+        "slope",
+        { raster: lunarRamp() },
+        { units: "degrees" },
+      );
+      setActiveEllipsoidId("earth");
+      const fallbackRun = await fallbackPromise;
+      if (fallbackRun.kind !== "raster") throw new Error("expected a raster result");
+      assert.ok(
+        Math.abs(fallbackRun.raster.bands[0][4] - 45) < 0.1,
+        `fallback slope ${fallbackRun.raster.bands[0][4]} degrees`,
+      );
+
+      // 2. No-Worker raw-byte strip-streamed path observes a body change during async decode.
+      delete (globalThis as { Worker?: typeof Worker }).Worker;
+      const bytes = writeRasterBands(lunarRamp());
+      setActiveEllipsoidId("moon");
+      const streamedPromise = runRasterToolFromBytesInBackground("slope", bytes, {
+        units: "degrees",
+      });
+      setActiveEllipsoidId("earth");
+      const streamedRun = await streamedPromise;
+      if (streamedRun.kind !== "raster") throw new Error("expected a raster result");
+      assert.ok(
+        Math.abs(streamedRun.raster.bands[0][4] - 45) < 0.1,
+        `streamed slope ${streamedRun.raster.bands[0][4]} degrees`,
+      );
+    } finally {
+      setActiveEllipsoidId("earth");
+    }
+  });
+
   it("runs inline where there is no Worker, with the direct call's result", async () => {
     delete (globalThis as { Worker?: typeof Worker }).Worker;
     const direct = await runRasterToolClientAsync("hillshade", { raster: dem() }, {});
