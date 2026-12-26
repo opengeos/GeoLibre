@@ -112,6 +112,28 @@ test("a tool removed while the SDK loads does not run", async () => {
   assert.equal(ran, false);
 });
 
+test("a tool cancelled before or while the SDK loads does not run", async () => {
+  let ran = false;
+  registerAssistantToolSpec(
+    spec(() => (ran = true)),
+    "test",
+  );
+  const [registered] = listAssistantTools();
+
+  // Aborted before invocation starts.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(run(registered, {}, preAborted.signal), /cancelled before it started/);
+  assert.equal(ran, false);
+
+  // Aborted synchronously while the async SDK load is pending.
+  const midLoad = new AbortController();
+  const pending = run(registered, {}, midLoad.signal);
+  midLoad.abort();
+  await assert.rejects(pending, /cancelled before it started/);
+  assert.equal(ran, false);
+});
+
 test("scoped names cannot collide across ambiguous owner/name joins", () => {
   registerAssistantToolSpec({ ...spec(), name: "c" }, "a_b");
   registerAssistantToolSpec({ ...spec(), name: "b_c" }, "a");

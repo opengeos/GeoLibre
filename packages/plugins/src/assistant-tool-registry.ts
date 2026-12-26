@@ -71,9 +71,16 @@ function registerScopedTool(
     description: original.description,
     toolSpec: { ...original.toolSpec, name },
     async *stream(context: ToolContext) {
+      if (context.cancelSignal?.aborted) {
+        throw new Error(`Assistant tool ${name} was cancelled before it started.`);
+      }
       const loaded = await load();
-      if (registry.get(name) !== entry)
+      if (registry.get(name) !== entry) {
         throw new Error(`Assistant tool ${name} is no longer registered.`);
+      }
+      if (context.cancelSignal?.aborted) {
+        throw new Error(`Assistant tool ${name} was cancelled before it started.`);
+      }
       return yield* loaded.stream({
         ...context,
         toolUse: { ...context.toolUse, name: original.name },
@@ -97,7 +104,8 @@ export function registerAssistantToolSpec(
   spec: AssistantToolSpec,
   ownerPluginId?: string,
 ): () => void {
-  // The SDK's own default for a tool without a schema, so listing tools needs no SDK.
+  // Mirrors the pinned @strands-agents/sdk default for a tool without a schema
+  // so listing tools needs no SDK; guarded by tests/assistant-tool-registry.test.ts.
   const inputSchema = spec.inputSchema ?? {
     type: "object",
     properties: {},
@@ -106,8 +114,8 @@ export function registerAssistantToolSpec(
   const { name, description } = spec;
   let sdkTool: Promise<Tool> | undefined;
   const loadTool = () =>
-    (sdkTool ??= import("@strands-agents/sdk").then(
-      ({ tool }) =>
+    (sdkTool ??= import("@strands-agents/sdk")
+      .then(({ tool }) =>
         tool({
           name,
           description,
@@ -124,12 +132,12 @@ export function registerAssistantToolSpec(
             return (result === undefined ? null : result) as JSONValue;
           },
         }),
-      (error) => {
-        // A failed load must not stay the answer of every later call.
+      )
+      .catch((error) => {
+        // A failed load or tool build must not stay the answer of every later call.
         sdkTool = undefined;
         throw error;
-      },
-    ));
+      }));
   return registerScopedTool(
     { name, description, toolSpec: { name, description, inputSchema } },
     loadTool,

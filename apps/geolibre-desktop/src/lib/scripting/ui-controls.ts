@@ -65,6 +65,8 @@ export interface ScriptMapControlDetail {
  * `geolibre:ready` can find none.
  */
 const scriptMapControls = new Map<ScriptableMapControl, boolean>();
+/** Bumped each time the user toggles a map control, so pending async restores skip it. */
+const userMapControlVersions = new Map<ScriptableMapControl, number>();
 
 /**
  * Record a script's desired visibility for a built-in map control.
@@ -97,7 +99,19 @@ export function getScriptMapControls(): readonly (readonly [ScriptableMapControl
  *   logo).
  */
 export function forgetScriptMapControl(control: BuiltInMapControl): void {
-  if (isScriptableMapControl(control)) scriptMapControls.delete(control);
+  if (!isScriptableMapControl(control)) return;
+  scriptMapControls.delete(control);
+  userMapControlVersions.set(control, (userMapControlVersions.get(control) ?? 0) + 1);
+}
+
+/**
+ * Revision count of explicit user toggles for one built-in map control.
+ *
+ * @param control - The scriptable map control to inspect.
+ * @returns How many times the user toggled it since the last reset.
+ */
+export function getUserMapControlVersion(control: ScriptableMapControl): number {
+  return userMapControlVersions.get(control) ?? 0;
 }
 
 /**
@@ -108,6 +122,7 @@ export function forgetScriptMapControl(control: BuiltInMapControl): void {
  */
 export function clearScriptMapControls(): void {
   scriptMapControls.clear();
+  userMapControlVersions.clear();
 }
 
 /**

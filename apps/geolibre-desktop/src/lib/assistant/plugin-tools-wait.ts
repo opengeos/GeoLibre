@@ -1,5 +1,5 @@
-// Apart from plugin-activation.ts, which brings the assistant SDK: the live relay
-// waits for a plugin's tools too, and it starts with the app (issue #4110).
+// Kept apart from plugin-activation.ts, which imports the assistant SDK.
+// The live relay also waits for plugin tools, and it starts with the app (issue #4110).
 import type { AssistantToolEntry } from "@geolibre/plugins/assistant-tool-registry";
 
 /** How long to wait for a plugin that registers its tools after a deferred mount. */

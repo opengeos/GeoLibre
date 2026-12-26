@@ -348,12 +348,13 @@ export function clearLayerGeometryEditedFlag(
   }));
 }
 
-/** Queue-and-sync with the built-in backends registered (they load lazily elsewhere). */
+/** Queue-and-sync with the built-in backends registered (loaded dynamically off the first view). */
 const defaultSaveOutbox: typeof saveThroughOutbox = async (input, t, outboxDeps) => {
   try {
     (await import("./edit-sync/register-backends")).ensureEditSyncBackends();
   } catch (error) {
-    // The edits are queued all the same, and sync once the backends load.
+    // Edits are still queued in the outbox so nothing is lost; if the backend
+    // chunk failed to load in this session, they wait for the next app start.
     console.warn("[GeoLibre] could not load the edit sync backends", error);
   }
   return saveThroughOutbox(input, t, outboxDeps);
