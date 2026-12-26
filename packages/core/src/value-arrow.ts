@@ -104,7 +104,7 @@ export function valueArrowRotation(settings: ValueArrowSettings, value: number):
   }
 }
 
-/** Width of the light edge around an arrow, which keeps it legible on any map. */
+/** Width of the light edge around an arrow, which keeps it legible on any map or legend. */
 export const VALUE_ARROW_EDGE = 1;
 export const VALUE_ARROW_EDGE_COLOR = "rgba(255,255,255,0.9)";
 
@@ -142,16 +142,16 @@ export function valueArrowOutline(length: number, width: number): [number, numbe
 }
 
 /**
- * One arrow as an SVG image, for legends and for maps that take an image URL.
+ * One arrow with its light edge as an SVG image, for legends and for maps that take an image URL.
  *
  * @param length - Tail to tip, in pixels.
  * @param width - Shaft width in pixels.
  * @param color - Fill color.
  * @param rotation - Degrees clockwise from up.
- * @param onMap - Whether to add the light edge and put the tail in the middle
- *   of the image, for a map that places and turns an image by its middle.
- *   Otherwise the image is `length` pixels square, with just the arrow in it.
- * @returns The SVG markup.
+ * @param onMap - Whether to put the tail in the middle of the image, for a map
+ *   that places and turns an image by its middle. Otherwise the arrow fills it.
+ * @returns The SVG markup of a square image: `length` pixels, or twice that on a
+ *   map, and the edge on each side.
  */
 export function valueArrowSvg(
   length: number,
@@ -160,16 +160,15 @@ export function valueArrowSvg(
   rotation: number,
   onMap = false,
 ): string {
-  const side = onMap ? 2 * (length + VALUE_ARROW_EDGE) : length;
+  const side = (onMap ? 2 : 1) * length + 2 * VALUE_ARROW_EDGE;
   const points = valueArrowOutline(length, width)
     .map(([x, y]) => `${x},${onMap ? y : y + length / 2}`)
     .join(" ");
-  const edge = onMap
-    ? ` stroke="${VALUE_ARROW_EDGE_COLOR}" stroke-width="${2 * VALUE_ARROW_EDGE}" stroke-linejoin="round" paint-order="stroke"`
-    : "";
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" ` +
     `viewBox="${-side / 2} ${-side / 2} ${side} ${side}">` +
-    `<polygon transform="rotate(${rotation})" points="${points}" fill="${color}"${edge}/></svg>`
+    `<polygon transform="rotate(${rotation})" points="${points}" fill="${color}" ` +
+    `stroke="${VALUE_ARROW_EDGE_COLOR}" stroke-width="${2 * VALUE_ARROW_EDGE}" ` +
+    `stroke-linejoin="round" paint-order="stroke"/></svg>`
   );
 }

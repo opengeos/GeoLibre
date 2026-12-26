@@ -1,3 +1,4 @@
+import { createEmptyProject } from "@geolibre/core";
 import { expect, test } from "./test";
 import { layerRow, readFixture } from "./helpers";
 import { DESKTOP_SETTINGS_STORAGE_KEY } from "../apps/geolibre-desktop/src/lib/storage-keys";
@@ -155,6 +156,28 @@ test("ArcGIS renderer draws the project basemap, a dropped GeoJSON layer and ide
   );
   await expect(page.locator("[data-testid=arcgis-canvas] [role=alert]")).toHaveCount(0);
 });
+
+for (const projection of ["globe", "mercator"] as const) {
+  test(`ArcGIS reports its extent when a project opens on it (${projection})`, async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(120_000);
+    const project = createEmptyProject();
+    project.primaryRenderer = "arcgis";
+    project.preferences.map.projection = projection;
+    await page.route(
+      (url) => url.pathname === "/on-arcgis.geolibre.json",
+      (route) => route.fulfill({ json: project }),
+    );
+    await page.goto(`/?project=${baseURL}/on-arcgis.geolibre.json`);
+    await expect(page.getByTestId("arcgis-canvas")).toHaveAttribute("aria-busy", "false", {
+      timeout: 60_000,
+    });
+    // Before the map moves: a dash stands there until a map has reported one.
+    await expect(page.getByText(/^BBox: -?\d/)).toBeVisible();
+  });
+}
 
 for (const keyed of [false, true]) {
   test(`ArcGIS place search navigates to coordinates and H3 cells ${keyed ? "with" : "without"} an API key`, async ({

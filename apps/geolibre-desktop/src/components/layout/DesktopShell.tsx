@@ -181,6 +181,7 @@ import { useTileProtocols } from "../../hooks/desktop-shell/useTileProtocols";
 import { useTranslatedPluginLabels } from "../../hooks/desktop-shell/useTranslatedPluginLabels";
 import { useViewerPluginGuard } from "../../hooks/desktop-shell/useViewerPluginGuard";
 import { useReactiveDataflow } from "../../hooks/desktop-shell/useReactiveDataflow";
+import { useDynamicalArrows } from "../../hooks/desktop-shell/useDynamicalArrows";
 import { useWarehousePushdown } from "../../hooks/desktop-shell/useWarehousePushdown";
 
 interface DesktopShellProps {
@@ -306,6 +307,7 @@ export function DesktopShell({
     getGeometryEditTargetLayerId,
   );
   const [mapReadyGeneration, setMapReadyGeneration] = useState(0);
+  useDynamicalArrows(mapControllerRef, mapReadyGeneration);
   const { clearDropMessageLater, setCrsWarning, setDropError, setDropMessage } = useDropStatus();
   useUrlLoadErrorNotices(projectUrlLoadState?.error, dataUrlLoadState?.error);
   const mapAreaRef = useRef<HTMLElement>(null);

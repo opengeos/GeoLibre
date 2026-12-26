@@ -145,9 +145,10 @@ What it works on, and where it stops:
   are left out. Other downloads that stop early, such as an ArcGIS layer added
   with a feature limit, are not marked as partial, so they are searched
   without the note.
-- An ArcGIS feature layer that loads by viewport, and a cloud warehouse layer
-  set to re-query when the map viewport changes, are not searched: they hold
-  only the features in view, and those change as the map moves.
+- An ArcGIS feature layer that loads by viewport, a cloud warehouse layer set
+  to re-query when the map viewport changes, and a layer of wind arrows are not
+  searched: they hold only the features in view, and those change as the map
+  moves.
 - On a large layer that GeoLibre keeps only in its packed form (a dropped file
   of more than 50,000 features, for example), the results are listed and
   selected and a click still zooms to one, but the map does not draw a

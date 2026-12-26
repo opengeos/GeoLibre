@@ -112,7 +112,8 @@ test("draws an arrow by each feature's value, as long as the legend says", async
   const arrows = legend.locator("img");
   await expect(arrows).toHaveCount(4);
   const lengths = await arrows.evaluateAll((images) => images.map((image) => image.clientWidth));
-  expect(lengths).toEqual([48, 24, 24, 48]);
+  // As long as on the map, and a pixel of light edge at each end.
+  expect(lengths).toEqual([50, 26, 26, 50]);
 
   // A larger scale shortens every arrow.
   await page.getByLabel("Longest at value", { exact: true }).fill("200");
