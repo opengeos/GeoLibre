@@ -1,8 +1,8 @@
 # Video Tutorials
 
 Recorded walkthroughs of GeoLibre, oldest first — start at the top for a
-guided tour, or jump to the one that matches your task. Every video is part
-of the [GeoLibre playlist](https://www.youtube.com/playlist?list=PLAxJ4-o7ZoPf3nB7t3RKjQoYKvvswLdWL)
+guided tour, or jump to the one that matches your task. Every full-length
+video is part of the [GeoLibre playlist](https://www.youtube.com/playlist?list=PLAxJ4-o7ZoPf3nB7t3RKjQoYKvvswLdWL)
 on the Open Geospatial Solutions channel — subscribe there to catch new ones.
 
 For written, step-by-step versions of the same workflows, see the
@@ -51,6 +51,15 @@ Related: [Getting Started](../getting-started.md) ·
     - Connecting to DuckDB
     - Map controls: scale, terrain, search, color bar, legend, measurement, bookmarks, minimap
     - Plugins, sharing projects, tokens, and map-only embed links
+
+## Short tutorials
+
+Looking for one specific task? [GeoLibre Tutorials](https://tutorials.geolibre.app)
+has short videos of about a minute each, from a first map to adding data and
+styling layers. Each one has its own page listing the steps. They are published
+on the [TerraPipe](https://www.youtube.com/@TerraPipe) channel.
+
+[Browse the short tutorials](https://tutorials.geolibre.app){ .md-button }
 
 ## Geoprocessing in the Browser: 700+ Free GIS Tools in GeoLibre, Zero Install
 
