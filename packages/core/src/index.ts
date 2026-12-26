@@ -109,6 +109,7 @@ export {
 } from "./storymap-io";
 export {
   clearHistory,
+  runQuietly,
   withoutHistory,
   canRedoProjectRestore,
   canUndoProjectRestore,

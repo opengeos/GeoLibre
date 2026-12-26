@@ -1099,6 +1099,20 @@ export function withoutHistory(change: () => void): void {
 }
 
 /**
+ * Apply a store change that is no edit, such as features loading in behind a
+ * project: without an undo step (see {@link withoutHistory}), and without
+ * making an unchanged project count as changed.
+ *
+ * @param change - The store updates to apply.
+ */
+export function runQuietly(change: () => void): void {
+  const { isDirty } = boundStore().getState();
+  withoutHistory(change);
+  // In the same turn, so nothing renders with it set.
+  if (!isDirty) boundStore().setState({ isDirty: false });
+}
+
+/**
  * Rewrite the basemap recorded in every undo/redo snapshot from `from` to `to`.
  *
  * Used when the user accepts a regional basemap a loaded project asked for:

@@ -1,6 +1,7 @@
 import {
   hasPathTraversal,
   isAttributeTableLayer,
+  runQuietly,
   useAppStore,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -82,9 +83,10 @@ export function selectLocalFileLayersToReload(
 /**
  * Re-reads desktop local-file GeoJSON layers (drag-dropped or Add Data imports)
  * from their absolute `sourcePath` when a project is reopened, repopulating the
- * `geojson` that was stripped on save. Each source file is read once; a layer
- * whose file can no longer be read (moved or deleted) is removed with a console
- * notice. A no-op off the desktop host (the web cannot read a filesystem path).
+ * `geojson` that was stripped on save. That is part of opening the project, not
+ * an edit. Each source file is read once; a layer whose file can no longer be
+ * read (moved or deleted) is removed with a console notice. A no-op off the
+ * desktop host (the web cannot read a filesystem path).
  */
 export async function restoreLocalFileLayers(
   options?: RestoreLocalFileLayersOptions,
@@ -126,7 +128,7 @@ export async function restoreLocalFileLayers(
         const { geojson, truncated } = await readTableLayerFeatures(path, sourceLayer);
         for (const layer of tables) {
           if (!isStillWaiting(layer.id, path, sourceLayer)) continue;
-          useAppStore.getState().updateLayer(layer.id, { geojson });
+          runQuietly(() => useAppStore.getState().updateLayer(layer.id, { geojson }));
           // A list cut short looks complete in the attribute table and in the
           // dropdowns that read it, so say that it is not.
           if (truncated) {
@@ -152,7 +154,8 @@ export async function restoreLocalFileLayers(
         // or detached from the file by a capture that now owns its features.
         // Committing the read would overwrite that newer state.
         if (!isStillWaiting(layer.id, path, sourceLayer)) continue;
-        useAppStore.getState().updateLayer(layer.id, { geojson: features.get(layer.id) });
+        const geojson = features.get(layer.id);
+        runQuietly(() => useAppStore.getState().updateLayer(layer.id, { geojson }));
       }
     } catch (error) {
       console.warn(`[GeoLibre] Could not reload local layer(s) from "${path}".`, error);

@@ -60,6 +60,7 @@ export {
   canRedoProjectRestore,
   canUndoProjectRestore,
   clearHistory,
+  runQuietly,
   withoutHistory,
   notifyHistoryDelegateChanged,
   redo,

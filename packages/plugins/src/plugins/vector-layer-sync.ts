@@ -15,7 +15,7 @@ import {
   useAppStore,
   documentLocale,
   resolveLabelNumberLocale,
-  withoutHistory,
+  runQuietly,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import type { PropertyValueSpecification } from "maplibre-gl";
@@ -396,17 +396,6 @@ function isAdoptableCollection(value: FeatureCollection | null): value is Featur
   }
   if (value.features.length > VECTOR_ADOPTION_MAX_FEATURES) return false;
   return !value.features.some((feature) => feature?.properties?.[KML_ICON_PROPERTY] != null);
-}
-
-/**
- * Runs a store write without an undo step of its own and with the dirty flag kept.
- *
- * @param callback - The store write.
- */
-function runQuietly(callback: () => void): void {
-  const wasDirty = useAppStore.getState().isDirty;
-  withoutHistory(callback);
-  if (!wasDirty) useAppStore.setState({ isDirty: false });
 }
 
 /**
