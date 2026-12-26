@@ -12,6 +12,7 @@ import "./lib/swipe-style";
 import { installGeocodingTokenProvider } from "./lib/geocoding-auth";
 import { DesktopShell } from "./components/layout/DesktopShell";
 import { NotificationRegion } from "./components/layout/NotificationRegion";
+import { PluginRecordingIndicator } from "./components/layout/PluginRecordingIndicator";
 import { OnboardingDialog } from "./components/layout/OnboardingDialog";
 import { RegionalBasemapPrompt } from "./components/layout/RegionalBasemapPrompt";
 import { UpdateNotificationModal } from "./components/layout/UpdateNotificationModal";
@@ -126,6 +127,7 @@ export default function App() {
         {/* Mounted once, outside the startup-restore branch, so a failure raised
           while the shell is unmounted still reaches the user. */}
         <NotificationRegion />
+        <PluginRecordingIndicator />
         <UpdateNotificationModal
           pending={pendingUpdate}
           onRemindLater={remindLater}

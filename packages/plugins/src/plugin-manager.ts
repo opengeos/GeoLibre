@@ -30,6 +30,8 @@ import type {
   GeoLibreFileHandler,
   GeoLibreFloatingPanelRegistration,
   GeoLibreMapControlPosition,
+  GeoLibreMapRecordingHandle,
+  GeoLibreMapRecordingOptions,
   GeoLibrePlugin,
   GeoLibreMenuContribution,
   GeoLibreRightPanelRegistration,
@@ -38,6 +40,8 @@ import type {
 } from "./types";
 
 const ownedMapProtocols = new Map<string, Set<() => void>>();
+/** The plugin behind each map recording that is starting or running. */
+const ownedMapRecordings = new Map<AbortController, string>();
 
 /**
  * Drop the host-side registrations a plugin owns once it stops being active
@@ -49,6 +53,7 @@ function releaseOwnedRegistrations(id: string): void {
   // First, before any panel `onClose` hook below can run plugin code: a
   // protocol or timeline registration from there belongs to a newer activation.
   for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
+  for (const [recording, owner] of ownedMapRecordings) if (owner === id) recording.abort();
   unsubscribeTimelineByOwner(id);
   releaseTimelineRangeByOwner(id);
   unregisterAssistantToolsByOwner(id);
@@ -1527,6 +1532,7 @@ function scopeAppToPlugin(
     !app.clearTimelineRange &&
     !app.setTimelineGranularity &&
     !app.setDeckLayers &&
+    !app.startMapRecording &&
     !app.registerMapProtocol
   )
     return app;
@@ -1611,6 +1617,35 @@ function scopeAppToPlugin(
     scoped.setDeckLayers = (layers) => {
       if (canAddControl?.() === false || isLive?.() === false) return;
       setLayersWithOwner(layers, pluginId);
+    };
+  }
+
+  if (app.startMapRecording) {
+    // Same host-side owner injection. The signal ends the recording when the
+    // plugin stops being active, also while it is still starting.
+    const startWithOwner = app.startMapRecording as (
+      options: GeoLibreMapRecordingOptions | undefined,
+      owner: { id: string; name: string; signal: AbortSignal },
+    ) => Promise<GeoLibreMapRecordingHandle>;
+    scoped.startMapRecording = async (options) => {
+      if (isLive?.() === false) {
+        throw new Error("Map recordings can only be started by an active plugin.");
+      }
+      const controller = new AbortController();
+      const release = () => void ownedMapRecordings.delete(controller);
+      ownedMapRecordings.set(controller, pluginId);
+      try {
+        const recording = await startWithOwner(options, {
+          id: pluginId,
+          name: pluginName ?? pluginId,
+          signal: controller.signal,
+        });
+        void recording.finished.then(release, release);
+        return recording;
+      } catch (error) {
+        release();
+        throw error;
+      }
     };
   }
 

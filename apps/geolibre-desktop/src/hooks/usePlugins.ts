@@ -155,6 +155,7 @@ import { pickZarrDirectory, zarrDirectoryPickerSupported } from "../lib/zarr-dir
 import { partitionProjectPluginManifestUrls } from "../lib/plugin-trust";
 import i18n from "../i18n";
 import { pluginCredentialHost } from "../lib/plugin-credentials";
+import { startPluginMapRecording } from "../lib/plugin-map-recording";
 import { setTimeSliderOpenedByBinding, shouldCloseTimeSliderDock } from "../lib/time-slider-dock";
 import { mergeStringLists } from "../lib/string-lists";
 import { saveBinaryFileWithFallback } from "../lib/tauri-io";
@@ -1440,6 +1441,7 @@ const appApiHost: AppApiHost = {
   clearTimelineRange,
   setTimelineGranularity,
   setPluginDeckLayers,
+  startPluginMapRecording,
   queryOvertureFeatures: queryOvertureFeaturesDeferred,
   registerRightPanel,
   unregisterRightPanel,

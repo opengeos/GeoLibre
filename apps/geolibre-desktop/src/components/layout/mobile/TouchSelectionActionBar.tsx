@@ -7,19 +7,10 @@ import {
   undoFeatureSelectionVertex,
 } from "@geolibre/map";
 import { Check, Undo2, X } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-
-function readFullscreenElement(): Element | null {
-  if (typeof document === "undefined") return null;
-  return (
-    document.fullscreenElement ??
-    (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ??
-    document.querySelector(".maplibregl-pseudo-fullscreen") ??
-    null
-  );
-}
+import { useFullscreenElement } from "../../../hooks/useFullscreenElement";
 
 /**
  * Floating touch action bar displayed over the map while a feature-selection
@@ -37,26 +28,7 @@ export function TouchSelectionActionBar() {
     getFeatureSelectionUiState,
     getFeatureSelectionUiState,
   );
-  const [fullscreenEl, setFullscreenEl] = useState<Element | null>(readFullscreenElement);
-
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const sync = () => setFullscreenEl(readFullscreenElement());
-    sync();
-    document.addEventListener("fullscreenchange", sync);
-    document.addEventListener("webkitfullscreenchange", sync);
-    const observer = typeof MutationObserver !== "undefined" ? new MutationObserver(sync) : null;
-    if (observer) {
-      for (const el of document.querySelectorAll(".maplibregl-map")) {
-        observer.observe(el, { attributes: true, attributeFilter: ["class"] });
-      }
-    }
-    return () => {
-      document.removeEventListener("fullscreenchange", sync);
-      document.removeEventListener("webkitfullscreenchange", sync);
-      observer?.disconnect();
-    };
-  }, [active]);
+  const fullscreenEl = useFullscreenElement(active);
 
   if (!active) return null;
 

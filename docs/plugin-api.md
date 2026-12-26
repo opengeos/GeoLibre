@@ -401,6 +401,16 @@ export interface GeoLibreAppAPI {
   getDeckGL?: () => Promise<GeoLibreDeckGL>;
   // This plugin's layers on the shared interleaved deck.gl overlay (see below).
   setDeckLayers?: (layers: import("@deck.gl/core").Layer[]) => void;
+  // Record the live map to a video (see "Recording the map" below).
+  startMapRecording?: (options?: {
+    fps?: number;
+    title?: string;
+    caption?: string;
+    maxSeconds?: number;
+  }) => Promise<{
+    stop: () => Promise<GeoLibreMapRecording>;
+    finished: Promise<GeoLibreMapRecording>;
+  }>;
   getProj4?: () => Promise<typeof Proj4>;
   // The host's own maplibre-gl-lidar module (see "Point cloud layers" below).
   getMaplibreGlLidar?: () => Promise<typeof import("maplibre-gl-lidar")>;
@@ -744,6 +754,27 @@ if (deck) {
 ```
 
 Each call replaces the plugin's previous list. Layers draw after the built-in producers, in the order given, are scoped to the calling plugin (one plugin cannot change another's), and are removed when the plugin deactivates. Do not create an interleaved `MapboxOverlay` of your own: deck.gl keeps one interleaved Deck per map, so a second overlay makes every other plugin's interleaved layers disappear (see #1149). Layer ids must be unique across the whole overlay (deck.gl matches layers by id alone), so prefix them with your plugin id; a layer whose id is already drawn by another plugin, by a built-in producer, or earlier in your own list is skipped with a warning. Where the renderer has no interleaved overlay (the ArcGIS 3D global view) the layers are kept but nothing is drawn.
+
+### Recording the map
+
+`app.startMapRecording(options)` records the live map to a video, with the same recorder as **Controls → Record video…**. It captures the map canvas, including layers drawn with `app.setDeckLayers`, but not HTML panels:
+
+```ts
+const recording = await app.startMapRecording?.({ title: "Morning peak", maxSeconds: 20 });
+if (recording) {
+  playMyAnimation(); // capture has begun
+  const { blob, extension } = await recording.finished; // or: await recording.stop()
+  await uploadSomewhere(blob, `peak.${extension}`);
+}
+```
+
+- **Options.** `fps` is 10 to 60 (default 30). `title` and `caption` are burned into the video. The recording stops by itself after `maxSeconds`: 60 by default, 1 to 120, because the video is held in memory (about 90 MB a minute).
+- **Ending.** A recording can end before the plugin calls `stop()`: after `maxSeconds`, when the user presses **Stop**, when the plugin deactivates, or when the map renderer changes. `finished` settles in every case: it resolves with the same `{ blob, mimeType, extension }` as `stop()` (which can still be called afterwards) when recording ends by any of those means, and both reject when recording fails partway, for example in the video encoder. The `blob` is empty when the recording ended before its first frame. The browser draws no frames in a hidden tab, so the picture stands still there while `maxSeconds` keeps running.
+- **Saving.** GeoLibre does not save the video; the plugin decides what to do with the `Blob`.
+- **Indicator.** While a plugin records, GeoLibre shows the plugin's name, the elapsed time, and a **Stop** button. The API has no option to hide it.
+- **One at a time.** The promise rejects while another recording runs, whether from a plugin or from the Record video dialog. It also rejects when the browser cannot record the map, when the recording is stopped before capture begins, and for a plugin that is not active.
+
+Sandboxed plugins do not have this method.
 
 ### Shared projection library
 

@@ -125,6 +125,14 @@ export class MapRecordingUnsupportedError extends Error {
   }
 }
 
+/** Raised when the map is already being recorded, by the dialog or by a plugin. */
+export class MapRecordingBusyError extends Error {
+  constructor(message = "The map is already being recorded.") {
+    super(message);
+    this.name = "MapRecordingBusyError";
+  }
+}
+
 /** The source rectangle to read from the canvas and the output frame size. */
 export interface CaptureRect {
   /** Source rectangle in device pixels, read from the base canvas. */
@@ -611,6 +619,9 @@ export interface MapRecording {
   extension: "mp4" | "webm";
 }
 
+/** Held from the call to {@link recordMapCanvas} until its take is complete. */
+let recordingInProgress = false;
+
 /**
  * Record the live map (whole viewport or a fixed screen rectangle) and resolve
  * with the encoded video.
@@ -620,10 +631,21 @@ export interface MapRecording {
  * returned.
  *
  * Throws {@link MapRecordingUnsupportedError} when the browser cannot record the
- * canvas, or a plain `Error` when the map canvas is unreadable / the region is
- * degenerate.
+ * canvas, {@link MapRecordingBusyError} while another recording runs (the
+ * Record Video dialog and plugins share this one lock), or a plain `Error` when
+ * the map canvas is unreadable / the region is degenerate.
  */
-export async function recordMapCanvas({
+export async function recordMapCanvas(options: RecordMapOptions): Promise<MapRecording> {
+  if (recordingInProgress) throw new MapRecordingBusyError();
+  recordingInProgress = true;
+  try {
+    return await captureMapCanvas(options);
+  } finally {
+    recordingInProgress = false;
+  }
+}
+
+async function captureMapCanvas({
   map,
   region,
   caption,
