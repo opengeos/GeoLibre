@@ -1082,13 +1082,14 @@ export const kernelDensityTool: ProcessingAlgorithm = {
     const poleward = Math.max(Math.abs(south), Math.abs(north));
     const padLon =
       poleward + padLat < 90
-        ? Math.asin(Math.sin(padLat * toRad) / Math.cos(poleward * toRad)) / toRad
+        ? Math.asin(Math.min(1, Math.sin(padLat * toRad) / Math.cos(poleward * toRad))) / toRad
         : 180;
     const minLon = west - padLon;
     const maxLon = Math.min(east + padLon, minLon + 360);
     const minLat = Math.max(south - padLat, -90);
     const maxLat = Math.min(north + padLat, 90);
-    // At the middle of the grid, which is below 90° also for a point on a pole.
+    // The middle latitude of the padded grid stays below 90° even for a point on a
+    // pole, so the cells get a finite width.
     const kmPerDegLon = kmPerDegLat * Math.cos(((minLat + maxLat) / 2) * toRad);
     const cellLon = cellSize / kmPerDegLon;
     const cellLat = cellSize / kmPerDegLat;
@@ -1689,7 +1690,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
         patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
         const cellWest = minLon + col * cellLon;
-        const cellEast = cellWest + cellLon;
+        const cellEast = Math.min(cellWest + cellLon, minLon + 360);
         const cellSouth = minLat + row * cellLat;
         const cellNorth = Math.min(cellSouth + cellLat, 90);
         cells.push(
