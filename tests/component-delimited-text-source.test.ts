@@ -238,6 +238,22 @@ describe("DelimitedTextSource", () => {
     assert.equal(nameInput().value, "Tide gauges");
   });
 
+  it("keeps a layer name typed while Add layer is still downloading", async () => {
+    let answer = (_response: Response) => {};
+    mockFetch(() => new Promise((resolve) => (answer = resolve)));
+    const { added } = renderSource();
+    fireEvent.change(urlInput(), { target: { value: SHEET_URL } });
+    fireEvent.change(select("Longitude field"), { target: { value: "lon" } });
+    fireEvent.change(select("Latitude field"), { target: { value: "lat" } });
+    addLayer();
+    // User types a custom name while the sheet is still downloading.
+    fireEvent.change(nameInput(), { target: { value: "Custom gauges" } });
+    answer(sheetCsv("Field stations", "station,lat,lon\nHarbour,53.5,9.9\n"));
+    await waitFor(() => assert.equal(added.length, 1));
+    assert.equal(added[0]!.name, "Custom gauges");
+    assert.equal(nameInput().value, "Custom gauges");
+  });
+
   it("stops reading a link that is replaced while it loads", async () => {
     const signals = new Map<string, AbortSignal>();
     mockFetch(

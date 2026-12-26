@@ -23,7 +23,7 @@ const READABLE_FORMATS = new Set(["csv", "xlsx"]);
  *
  * Any page of a sheet will do (edit, view, preview, published). The tab comes
  * from the link's `gid`; without one, Google answers with the first tab. A cell
- * range in the link is ignored, because it would cut off the header row.
+ * range in an editor link is ignored, because it would cut off the header row.
  *
  * @param link - Any URL, such as one pasted from the browser's address bar.
  * @returns The CSV address, the link itself when it already downloads the data,
@@ -55,6 +55,9 @@ export function googleSheetsCsvUrl(link: string): string | null {
     url.protocol = "https:";
     if (!/\bout:csv\b/.test(url.searchParams.get("tqx") ?? "")) {
       url.searchParams.set("tqx", "out:csv");
+    }
+    if (gid && !url.searchParams.has("gid") && !url.searchParams.has("sheet")) {
+      url.searchParams.set("gid", gid);
     }
     return url.href;
   }

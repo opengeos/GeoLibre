@@ -92,8 +92,8 @@ async function fetchGoogleSheet(url: string, init: RequestInit): Promise<Respons
  */
 async function redirectsElsewhere(url: string, init: RequestInit): Promise<boolean> {
   try {
-    await fetch(url, { ...init, redirect: "manual" });
-    return true;
+    const response = await fetch(url, { ...init, redirect: "manual" });
+    return response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
   } catch (error) {
     if (error instanceof TypeError) return false;
     throw error;
@@ -142,8 +142,9 @@ export async function refreshDelimitedTextLayer(
       throw error;
     },
   );
-  const text =
-    "text" in download ? download.text : storedWorksheet(download.worksheets, metadata).toCsv();
+  const worksheet = "text" in download ? undefined : storedWorksheet(download.worksheets, metadata);
+  const text = "text" in download ? download.text : worksheet!.toCsv();
+  const worksheetMetadata = worksheet ? { worksheet: worksheet.name } : {};
   if (!text.trim()) throw new Error(i18next.t("addData.delimitedText.errorDataMissing"));
   // A worksheet and Google's CSV have commas, even when the layer was first read
   // from the same sheet's tab-separated address.
@@ -162,7 +163,7 @@ export async function refreshDelimitedTextLayer(
     return {
       geojson: { type: "FeatureCollection", features: [] },
       featureCount: 0,
-      metadata: { fields, skippedRows: 0, totalRows: 0 },
+      metadata: { fields, skippedRows: 0, totalRows: 0, ...worksheetMetadata },
     };
   }
 
@@ -186,6 +187,7 @@ export async function refreshDelimitedTextLayer(
       fields: result.fields,
       skippedRows: result.skippedRows,
       totalRows: result.totalRows,
+      ...worksheetMetadata,
     },
   };
 }

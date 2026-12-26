@@ -116,8 +116,15 @@ export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }
   // picked file), so its result or error cannot overwrite what replaced it, and
   // when the form closes.
   const downloadRef = useRef<AbortController | null>(null);
+  // Tracks the latest column-retrieval request so an aborted request's finally
+  // block (e.g., StrictMode double-mount) cannot clear the loading flag early.
+  const columnRequestRef = useRef(0);
   // The layer name the form filled in last. Any other name was typed.
   const suggestedNameRef = useRef(defaultName);
+  // Kept in sync with `source.layerName` so async submits see names typed while
+  // downloading rather than the stale render closure.
+  const layerNameRef = useRef(source.layerName);
+  layerNameRef.current = source.layerName;
   // Google always sends commas, so the form's delimiter does not apply.
   const isGoogleSheet =
     delimitedTextMode === "url" && googleSheetsCsvUrl(delimitedTextUrl) !== null;
@@ -190,7 +197,8 @@ export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }
     suggestedNameRef.current = suggestion;
     const isTyped = (name: string) => name.trim() !== "" && name !== previous;
     source.setLayerName((current) => (isTyped(current) ? current : suggestion));
-    return isTyped(source.layerName) ? source.layerName.trim() : suggestion;
+    const latest = layerNameRef.current;
+    return isTyped(latest) ? latest.trim() : suggestion;
   };
 
   /** Reads the chosen file or URL as delimited text. */
@@ -225,6 +233,7 @@ export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }
       }
     }
 
+    downloadRef.current?.abort();
     downloadRef.current = new AbortController();
     const { signal } = downloadRef.current;
     // Checked again at the end, because opening a workbook outlasts an abort.
@@ -296,6 +305,7 @@ export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }
    *   rather than take the form's, for a source it was not chosen for.
    */
   const handleRetrieveDelimitedTextColumns = async ({ detectDelimiter = false } = {}) => {
+    const requestId = (columnRequestRef.current += 1);
     source.setError(null);
     setDelimitedTextColumnsStatus(null);
     setDelimitedTextColumnsError(null);
@@ -354,7 +364,7 @@ export function DelimitedTextSource({ initialUrl = "" }: { initialUrl?: string }
       );
       setDelimitedTextFields([]);
     } finally {
-      setIsRetrievingDelimitedTextColumns(false);
+      if (requestId === columnRequestRef.current) setIsRetrievingDelimitedTextColumns(false);
     }
   };
 

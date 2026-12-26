@@ -165,13 +165,42 @@ describe("startup layers", () => {
     assert.deepEqual(skipped, ["Shops"]);
     assert.equal(content.layers[0]?.geojson, undefined);
 
-    globalThis.fetch = async () => new Response("name,lat,lon\nHarbour,53.5,9.9\n");
+    globalThis.fetch = async () => new Response("name,lat,lon,level\nHarbour,53.5,9.9,4\n");
     useAppStore.getState().loadProject({ ...createEmptyProject(), layers: content.layers }, null);
     await fetchStartupLayerData(new Set(["stations"]));
-    assert.deepEqual(useAppStore.getState().layers[0]?.geojson?.features[0]?.geometry, {
+    const loaded = useAppStore.getState().layers[0];
+    assert.deepEqual(loaded?.geojson?.features[0]?.geometry, {
       type: "Point",
       coordinates: [9.9, 53.5],
     });
+    assert.deepEqual(loaded?.metadata.fields, ["name", "lat", "lon", "level"]);
+    assert.equal(loaded?.metadata.featureCount, 1);
+    assert.equal(loaded?.metadata.totalRows, 1);
+    assert.equal(loaded?.metadata.skippedRows, 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  it("drops a startup fetch when a newer refresh already populated the layer", async () => {
+    const bare = { ...fromUrl, geojson: undefined };
+    const newer = {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [10, 20] },
+          properties: { version: "newer" },
+        },
+      ],
+    };
+    useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [bare] }, null);
+    await fetchStartupLayerFeatures(
+      (entry) => !entry.geojson,
+      async () => {
+        useAppStore.getState().updateLayer(bare.id, { geojson: newer });
+        return features;
+      },
+    );
+    assert.deepEqual(useAppStore.getState().layers[0]?.geojson, newer);
   });
 
   it("drop a fetch that lands after the workspace changed", async () => {

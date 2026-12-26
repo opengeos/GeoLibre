@@ -84,6 +84,15 @@ describe("googleSheetsCsvUrl", () => {
       googleSheetsCsvUrl(`${SHEET}/gviz/tq?gid=42`),
       `${SHEET}/gviz/tq?gid=42&tqx=out%3Acsv`,
     );
+    assert.equal(
+      googleSheetsCsvUrl(`${SHEET}/gviz/tq#gid=42`),
+      `${SHEET}/gviz/tq?tqx=out%3Acsv&gid=42#gid=42`,
+    );
+    // An explicit `sheet` query parameter keeps precedence over a fragment `gid`.
+    assert.equal(
+      googleSheetsCsvUrl(`${SHEET}/gviz/tq?tqx=out:csv&sheet=Stations#gid=42`),
+      `${SHEET}/gviz/tq?tqx=out:csv&sheet=Stations#gid=42`,
+    );
   });
 
   it("leaves a link that already downloads the rows as it is", () => {

@@ -209,6 +209,13 @@ describe("downloadDelimitedText", () => {
       throw new TypeError("Failed to fetch");
     });
     await assert.rejects(downloadDelimitedText(SHEET_URL), /Could not reach Google Sheets\./);
+
+    // A non-redirect manual probe (e.g. transient glitch recovered on retry) is not a sharing error.
+    stubFetch(({ init }) => {
+      if (init.redirect !== "manual") throw new TypeError("Failed to fetch");
+      return new Response("ok", { status: 200 });
+    });
+    await assert.rejects(downloadDelimitedText(SHEET_URL), /Could not reach Google Sheets\./);
   });
 
   it("explains each way Google refuses a sheet", async () => {
@@ -402,6 +409,36 @@ describe("refreshing a delimited-text layer", () => {
     const unknown = { message: en.addData.delimitedText.worksheetUnknown };
     await assert.rejects(stationNames({ Notes, North, South }), unknown);
     await assert.rejects(stationNames({ Notes, Prices: [["code"], ["A"]] }), unknown);
+  });
+
+  it("retains the inferred worksheet name in refresh metadata, including header-only refreshes", async () => {
+    const url = "https://data.example.com/stations.xlsx";
+    const legacy = layer(url, { fields: ["name", "lat", "lon", "status"] });
+    stubFetch(() =>
+      workbook({
+        North: [
+          ["name", "lat", "lon", "status"],
+          ["Harbour", 1, 2, "ok"],
+        ],
+        South: [
+          ["name", "lat", "lon"],
+          ["Bridge", 3, 4],
+        ],
+      }),
+    );
+    const first = await refreshGeoJsonLayer(legacy);
+    assert.equal(first.metadata?.worksheet, "North");
+
+    // Header-only workbook refresh also retains the inferred worksheet name.
+    stubFetch(() =>
+      workbook({
+        North: [["name", "lat", "lon", "status"]],
+        South: [["name", "lat", "lon"]],
+      }),
+    );
+    const headerOnly = await refreshGeoJsonLayer(legacy);
+    assert.equal(headerOnly.featureCount, 0);
+    assert.equal(headerOnly.metadata?.worksheet, "North");
   });
 
   it("waits two minutes for a slow source, then says that it took too long", async () => {
