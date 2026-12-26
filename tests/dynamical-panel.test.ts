@@ -449,14 +449,12 @@ describe("Dynamical panel", () => {
     await found(() => (drawn.length === 2 && !addButton().disabled ? container : null));
     assert.deepEqual(drawn[1].clim, [-9, 9]);
 
-    // Typing an explicit range preserves that override across slice changes.
+    // Editing only Min keeps the manual Min while still resampling the auto-filled Max.
     const numberInputs = Array.from(container.querySelectorAll('input[type="number"]'));
     assert.equal(numberInputs.length, 2, "expected Min and Max inputs");
     const [minInput, maxInput] = numberInputs as HTMLInputElement[];
     minInput.value = "-5";
     minInput.dispatchEvent(new window.Event("input"));
-    maxInput.value = "5";
-    maxInput.dispatchEvent(new window.Event("input"));
 
     const previousButton = container.querySelector('button[aria-label="Previous Pressure level"]');
     assert.ok(previousButton instanceof window.HTMLButtonElement);
@@ -464,6 +462,16 @@ describe("Dynamical panel", () => {
     assert.equal(await sliderText("Pressure level"), "1000 hPa");
     addButton().click();
     await found(() => (drawn.length === 3 && !addButton().disabled ? container : null));
-    assert.deepEqual(drawn[2].clim, [-5, 5]);
+    assert.deepEqual(drawn[2].clim, [-5, 3]);
+    assert.equal(minInput.value, "-5");
+    assert.equal(maxInput.value, "3");
+
+    // Editing Max as well preserves both manual bounds across slice changes.
+    maxInput.value = "5";
+    maxInput.dispatchEvent(new window.Event("input"));
+    assert.equal(await sliderText("Pressure level", true), "500 hPa");
+    addButton().click();
+    await found(() => (drawn.length === 4 && !addButton().disabled ? container : null));
+    assert.deepEqual(drawn[3].clim, [-5, 5]);
   });
 });

@@ -163,8 +163,8 @@ interface PanelState {
   colormap: string | null;
   min: string;
   max: string;
-  /** Slice key that last auto-filled `min`/`max`, or null when defaults or the user set them. */
-  sampledRangeKey: string | null;
+  /** Slice key that last auto-filled each bound, or null when defaults or the user set it. */
+  sampledRangeKey: { min: string | null; max: string | null };
   aboutOpen: boolean;
   live: LiveLayer | null;
   /** The point a time series was read at; it carries over to other variables and datasets. */
@@ -179,7 +179,7 @@ function initialState(): PanelState {
     colormap: null,
     min: "",
     max: "",
-    sampledRangeKey: null,
+    sampledRangeKey: { min: null, max: null },
     aboutOpen: false,
     live: null,
     point: null,
@@ -1108,7 +1108,7 @@ function buildPanel(container: HTMLElement): () => void {
     state.colormap = style.colormap;
     state.min = style.clim ? String(style.clim[0]) : "";
     state.max = style.clim ? String(style.clim[1]) : "";
-    state.sampledRangeKey = null;
+    state.sampledRangeKey = { min: null, max: null };
     renderStyle();
   };
 
@@ -1143,6 +1143,7 @@ function buildPanel(container: HTMLElement): () => void {
       const wrap = element("div", CSS.slider);
       const head = element("div", CSS.sliderHead);
       const value = element("span", CSS.sliderValue);
+      // Named hook for panel tests so they do not depend on sibling DOM layout.
       value.setAttribute("data-axis-value", title);
       head.append(element("span", undefined, title), value);
       const range = element("input", CSS.range);
@@ -1378,10 +1379,10 @@ function buildPanel(container: HTMLElement): () => void {
   ): string =>
     [dataset.title, variable.longName, sliceLabel(sliceAxes, indices)].filter(Boolean).join(" · ");
 
-  const readRange = (): [number, number] | null => {
-    const min = state.min.trim() === "" ? Number.NaN : Number(state.min);
-    const max = state.max.trim() === "" ? Number.NaN : Number(state.max);
-    return Number.isFinite(min) && Number.isFinite(max) && max > min ? [min, max] : null;
+  const parseBound = (raw: string): number | null => {
+    if (raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
   };
 
   const sliceRangeKey = (
@@ -1417,14 +1418,21 @@ function buildPanel(container: HTMLElement): () => void {
       const store = await openRepository(dataset);
       const style = defaultVariableStyle(variable);
       const rangeKey = sliceRangeKey(dataset.id, variable.name, sliceAxes, indices);
-      const staleSample = state.sampledRangeKey !== null && state.sampledRangeKey !== rangeKey;
-      let clim = staleSample ? null : readRange();
+      const staleMin = state.sampledRangeKey.min !== null && state.sampledRangeKey.min !== rangeKey;
+      const staleMax = state.sampledRangeKey.max !== null && state.sampledRangeKey.max !== rangeKey;
+      const effectiveMin = staleMin ? null : parseBound(state.min);
+      const effectiveMax = staleMax ? null : parseBound(state.max);
+      let clim: [number, number] | null =
+        effectiveMin !== null && effectiveMax !== null && effectiveMax > effectiveMin
+          ? [effectiveMin, effectiveMax]
+          : null;
       if (!clim) {
         const minBefore = state.min;
         const maxBefore = state.max;
-        const sampledBefore = state.sampledRangeKey;
+        const sampledMinBefore = state.sampledRangeKey.min;
+        const sampledMaxBefore = state.sampledRangeKey.max;
         setStatus(tr("sampling", "Reading a sample to set the color range…"));
-        clim = await sampleClim(
+        const sampled = await sampleClim(
           dataset,
           variable,
           store,
@@ -1432,22 +1440,32 @@ function buildPanel(container: HTMLElement): () => void {
           indices,
           Boolean(style.diverging),
         );
-        const unchanged =
-          state.min === minBefore &&
-          state.max === maxBefore &&
-          state.sampledRangeKey === sampledBefore;
-        if (!disposed && stillChosen() && unchanged) {
-          if (clim) {
-            state.min = String(clim[0]);
-            state.max = String(clim[1]);
-            state.sampledRangeKey = rangeKey;
-            renderStyle();
-          } else if (staleSample) {
-            state.min = "";
-            state.max = "";
-            state.sampledRangeKey = null;
-            renderStyle();
+        if (sampled) {
+          const nextMin = effectiveMin ?? sampled[0];
+          const nextMax = effectiveMax ?? sampled[1];
+          clim = nextMax > nextMin ? [nextMin, nextMax] : sampled;
+        }
+        if (!disposed && stillChosen()) {
+          let changed = false;
+          if (
+            (staleMin || effectiveMin === null) &&
+            state.min === minBefore &&
+            state.sampledRangeKey.min === sampledMinBefore
+          ) {
+            state.min = clim ? String(clim[0]) : "";
+            state.sampledRangeKey.min = clim ? rangeKey : null;
+            changed = true;
           }
+          if (
+            (staleMax || effectiveMax === null) &&
+            state.max === maxBefore &&
+            state.sampledRangeKey.max === sampledMaxBefore
+          ) {
+            state.max = clim ? String(clim[1]) : "";
+            state.sampledRangeKey.max = clim ? rangeKey : null;
+            changed = true;
+          }
+          if (changed) renderStyle();
         }
       }
       const projected = projectedDimensions(dataset);
@@ -1823,11 +1841,11 @@ function buildPanel(container: HTMLElement): () => void {
   });
   minInput.addEventListener("input", () => {
     state.min = minInput.value;
-    state.sampledRangeKey = null;
+    state.sampledRangeKey.min = null;
   });
   maxInput.addEventListener("input", () => {
     state.max = maxInput.value;
-    state.sampledRangeKey = null;
+    state.sampledRangeKey.max = null;
   });
   addButton.addEventListener("click", () => void addLayer());
   // A renderer swap with the panel open moves the dataset onto or off the globe.
