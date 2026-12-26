@@ -836,6 +836,30 @@ describe("Dynamical panel", () => {
       );
     });
 
+    it("cancels an in-flight arrow add when the renderer switches to the 3D globe", async () => {
+      const files = await openDataset("arrows:wind_u_10m");
+      await sliderText("Lead time");
+      let releaseRead = () => {};
+      let startedChunkRead = false;
+      const originalGet = files.get;
+      files.get = async (key: string) => {
+        if (key.includes("/wind_u_10m/c/")) {
+          startedChunkRead = true;
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return originalGet(key);
+      };
+
+      button("Add to map").click();
+      await until(() => startedChunkRead, "arrow chunk read never started");
+      useAppStore.getState().setPrimaryRenderer("cesium");
+      releaseRead();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(layers().length, 0, "arrow layer was not committed on cesium");
+    });
+
     it("charts the speed of a wind", async () => {
       await openDataset("arrows:wind_u_10m");
       await chartAt(1, 0);

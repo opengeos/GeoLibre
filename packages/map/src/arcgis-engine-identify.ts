@@ -252,11 +252,14 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
     screenPoint: ArcgisScreenPoint,
     include: readonly ArcgisLayer[],
   ): ArcgisHitTestResult["results"] {
-    const at = view.type === "3d" ? this.lngLatOf(view.toMap(screenPoint)) : null;
+    if (view.type !== "3d") return [];
+    const at = this.lngLatOf(view.toMap(screenPoint));
     if (!at) return [];
-    // A scene has no one scale, so this only picks the points whose place on
-    // screen is worth working out. It also skips the far side of the globe.
-    const reach = 2 * this.degreesPerPixel(at[1]);
+    // A scene has no one scale, and camera tilt foreshortens ground distance
+    // per pixel, so widen the angular prefilter by 1 / cos(tilt) while keeping
+    // the cutoff under 90 degrees so the far side of the globe stays excluded.
+    const tilt = Math.min(80, Math.max(0, view.camera?.tilt ?? 0));
+    const reach = (2 * this.degreesPerPixel(at[1])) / Math.cos((tilt * Math.PI) / 180);
     const hits: ArcgisHitTestResult["results"] = [];
     for (const { plan, layers } of this.natives.values()) {
       if (plan.kind !== "geojson") continue;
@@ -274,7 +277,8 @@ export abstract class ArcgisEngineIdentify extends ArcgisEngineCamera {
           const radius = radii.get(String(feature.properties?.[ARCGIS_SYMBOL_FIELD])) ?? 0;
           const [lng, lat] = feature.geometry.coordinates;
           const across = Math.abs(((lng - at[0] + 540) % 360) - 180);
-          if (Math.max(across, Math.abs(lat - at[1])) > radius * reach) continue;
+          const limit = Math.min(85, radius * reach);
+          if (Math.max(across, Math.abs(lat - at[1])) > limit) continue;
           const screen = view.toScreen(this.point([lng, lat]));
           if (!screen) continue;
           const distance = Math.hypot(screen.x - screenPoint.x, screen.y - screenPoint.y);

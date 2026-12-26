@@ -1731,14 +1731,10 @@ function buildPanel(container: HTMLElement): () => void {
     const projectGeneration = useAppStore.getState().projectGeneration;
     const sameProject = () =>
       appRef === app && useAppStore.getState().projectGeneration === projectGeneration;
+    const canDraw = () => sameProject() && !globeBlock(dataset, "arrows");
     const source = await openArrowSource(dataset.id, wind.name);
-    if (!sameProject()) {
+    if (!canDraw()) {
       if (!disposed) setStatus(null);
-      return;
-    }
-    // The renderer can change during the reads above, to one that draws no arrows.
-    if (globeBlock(dataset, "arrows")) {
-      setStatus(null);
       return;
     }
     const minZoom = arrowMinZoom(dataset, wind, viewportSize(app));
@@ -1748,8 +1744,8 @@ function buildPanel(container: HTMLElement): () => void {
       const slice = arrowSlice(sliceAxes, indices);
       // Where the jump went: the maps that draw arrows here report it before `jumpTo` returns.
       const view = currentArrowView(useAppStore.getState(), app);
-      const read = view && (await readArrows(source, slice, view, sameProject));
-      if (!sameProject()) {
+      const read = view && (await readArrows(source, slice, view, canDraw));
+      if (!canDraw()) {
         if (!disposed) setStatus(null);
         return;
       }
@@ -1795,7 +1791,7 @@ function buildPanel(container: HTMLElement): () => void {
       state.live.arrows = { id, datasetId: dataset.id, variable: wind.name, name, steps, values };
       showAdded(wind.longName, minZoom, Object.keys(steps).length);
     } catch (error) {
-      if (!sameProject()) {
+      if (!canDraw()) {
         if (!disposed) setStatus(null);
         return;
       }

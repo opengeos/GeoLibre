@@ -222,7 +222,10 @@ export function arrowGrid(view: ArrowView): ArrowGrid {
       south: Math.min(size - 1, Math.ceil(bottom * size)),
     });
     let count = 0;
-    for (const { every } of arrowRows(grid)) count += (grid.east - grid.west + 1) / every;
+    for (const { every } of arrowRows(grid)) {
+      count += (grid.east - grid.west + 1) / every;
+      if (count > MAX_ARROWS) break;
+    }
     if (count <= MAX_ARROWS || half === 0) return grid;
   }
 }
@@ -342,8 +345,8 @@ export interface Vector {
   north: number;
 }
 
-/** Most decoded bytes kept in one field across pans; compressed bytes stay in `ByteCache`. */
-const MAX_FIELD_BYTES = 32 * 2 ** 20;
+/** Most decoded bytes kept in one field at rest; compressed bytes stay in `ByteCache`. */
+const MAX_FIELD_BYTES = 16 * 2 ** 20;
 
 /**
  * One slice of a pair, read a chunk at a time as places are asked for.
@@ -352,6 +355,8 @@ export class VectorField {
   /** Oldest first. */
   private readonly blocks = new Map<string, VectorBlock>();
   private blockBytes = 0;
+  /** Chunks pinned by active reads so they are not evicted before sampling. */
+  private readonly pinned = new Map<string, number>();
   private readonly loading = new Map<string, Promise<void>>();
   /** Set when the first coordinate is a longitude, which repeats every 360 degrees. */
   private readonly period: number | null;
@@ -383,8 +388,8 @@ export class VectorField {
     return `${Math.floor(row / this.chunk.rows)},${Math.floor(column / this.chunk.columns)}`;
   }
 
-  /** The chunks that {@link at} needs for some places and has not read, in the places' order. */
-  missing(places: readonly ArrowPlace[]): string[] {
+  /** Every chunk that {@link at} needs for some places, in the places' order. */
+  chunksFor(places: readonly ArrowPlace[]): string[] {
     const chunks = new Set<string>();
     for (const { lng, lat } of places) {
       const cells = this.cells(lng, lat);
@@ -393,11 +398,41 @@ export class VectorField {
         for (const column of [cells.x.low, cells.x.high]) chunks.add(this.key(row, column));
       }
     }
+    return [...chunks];
+  }
+
+  /** The chunks that {@link at} needs for some places and has not read, in the places' order. */
+  missing(places: readonly ArrowPlace[]): string[] {
     const needed: string[] = [];
-    for (const key of chunks) {
+    for (const key of this.chunksFor(places)) {
       if (!this.touch(key)) needed.push(key);
     }
     return needed;
+  }
+
+  /**
+   * Pin chunks for the duration of a read so eviction cannot discard them before sampling.
+   *
+   * Returns:
+   *   A release function that unpins the chunks and enforces {@link maxBytes}.
+   */
+  retain(chunks: readonly string[]): () => void {
+    const unique = [...new Set(chunks)];
+    for (const key of unique) {
+      this.pinned.set(key, (this.pinned.get(key) ?? 0) + 1);
+      this.touch(key);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const key of unique) {
+        const next = (this.pinned.get(key) ?? 0) - 1;
+        if (next > 0) this.pinned.set(key, next);
+        else this.pinned.delete(key);
+      }
+      this.evict();
+    };
   }
 
   /**
@@ -454,8 +489,13 @@ export class VectorField {
     this.blocks.delete(key);
     this.blocks.set(key, block);
     this.blockBytes += block.u.byteLength + block.v.byteLength;
+    this.evict();
+  }
+
+  private evict(): void {
     for (const oldest of this.blocks.keys()) {
       if (this.blockBytes <= this.maxBytes || this.blocks.size <= 1) break;
+      if (this.pinned.has(oldest)) continue;
       const evicted = this.blocks.get(oldest);
       if (evicted) this.blockBytes -= evicted.u.byteLength + evicted.v.byteLength;
       this.blocks.delete(oldest);
@@ -609,14 +649,19 @@ export async function readArrows(
     return Math.hypot((turns - Math.round(turns)) * 360, lat - view.center[1]);
   };
   const nearest = arrowPlaces(grid).sort((a, b) => fromMiddle(a) - fromMiddle(b));
-  await field.load(field.missing(nearest).slice(0, source.maxChunks), isCurrent);
-  if (!isCurrent()) return null;
-  const wider = widerArrowGrid(grid);
-  const places = arrowPlaces(wider);
-  return {
-    arrows: arrowFeatures(field, places, source.byOrigin),
-    grid: field.missing(places).length ? grid : wider,
-  };
+  const release = field.retain(field.chunksFor(nearest));
+  try {
+    await field.load(field.missing(nearest).slice(0, source.maxChunks), isCurrent);
+    if (!isCurrent()) return null;
+    const wider = widerArrowGrid(grid);
+    const places = arrowPlaces(wider);
+    return {
+      arrows: arrowFeatures(field, places, source.byOrigin),
+      grid: field.missing(places).length ? grid : wider,
+    };
+  } finally {
+    release();
+  }
 }
 
 /** What a power of ten is multiplied by for a round number that is seldom much too large. */

@@ -606,4 +606,38 @@ describe("readArrows", () => {
     current = false;
     assert.equal(await reading, null);
   });
+
+  it("keeps all chunks of an active read until arrows are sampled, then trims to maxBytes", async () => {
+    // Each 7x15 chunk is 840 bytes; cap at 900 bytes so only 1 chunk fits at rest.
+    const reads: string[] = [];
+    const x = axis(-180, 10, 36);
+    const y = axis(90, -10, 19);
+    const field = new VectorField(
+      { x, y, project: null, alongGrid: false },
+      { rows: 7, columns: 15 },
+      async (row, column) => {
+        reads.push(`${row},${column}`);
+        const count = Math.min(7, y.length - row * 7) * Math.min(15, x.length - column * 15);
+        return { u: new Float32Array(count).fill(3), v: new Float32Array(count).fill(4) };
+      },
+      900,
+    );
+    // Straddles 4 chunks around (-35, 25).
+    const at = view([-35, 25], 4);
+    const read = await readArrows(
+      { byOrigin: true, maxChunks: 10, field: () => field },
+      {},
+      at,
+      () => true,
+    );
+    assert.ok(read);
+    assert.ok(reads.length >= 4, `expected multi-chunk read, got ${reads.length}`);
+    // Every place in the view grid was sampled despite exceeding maxBytes during the read.
+    assert.ok(
+      read.arrows.features.length >= arrowPlaces(arrowGrid(at)).length,
+      "no in-view arrows were dropped by mid-read eviction",
+    );
+    // After readArrows finishes, excess blocks were trimmed down to maxBytes.
+    assert.ok(field.missing(arrowPlaces(arrowGrid(at))).length >= reads.length - 1);
+  });
 });
