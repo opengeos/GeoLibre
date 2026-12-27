@@ -198,6 +198,7 @@ def main() -> None:
         if any(c != colors[0] for c in colors):
             print("Warning: the rasters have different color tables; the output has none.")
             table = None
+        if table is None:
             colorinterp = [ColorInterp.gray if c == ColorInterp.palette else c for c in colorinterp]
     finally:
         copies.close()
