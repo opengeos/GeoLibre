@@ -595,11 +595,11 @@ function readWeightsParams(ctx: ProcessingContext): {
 // -- Global Moran's I --------------------------------------------------------
 
 /**
- * How far rounding may push a permuted Moran's I from the observed one it equals.
- * I has no unit, since the values are divided by their variance, so one number
- * fits every field. Rounding stays orders of magnitude below it. A value this
- * close to the mean equals it too: the mean is no more exact than that, and the
- * sign of what is left would decide between a high and a low value.
+ * Largest gap between two permuted Moran's I values that still counts as equal.
+ * I is dimensionless (values are centred and scaled by their own spread), so one
+ * absolute tolerance serves every field, and rounding in the sums stays far below
+ * it. A value this close to the mean has an I of 0 in practice, so it ties too.
+ * Otherwise the sign of the rounding error would pick the side of each permutation.
  */
 const PERMUTATION_TIE_TOLERANCE = 1e-9;
 
