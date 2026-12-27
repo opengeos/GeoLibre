@@ -748,6 +748,35 @@ def test_a_method_that_mixes_classes_gives_a_warning(
         assert ("If its values are classes" in capsys.readouterr().out) == expected
 
 
+@pytest.mark.parametrize(
+    ("resampling", "mixes"),
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
+)
+def test_a_method_without_the_warning_only_gives_values_of_the_raster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resampling: str, mixes: bool
+) -> None:
+    """Each output cell covers four cells, so the median lies between two of them."""
+    values = np.tile([[1, 40], [200, 90]], (4, 4))
+    path = _write_raster(tmp_path / "in.tif", values, dtype="uint8", nodata=None)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {
+            "input_path": str(path),
+            "output_path": str(out),
+            "resolution": 20,
+            "resampling": resampling,
+        },
+    )
+    with rasterio.open(out) as ds:
+        assert ds.shape == (4, 4)
+        assert (set(np.unique(ds.read(1))) <= {1, 40, 90, 200}) != mixes
+
+
 @pytest.mark.parametrize(("driver", "keeps"), [("HFA", True), ("GTiff", False)])
 def test_a_geotiff_of_signed_values_cannot_have_a_color_table(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], driver: str, keeps: bool
@@ -776,14 +805,16 @@ def test_a_geotiff_of_signed_values_cannot_have_a_color_table(
 def test_a_palette_band_without_a_color_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GDAL stores the mark of the band, but no color table for a GeoTIFF with 3 bands."""
+    """GDAL can mark a band as a palette and store no color table, as here with 3 bands."""
     path = _write_raster(tmp_path / "in.tif", np.ones((3, 8, 8)), dtype="uint8", nodata=None)
     with rasterio.open(path, "r+") as ds:
         ds.write_colormap(1, CLASS_COLORS)
     with rasterio.open(path) as ds:
-        assert ds.colorinterp[0] == ColorInterp.palette
+        if ds.colorinterp[0] != ColorInterp.palette:
+            pytest.skip("this GDAL version does not mark the band")
         with pytest.raises(ValueError):
             ds.colormap(1)
+        assert read_color_table(ds) is None
     out = tmp_path / "out.tif"
     _run_worker(
         monkeypatch,
