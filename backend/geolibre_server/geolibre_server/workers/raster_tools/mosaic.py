@@ -71,8 +71,8 @@ def _copy_into(method, filled, alphas, scales):
             that gets a value.
         alphas: The index of the alpha band of each input whose transparent cells are
             empty, or None.
-        scales: The index of the alpha band of each input and the factor to the alpha of
-            the output, or None when it stays the same.
+        scales: For each input a tuple of the index of its alpha band and the factor to
+            the alpha of the output, or None when the alpha stays the same.
 
     Returns:
         A callable for the ``method`` argument of ``rasterio.merge.merge``.
@@ -92,7 +92,7 @@ def _copy_into(method, filled, alphas, scales):
         if scales[index] is not None:
             band, factor = scales[index]
             values = values.astype(merged.dtype)
-            values[band] = values[band] * factor
+            values[band] = np.rint(values[band] * factor)
         if method == "first":
             take &= ~seen
         elif method == "min":
@@ -164,7 +164,7 @@ def main() -> None:
                 )
         # The type of the first raster cannot hold all values of the others: 300 from a
         # 16-bit raster would become 44 in an 8-bit mosaic.
-        dtypes = list(dict.fromkeys(dtype for s in sources for dtype in s.dtypes))
+        dtypes = list(dict.fromkeys(d for s in sources for d in s.dtypes))
         # NumPy has no complex type of 16-bit whole numbers; rasterio reads complex64 then.
         dtype = np.result_type(*("complex64" if d == "complex_int16" else d for d in dtypes))
         if len(dtypes) > 1:

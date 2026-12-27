@@ -810,11 +810,13 @@ def test_mosaic_scales_the_alpha_to_its_type(
     swap: bool,
     nodata: int | None,
 ) -> None:
-    paths = []
+    paths, alphas = [], []
+    full = OPAQUE.get(expected, 255)
     for i, dtype in enumerate(types):
-        # Opaque, and at a fifth of that.
+        # Opaque, and just above half of that.
         alpha = OPAQUE.get(dtype, 255)
-        data = np.array([[[1, 200]], [[alpha, alpha // 5]]])
+        data = np.array([[[1, 200]], [[alpha, alpha // 2 + 1]]])
+        alphas += [full, round((alpha // 2 + 1) * full / alpha)]
         paths.append(
             str(
                 _write_raster(
@@ -830,13 +832,12 @@ def test_mosaic_scales_the_alpha_to_its_type(
         "raster_tools.mosaic",
         {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
     )
-    full = OPAQUE.get(expected, 255)
     with rasterio.open(out) as src:
         assert src.dtypes == (expected, expected)
         # With a nodata value, the mosaic does not mark the band, also for a single type.
         assert (src.colorinterp[1] == ColorInterp.alpha) == (nodata is None)
         assert src.read(1).tolist() == [[1, 200, 1, 200]]
-        np.testing.assert_allclose(src.read(2), [[full, full / 5] * 2], atol=1)
+        assert src.read(2).tolist() == [alphas]
 
 
 @pytest.mark.parametrize(
