@@ -38,6 +38,7 @@ def main() -> None:
     aspect = np.where(input_invalid | flat | np.isnan(aspect), nodata, aspect).astype("float32")
 
     profile.update(dtype="float32", count=1, nodata=nodata, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(aspect, 1)
     print(f"Wrote aspect to {output_path}")

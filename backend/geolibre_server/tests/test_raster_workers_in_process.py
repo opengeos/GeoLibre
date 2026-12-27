@@ -573,6 +573,83 @@ def test_clip_mask_rejects_bad_inputs(
             )
 
 
+# --- rasters stored as YCbCr or CMYK ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bands", "storage"),
+    [(3, {"photometric": "ycbcr", "compress": "jpeg"}), (4, {"photometric": "cmyk"})],
+    ids=["ycbcr", "cmyk"],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("aspect", {}),
+        ("clip_extent", {"minx": 50, "miny": 30, "maxx": 200, "maxy": 190}),
+        ("clip_mask", {"mask_path": "mask.geojson"}),
+        ("focal", {}),
+        ("hillshade", {}),
+        ("mosaic", {"raster_2": "in.tif"}),
+        ("raster_calc", {"expression": "A1 + A2"}),
+        ("reclassify", {"table": "0:100:1,100:256:2"}),
+        ("reproject", {"dst_crs": "EPSG:4326"}),
+        ("resample", {"resolution": 20}),
+        ("slope", {}),
+    ],
+)
+def test_the_color_storage_does_not_matter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    params: dict,
+    bands: int,
+    storage: dict,
+) -> None:
+    def run(name: str, pixels: np.ndarray, options: dict) -> tuple[np.ndarray, tuple]:
+        folder = tmp_path / name
+        folder.mkdir()
+        _write_geojson(
+            folder / "mask.geojson", {**_box(50, 30, 200, 190), "crs": _crs_member("EPSG:3857")}
+        )
+        with rasterio.open(
+            folder / "in.tif",
+            "w",
+            driver="GTiff",
+            width=32,
+            height=32,
+            count=bands,
+            dtype="uint8",
+            crs="EPSG:3857",
+            transform=from_origin(0, 320, 10, 10),
+            **options,
+        ) as dst:
+            dst.write(pixels)
+        with rasterio.open(folder / "in.tif") as src:
+            decoded = src.read()
+        files = {k: str(folder / params[k]) for k in ("mask_path", "raster_2") if k in params}
+        _run_worker(
+            monkeypatch,
+            f"raster_tools.{tool}",
+            {
+                **params,
+                **files,
+                "input_path": str(folder / "in.tif"),
+                "output_path": str(folder / "out.tif"),
+            },
+        )
+        with rasterio.open(folder / "out.tif") as out:
+            return decoded, (out.read(), out.dataset_mask(), out.colorinterp, out.transform)
+
+    rows, cols = np.mgrid[0:32, 0:32]
+    pixels = np.stack([rows * 8, cols * 8, 255 - rows * 8, rows + cols]).astype("uint8")[:bands]
+    decoded, stored = run("stored", pixels, storage)
+    # The same picture in a plain RGB raster: the values that GDAL reads from the first one.
+    _, plain = run("plain", decoded, {})
+    np.testing.assert_array_equal(stored[0], plain[0])
+    np.testing.assert_array_equal(stored[1], plain[1])
+    assert stored[2:] == plain[2:]
+
+
 # --- mosaic ---------------------------------------------------------------------
 
 
