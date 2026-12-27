@@ -1,13 +1,26 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { createEmptyProject, useAppStore } from "@geolibre/core";
+import {
+  createEmptyProject,
+  getHistoryCoalesceMs,
+  parseProject,
+  projectFromStore,
+  redo,
+  setHistoryCoalesceMs,
+  undo,
+  useAppStore,
+} from "@geolibre/core";
+import type { Feature, FeatureCollection, Point } from "geojson";
+import type { ArcGISEditInfo } from "../packages/plugins/src/plugins/arcgis-edits";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import {
   addArcGISLayer,
+  keepArcGISLoad,
   setArcGISFetch,
   refreshArcGISFeatureLayer,
   reloadArcGISViewportLayer,
   restoreArcGISViewportLayers,
+  saveArcGISLayerEdits,
 } from "../packages/plugins/src/plugins/arcgis-layer";
 
 // Minimal ArcGIS FeatureServer layer metadata (the `?f=json` response) with a
@@ -1459,6 +1472,803 @@ describe("addArcGISLayer (feature layer)", () => {
     assert.equal(layer?.type, "geojson");
     assert.equal(layer?.geojson?.features.length, 1);
     assert.ok(fetchUrls.some((url) => url.startsWith(`${mapServerUrl}/2/query`)));
+  });
+});
+
+describe("loads of the visible area and the undo history", () => {
+  type Area = [number, number, number, number];
+  const WEST: Area = [0, 0, 1, 1];
+  const MIDDLE: Area = [10, 0, 11, 1];
+  const EAST: Area = [20, 0, 21, 1];
+  const HALF_OF_WEST: Area = [0, 0, 0.5, 1];
+  const COALESCE_MS = getHistoryCoalesceMs();
+  /** Longer than any test: writes that follow each other are one step, as in the app. */
+  const ONE_BURST = 60_000;
+
+  /** What the service holds: two cities in each area, and two at the 180th meridian. */
+  let cities: Feature[];
+  /** How many pages of features it was asked for. */
+  let queries: number;
+  let fails: boolean;
+  let pageSize: number;
+  let ignoresOffset: boolean;
+  let maxFeatures: number | undefined;
+  let zoom: number;
+  let firstPage: Promise<void>;
+  let laterPages: Promise<void>;
+  let layerInfo: Record<string, unknown>;
+  let view: ReturnType<typeof fakeViewportMap>;
+  let app: GeoLibreAppAPI;
+  let id: string;
+
+  const layer = () => useAppStore.getState().layers.find((entry) => entry.id === id)!;
+  const names = (data: unknown) =>
+    (data as FeatureCollection).features.map((feature) => feature.properties!.NAME);
+  /** Check the features of the layer and the ones that saving edits compares them with. */
+  const shows = (features: string[], baseline = features) => {
+    assert.deepEqual(names(layer().geojson), features);
+    assert.deepEqual(names(layer().metadata.arcgisEditBaseline), baseline);
+  };
+  const steps = () => useAppStore.temporal.getState().pastStates.length;
+
+  const add = async (at: Area) => {
+    view = fakeViewportMap(at);
+    view.map.getZoom = () => zoom;
+    id = await addArcGISLayer(app, {
+      layerType: "feature",
+      maxFeatures,
+      sourceType: "url",
+      url: SERVICE_URL,
+    });
+  };
+  /** Add the layer, save the project and open it again. */
+  const open = async (at: Area) => {
+    await add(at);
+    await settle();
+    const saved = JSON.stringify(projectFromStore(useAppStore.getState()));
+    useAppStore.getState().loadProject(parseProject(saved), null);
+    restoreArcGISViewportLayers(app);
+    await settle();
+  };
+  const pan = async (to: Area) => {
+    view.setBounds(to);
+    view.listeners.get("moveend")!();
+    await settle();
+  };
+  const refresh = () => reloadArcGISViewportLayer(id, {});
+  /** Refresh after the first city got a new name on the service. */
+  const refreshNewName = async () => {
+    cities[0].properties!.NAME = "New name";
+    await refresh();
+  };
+  /** Let the service simplify shapes when it is asked from far out. */
+  const simplifyShapes = () =>
+    Object.assign(layerInfo, {
+      geometryType: "esriGeometryPolyline",
+      supportsCoordinatesQuantization: true,
+    });
+  /** Hold back every page but the first. Returns what lets them through. */
+  const holdLaterPages = () => {
+    let release = () => {};
+    laterPages = new Promise((resolve) => (release = resolve));
+    return async () => {
+      release();
+      await settle();
+    };
+  };
+  const fade = () => useAppStore.getState().setLayerOpacity(id, 0.5);
+  /** Undo that, along with what came after it. */
+  const undoFade = () => {
+    for (let left = steps(); left > 0 && layer().opacity !== 1; left -= 1) undo();
+    assert.equal(layer().opacity, 1);
+  };
+  const rename = (from: string, to: string) => {
+    const features = layer().geojson!.features.map((feature) =>
+      feature.properties!.NAME === from
+        ? { ...feature, properties: { ...feature.properties, NAME: to } }
+        : feature,
+    );
+    useAppStore.getState().updateLayer(id, { geojson: { type: "FeatureCollection", features } });
+  };
+
+  beforeEach(() => {
+    setHistoryCoalesceMs(0);
+    useAppStore.getState().newProject({ name: "ArcGIS" });
+    cities = [
+      ["Ansa", 0.2],
+      ["Arlo", 0.8],
+      ["Bree", 10.2],
+      ["Bolt", 10.8],
+      ["Cove", 20.2],
+      ["Crag", 20.8],
+      ["Dale", 179.5],
+      ["Dorn", -179.5],
+    ].map(([name, lng], index) => ({
+      type: "Feature",
+      id: index + 1,
+      geometry: { type: "Point", coordinates: [Number(lng), 0.5] },
+      properties: { OBJECTID: index + 1, NAME: name },
+    }));
+    queries = 0;
+    fails = false;
+    pageSize = 10;
+    ignoresOffset = false;
+    maxFeatures = undefined;
+    zoom = 14;
+    firstPage = Promise.resolve();
+    laterPages = Promise.resolve();
+    layerInfo = {
+      ...VIEWPORT_LAYER_INFO,
+      capabilities: "Query,Update",
+      fields: [
+        { name: "OBJECTID", type: "esriFieldTypeOID", editable: false },
+        { name: "NAME", type: "esriFieldTypeString", length: 40 },
+      ],
+    };
+    app = { getMap: () => view.map, fitBounds() {} } as unknown as GeoLibreAppAPI;
+    setArcGISFetch(async (input, init) => {
+      const url = new URL(String(input));
+      const answer = (found: Feature[]) =>
+        Response.json({ type: "FeatureCollection", features: found });
+      if (url.pathname.endsWith("/applyEdits")) {
+        const updates: { attributes: Record<string, unknown> }[] = JSON.parse(
+          new URLSearchParams(String(init?.body)).get("updates")!,
+        );
+        for (const { attributes } of updates) {
+          Object.assign(
+            cities.find((city) => city.id === attributes.OBJECTID)!.properties!,
+            attributes,
+          );
+        }
+        return Response.json({ updateResults: updates.map(() => ({ success: true })) });
+      }
+      if (!url.pathname.endsWith("/query")) {
+        return Response.json({ ...layerInfo, maxRecordCount: pageSize });
+      }
+      if (url.searchParams.has("returnExtentOnly")) {
+        await laterPages;
+        const extent = { xmin: 0, ymin: 0, xmax: 21, ymax: 1, spatialReference: { wkid: 4326 } };
+        return Response.json({ extent });
+      }
+      const ids = url.searchParams.get("objectIds")?.split(",").map(Number);
+      if (ids) return answer(cities.filter((city) => ids.includes(Number(city.id))));
+      queries += 1;
+      const offset = Number(url.searchParams.get("resultOffset") ?? "0");
+      await (offset > 0 ? laterPages : firstPage);
+      if (fails) return new Response("Forbidden", { status: 403 });
+      const [west, , east] = url.searchParams.get("geometry")!.split(",").map(Number);
+      const inView = cities.filter(({ geometry }) => {
+        const [lng] = (geometry as Point).coordinates;
+        return lng >= west && lng <= east;
+      });
+      const start = ignoresOffset ? 0 : offset;
+      return answer(inView.slice(start, start + pageSize));
+    });
+  });
+
+  afterEach(() => {
+    setArcGISFetch(null);
+    setHistoryCoalesceMs(COALESCE_MS);
+    useAppStore.getState().newProject();
+  });
+
+  it("are no edits when a project opens and the map moves", async () => {
+    await open(WEST);
+    shows(["Ansa", "Arlo"]);
+    for (const area of [MIDDLE, EAST, WEST, MIDDLE]) await pan(area);
+    shows(["Bree", "Bolt"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  it("add no step to those of adding the layer, and nor does an extent that comes late", async () => {
+    // Only the service knows this projection, so the layer does not wait for its extent.
+    layerInfo.extent = { ...LAYER_INFO.extent, spatialReference: { wkid: 102707 } };
+    await add(WEST);
+    fade();
+    const before = steps();
+    assert.equal(layer().metadata.bounds, undefined);
+    await settle();
+    shows(["Ansa", "Arlo"]);
+    await pan(MIDDLE);
+    assert.equal(steps(), before);
+    undo();
+    assert.equal(layer().opacity, 1);
+    assert.deepEqual(layer().metadata.bounds, [0, 0, 21, 1]);
+  });
+
+  it("keep an extent that came late when an edit from before it is undone", async () => {
+    layerInfo.extent = { ...LAYER_INFO.extent, spatialReference: { wkid: 102707 } };
+    const release = holdLaterPages();
+    await add(WEST);
+    await settle();
+    shows(["Ansa", "Arlo"]);
+    fade();
+    assert.equal(layer().metadata.bounds, undefined);
+    await release();
+    assert.deepEqual(layer().metadata.bounds, [0, 0, 21, 1]);
+    undo();
+    assert.equal(layer().opacity, 1);
+    assert.deepEqual(layer().metadata.bounds, [0, 0, 21, 1]);
+  });
+
+  it("are no edits if they fail", async (t) => {
+    t.mock.method(console, "error", () => {});
+    await open(WEST);
+    fails = true;
+    await pan(MIDDLE);
+    assert.ok(layer().connection?.lastError);
+    fails = false;
+    await pan(EAST);
+    assert.equal(layer().connection?.lastError, null);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  it("stay when edits from before them are undone and redone", async () => {
+    await open(WEST);
+    useAppStore.getState().setBasemapOpacity(0.5);
+    // The metadata, where the baseline is, holds edits of the style as well.
+    const bivariateChoropleth = { xField: "NAME" };
+    const metadata = { ...layer().metadata, bivariateChoropleth };
+    useAppStore.getState().updateLayer(id, { metadata });
+    await pan(MIDDLE);
+    useAppStore.getState().selectFeatures(["3"], "3");
+    const asked = queries;
+    const edits = [undo, undo, redo, redo].map((step) => {
+      step();
+      shows(["Bree", "Bolt"]);
+      assert.deepEqual(useAppStore.getState().selectedFeatureIds, ["3"]);
+      return [useAppStore.getState().basemapOpacity, layer().metadata.bivariateChoropleth];
+    });
+    assert.deepEqual(edits, [
+      [0.5, undefined],
+      [1, undefined],
+      [0.5, undefined],
+      [0.5, bivariateChoropleth],
+    ]);
+    await settle();
+    assert.equal(queries, asked, "the features were there already");
+  });
+
+  it("still say that their shapes are simplified, as those cannot be edited", async () => {
+    simplifyShapes();
+    const simplified = () =>
+      (layer().metadata.arcgisEditInfo as ArcGISEditInfo).geometryGeneralized;
+    await open(WEST);
+    fade();
+    assert.ok(!simplified());
+    zoom = 5;
+    await pan(MIDDLE);
+    undoFade();
+    shows(["Bree", "Bolt"]);
+    assert.equal(simplified(), true);
+  });
+
+  it("stay when an edit that was undone before them is redone", async () => {
+    await open(WEST);
+    fade();
+    undo();
+    await pan(MIDDLE);
+    redo();
+    assert.equal(layer().opacity, 0.5);
+    shows(["Bree", "Bolt"]);
+  });
+
+  for (const [edit, change] of [
+    ["a style edit", () => fade()],
+    ["a feature edit, which stops them,", () => rename("Bree", "Renamed")],
+  ] as const) {
+    it(`are complete once ${edit} made between two of their pages is undone`, async () => {
+      pageSize = 1;
+      await open(WEST);
+      const release = holdLaterPages();
+      await pan(MIDDLE);
+      shows(["Bree"]);
+      change();
+      await release();
+      undo();
+      await settle();
+      assert.equal(layer().opacity, 1);
+      shows(["Bree", "Bolt"]);
+    });
+  }
+
+  it("stay complete when an edit made after a page failed is undone", async (t) => {
+    t.mock.method(console, "error", () => {});
+    pageSize = 1;
+    await open(WEST);
+    let release = holdLaterPages();
+    await pan(MIDDLE);
+    fails = true;
+    await release();
+    shows(["Bree"]);
+    assert.ok(layer().connection?.lastError);
+    fade();
+    fails = false;
+    release = holdLaterPages();
+    await pan(MIDDLE);
+    assert.equal(layer().connection?.lastError, null, "the service answers again");
+    await release();
+    undoFade();
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("keep the message of the last one when an edit is undone", async (t) => {
+    t.mock.method(console, "error", () => {});
+    await open(WEST);
+    fails = true;
+    await pan(MIDDLE);
+    fade();
+    fails = false;
+    await pan(EAST);
+    undoFade();
+    shows(["Cove", "Crag"]);
+    assert.ok(!layer().connection?.lastError, "that load worked");
+    fade();
+    fails = true;
+    await pan(MIDDLE);
+    undoFade();
+    shows(["Cove", "Crag"]);
+    assert.ok(layer().connection?.lastError, "this one did not");
+  });
+
+  it("follow when undo takes back the feature edit that held them up", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await pan(MIDDLE);
+    shows(["Renamed", "Arlo"], ["Ansa", "Arlo"]);
+    undo();
+    await settle();
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("do not start from undo while the map moves, nor on a map that is gone", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await pan(MIDDLE);
+    const asked = queries;
+    view.map.isMoving = () => true;
+    undo();
+    await settle();
+    redo();
+    view.map.isMoving = () => false;
+    view.map.getBounds = () => {
+      throw new Error("The map was removed.");
+    };
+    undo();
+    await settle();
+    assert.equal(queries, asked);
+    assert.ok(!layer().connection?.lastError);
+    shows(["Ansa", "Arlo"]);
+  });
+
+  it("leave a redone feature edit the baseline it was made on", async () => {
+    await open(WEST);
+    const asked = queries;
+    rename("Ansa", "Renamed");
+    undo();
+    await settle();
+    assert.equal(queries, asked, "the map still shows the area of that load");
+    await pan(MIDDLE);
+    redo();
+    await settle();
+    shows(["Renamed", "Arlo"], ["Ansa", "Arlo"]);
+    undo();
+    await settle();
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("follow when undo goes back past a saved feature edit", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await saveArcGISLayerEdits(id);
+    await pan(MIDDLE);
+    shows(["Bree", "Bolt"]);
+    const seen = new Set<string>();
+    for (let left = steps(); left > 0; left -= 1) {
+      undo();
+      seen.add(`${names(layer().geojson)} / ${names(layer().metadata.arcgisEditBaseline)}`);
+    }
+    assert.deepEqual(
+      [...seen],
+      ["Bree,Bolt / Bree,Bolt", "Renamed,Arlo / Ansa,Arlo", "Ansa,Arlo / Ansa,Arlo"],
+    );
+    await settle();
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("are one step when the user asks for them with a refresh", async (t) => {
+    t.mock.method(console, "error", () => {});
+    await open(WEST);
+    fails = true;
+    await pan(WEST);
+    fails = false;
+    const before = steps();
+    setHistoryCoalesceMs(ONE_BURST);
+    await refreshNewName();
+    assert.equal(steps(), before + 1);
+    assert.equal(layer().connection?.lastError, null);
+    undo();
+    await settle();
+    shows(["Ansa", "Arlo"]);
+    redo();
+    await settle();
+    shows(["New name", "Arlo"]);
+  });
+
+  it("are taken back with a refresh that follows a save", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await saveArcGISLayerEdits(id);
+    setHistoryCoalesceMs(ONE_BURST);
+    cities[1].properties!.NAME = "New name";
+    await refresh();
+    shows(["Renamed", "New name"]);
+    undo();
+    await settle();
+    shows(["Renamed", "Arlo"]);
+  });
+
+  it("are taken back with a refresh that follows a save through the desktop outbox", async () => {
+    await open(WEST);
+    // The outbox replaces the baseline itself.
+    const baseline = layer().metadata.arcgisEditBaseline as FeatureCollection;
+    const next = structuredClone(baseline);
+    keepArcGISLoad(baseline, next);
+    useAppStore
+      .getState()
+      .updateLayer(id, { metadata: { ...layer().metadata, arcgisEditBaseline: next } });
+    setHistoryCoalesceMs(ONE_BURST);
+    await refreshNewName();
+    undo();
+    shows(["Ansa", "Arlo"]);
+  });
+
+  // Opening the attribute table makes the map smaller, for example.
+  for (const [when, change] of [
+    ["before", async () => (await refreshNewName(), await pan(HALF_OF_WEST))],
+    ["after", async () => (await pan(HALF_OF_WEST), await refreshNewName())],
+    // The refresh then replaces the features of the larger map.
+    ["just as", async () => (view.setBounds(HALF_OF_WEST), await refreshNewName())],
+    // The loads for the smaller map then cut it short, and each other, and take its place.
+    [
+      "right before",
+      async () => {
+        const refreshed = refreshNewName();
+        void pan(WEST);
+        await refreshed;
+        await pan(HALF_OF_WEST);
+      },
+    ],
+  ] as const) {
+    it(`are taken back with a refresh from ${when} the map got smaller`, async () => {
+      await open(WEST);
+      setHistoryCoalesceMs(ONE_BURST);
+      await change();
+      shows(["New name"]);
+      const asked = queries;
+      undo();
+      assert.equal(names(layer().geojson)[0], "Ansa");
+      redo();
+      shows(["New name"]);
+      await settle();
+      assert.equal(queries, asked, "the features were there already");
+    });
+  }
+
+  for (const [what, from, to, isTakenBack] of [
+    ["zoomed in", WEST, [0.1, 0.1, 0.9, 0.9], true],
+    // Its sides then move out a little.
+    ["got lower on the globe", WEST, [-0.005, 0.1, 1.005, 0.9], true],
+    ["moved west", WEST, [-0.02, 0, 0.98, 1], false],
+    ["moved south", WEST, [0, -0.02, 1, 0.98], false],
+    ["moved east", WEST, [0.02, 0, 1.02, 1], false],
+    ["moved north", WEST, [0, 0.02, 1, 1.02], false],
+    ["zoomed in on the 180th meridian", [179, 0, 181, 1], [179.1, 0.1, 180.9, 0.9], true],
+    ["moved along the 180th meridian", [179, 0, 181, 1], [179.1, 0, 181.1, 1], false],
+  ] as [string, Area, Area, boolean][]) {
+    it(`are ${isTakenBack ? "" : "not "}taken back with a refresh once the map ${what}`, async () => {
+      await open(from);
+      const older = names(layer().geojson);
+      assert.equal(older.length, 2);
+      setHistoryCoalesceMs(ONE_BURST);
+      for (const city of cities) city.properties!.NAME += " (new)";
+      await refresh();
+      zoom = 15;
+      await pan(to);
+      undo();
+      shows(isTakenBack ? older : older.map((name) => `${name} (new)`));
+    });
+  }
+
+  it("add no step of their own to a refresh that they cut short after its first page", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    void refreshNewName();
+    await settle();
+    shows(["New name"]);
+    assert.equal(steps(), 1);
+    await pan(WEST);
+    await release();
+    shows(["New name", "Arlo"]);
+    assert.equal(steps(), 1);
+    undo();
+    shows(["Ansa", "Arlo"]);
+  });
+
+  it("are no step with an automatic refresh that replaces no features", async () => {
+    pageSize = 1;
+    const [ansa, arlo] = cities.splice(0, 2);
+    await open(WEST);
+    const refreshByTimer = () => reloadArcGISViewportLayer(id, { automatic: true });
+    await refreshByTimer();
+    // The first features, in two pages.
+    cities.unshift(ansa, arlo);
+    await refreshByTimer();
+    shows(["Ansa", "Arlo"]);
+    // The next ones, from a load that cuts the refresh short.
+    await pan([5, 0, 6, 1]);
+    shows([]);
+    void refreshByTimer();
+    await pan(MIDDLE);
+    shows(["Bree", "Bolt"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  it("are one step with a refresh by hand that finds the first features", async () => {
+    const found = cities.splice(0, 2);
+    await open(WEST);
+    cities.unshift(...found);
+    setHistoryCoalesceMs(ONE_BURST);
+    await refresh();
+    shows(["Ansa", "Arlo"]);
+    assert.equal(steps(), 1);
+    undo();
+    shows([]);
+    redo();
+    shows(["Ansa", "Arlo"]);
+  });
+
+  for (const isCutShort of [false, true]) {
+    it(`are one step with an automatic refresh that replaces features${isCutShort ? ", also when they cut it short" : ""}`, async () => {
+      await open(WEST);
+      setHistoryCoalesceMs(ONE_BURST);
+      cities[0].properties!.NAME = "New name";
+      const refreshed = reloadArcGISViewportLayer(id, { automatic: true });
+      if (isCutShort) await pan(WEST);
+      await refreshed;
+      shows(["New name", "Arlo"]);
+      assert.equal(steps(), 1);
+      undo();
+      shows(["Ansa", "Arlo"]);
+    });
+  }
+
+  it("are one step with a refresh whose pages come in slowly", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    for (const city of cities) city.properties!.NAME += " (new)";
+    const refreshed = refresh();
+    await settle();
+    shows(["Ansa (new)"]);
+    await release();
+    await refreshed;
+    shows(["Ansa (new)", "Arlo (new)"]);
+    assert.equal(steps(), 1);
+    undo();
+    shows(["Ansa", "Arlo"]);
+    redo();
+    shows(["Ansa (new)", "Arlo (new)"]);
+  });
+
+  it("do not bring back a refresh that is undone between two of its pages", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    const refreshed = refreshNewName();
+    await settle();
+    shows(["New name"]);
+    undo();
+    await release();
+    await refreshed;
+    shows(["Ansa", "Arlo"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+    await pan(MIDDLE);
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("go on with a refresh when an edit made between two of its pages is undone", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    const refreshed = refreshNewName();
+    await settle();
+    fade();
+    undo();
+    await release();
+    await refreshed;
+    shows(["New name", "Arlo"]);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+    undo();
+    shows(["Ansa", "Arlo"]);
+  });
+
+  for (const [where, area] of [
+    ["the same area", WEST],
+    ["another area", MIDDLE],
+  ] as const) {
+    it(`leave a feature edit to redo that is undone during a refresh of ${where}`, async () => {
+      pageSize = 1;
+      await open(WEST);
+      let release = () => {};
+      firstPage = new Promise((resolve) => (release = resolve));
+      const refreshed = refreshNewName();
+      await settle();
+      rename("Ansa", "Renamed");
+      await pan(area);
+      undo();
+      await settle();
+      release();
+      await refreshed;
+      await settle();
+      assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+      shows(area === WEST ? ["New name", "Arlo"] : ["Bree", "Bolt"]);
+      redo();
+      shows(["Renamed", "Arlo"], ["Ansa", "Arlo"]);
+    });
+  }
+
+  it("do not take the place of a refresh that its caller called off", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await pan(MIDDLE);
+    undo();
+    await settle();
+    shows(["Bree", "Bolt"]);
+    const caller = new AbortController();
+    const refreshed = reloadArcGISViewportLayer(id, { signal: caller.signal });
+    caller.abort();
+    await pan(EAST);
+    await refreshed;
+    shows(["Cove", "Crag"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+  });
+
+  it("add no step after a refresh that failed", async () => {
+    await open(WEST);
+    fails = true;
+    await assert.rejects(refresh()!);
+    fails = false;
+    await pan(MIDDLE);
+    shows(["Bree", "Bolt"]);
+    assert.equal(steps(), 0);
+  });
+
+  it("are not taken back with a refresh that completed them", async (t) => {
+    t.mock.method(console, "error", () => {});
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    await pan(MIDDLE);
+    fails = true;
+    await release();
+    shows(["Bree"]);
+    fails = false;
+    setHistoryCoalesceMs(ONE_BURST);
+    await refresh();
+    undo();
+    shows(["Bree", "Bolt"]);
+  });
+
+  for (const [what, prepare] of [
+    ["had simplified shapes", () => simplifyShapes()],
+    ["were cut off at the limit", () => (maxFeatures = 1)],
+    ["were cut off by the service", () => ((pageSize = 1), (ignoresOffset = true))],
+  ] as const) {
+    it(`are not taken back with a refresh on a closer view if they ${what}`, async () => {
+      prepare();
+      zoom = 5;
+      await open(WEST);
+      setHistoryCoalesceMs(ONE_BURST);
+      await refreshNewName();
+      await pan(HALF_OF_WEST);
+      undo();
+      assert.equal(names(layer().geojson)[0], "Ansa", "the zoom is still the same");
+      redo();
+      zoom = 6;
+      await pan([0.5, 0, 1, 1]);
+      undo();
+      shows(["Arlo"]);
+    });
+  }
+
+  it("stay when an edit made on older features of the same area is undone", async () => {
+    await open(WEST);
+    useAppStore.getState().setBasemapOpacity(0.5);
+    fade();
+    cities[0].properties!.NAME = "New name";
+    await pan(HALF_OF_WEST);
+    undo();
+    shows(["New name"]);
+    await pan(WEST);
+    undo();
+    assert.equal(useAppStore.getState().basemapOpacity, 1);
+    shows(["New name", "Arlo"]);
+  });
+
+  it("stay when an edit made after a refresh is undone, also if one of them was cut short", async () => {
+    pageSize = 1;
+    await open(WEST);
+    await refreshNewName();
+    fade();
+    cities[0].properties!.NAME = "Newer name";
+    const release = holdLaterPages();
+    await pan(MIDDLE);
+    shows(["Bree"]);
+    await pan(WEST);
+    await release();
+    shows(["Newer name", "Arlo"]);
+    undo();
+    assert.equal(layer().opacity, 1);
+    shows(["Newer name", "Arlo"]);
+  });
+
+  it("stay when an edit from before them is undone after a refresh", async () => {
+    await open(WEST);
+    setHistoryCoalesceMs(ONE_BURST);
+    fade();
+    cities[0].properties!.NAME = "Middle name";
+    await pan(HALF_OF_WEST);
+    await refreshNewName();
+    shows(["New name"]);
+    undo();
+    shows(["Middle name"]);
+    undo();
+    assert.equal(layer().opacity, 1);
+    shows(["Middle name"]);
+    redo();
+    shows(["Middle name"]);
+    redo();
+    shows(["New name"]);
+  });
+
+  it("stay when an edit from before a refresh of another area is undone and redone", async () => {
+    await open(WEST);
+    fade();
+    await pan(MIDDLE);
+    setHistoryCoalesceMs(ONE_BURST);
+    await refresh();
+    cities[0].properties!.NAME = "New name";
+    await pan(WEST);
+    assert.equal(steps(), 2);
+    for (const [step, opacity] of [
+      [undo, 0.5],
+      [undo, 1],
+      [redo, 0.5],
+      [redo, 0.5],
+      [undo, 0.5],
+      [undo, 1],
+    ] as const) {
+      step();
+      assert.equal(layer().opacity, opacity);
+      shows(["New name", "Arlo"]);
+    }
+  });
+
+  it("stay when a refresh from before them is undone", async () => {
+    await open(WEST);
+    await refreshNewName();
+    await pan(MIDDLE);
+    for (let left = steps(); left > 0; left -= 1) {
+      undo();
+      shows(["Bree", "Bolt"]);
+    }
   });
 });
 

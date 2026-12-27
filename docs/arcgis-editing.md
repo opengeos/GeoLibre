@@ -210,6 +210,12 @@ limit. Panning outside the downloaded extent never deletes server records.
 Viewport loading and refresh pause while there are pending edits or an active
 geometry editing session. They can resume once the edits are saved.
 
+Features that load because the map moved are not an edit and add no undo step.
+Undo and redo leave the features in view on the map, with two exceptions. A step
+that brings back edits which are not on the service yet also brings back the
+features they were made on, and viewport loading pauses again. Undoing a refresh
+brings back the features from before it, as long as they cover the area in view.
+
 Only changed attributes are sent on updates. Successful inserts immediately
 receive their server-assigned object IDs, and successful operations are removed
 from the pending changes even if other operations fail. GeoLibre then queries

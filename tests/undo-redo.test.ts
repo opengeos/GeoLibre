@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   getHistoryCoalesceMs,
   getMaxHistoryFeatureCount,
@@ -12,6 +12,9 @@ import {
   clearHistory,
   redo,
   registerProjectRestoreHistory,
+  runQuietly,
+  setHistoryDelegate,
+  subscribeHistoryStep,
   undo,
   useAppStore,
   withoutHistory,
@@ -519,6 +522,98 @@ describe("undo/redo behavior", () => {
     undo();
     assert.deepEqual(useAppStore.getState().selectedFeatureIds, ["f1"]);
     assert.equal(useAppStore.getState().selectedFeatureId, "f1");
+  });
+});
+
+describe("subscribeHistoryStep", () => {
+  const cities = (...ids: string[]) => ({
+    type: "FeatureCollection" as const,
+    features: ids.map((id) => ({
+      type: "Feature" as const,
+      id,
+      properties: {},
+      geometry: { type: "Point" as const, coordinates: [0, 0] },
+    })),
+  });
+  const layer = () => useAppStore.getState().layers[0];
+  let id: string;
+  let unsubscribe = () => {};
+
+  beforeEach(() => {
+    setHistoryCoalesceMs(0);
+    useAppStore.getState().newProject({ name: "reset" });
+    id = useAppStore.getState().addGeoJsonLayer("Cities", cities("west"));
+  });
+  afterEach(() => unsubscribe());
+
+  it("tells of each undo and redo, with the layers from before it", () => {
+    const steps: [number, number][] = [];
+    unsubscribe = subscribeHistoryStep(([before]) => steps.push([before.opacity, layer().opacity]));
+    useAppStore.getState().setLayerOpacity(id, 0.5);
+    undo();
+    redo();
+    assert.deepEqual(steps, [
+      [0.5, 1],
+      [1, 0.5],
+    ]);
+    unsubscribe();
+    undo();
+    assert.equal(steps.length, 2);
+  });
+
+  it("lets the listener put features back that loaded since the step", () => {
+    unsubscribe = subscribeHistoryStep(([before]) =>
+      runQuietly(() => useAppStore.getState().updateLayer(id, { geojson: before.geojson })),
+    );
+    useAppStore.getState().setLayerOpacity(id, 0.8);
+    useAppStore.getState().setLayerOpacity(id, 0.5);
+    runQuietly(() => useAppStore.getState().updateLayer(id, { geojson: cities("east") }));
+    useAppStore.getState().selectFeatures(["east"], "east");
+    const opacities = [undo, undo, redo, redo].map((step) => {
+      step();
+      assert.deepEqual(layer().geojson, cities("east"));
+      assert.deepEqual(useAppStore.getState().selectedFeatureIds, ["east"]);
+      return layer().opacity;
+    });
+    assert.deepEqual(opacities, [0.8, 1, 0.8, 0.5]);
+    assert.equal(useAppStore.getState().isDirty, true, "the step itself is a change");
+  });
+
+  it("finishes the step, and tells the others, if a listener fails", (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    let told = 0;
+    const others = [
+      subscribeHistoryStep(() => {
+        throw new Error("listener failed");
+      }),
+      subscribeHistoryStep(() => (told += 1)),
+    ];
+    unsubscribe = () => others.forEach((stop) => stop());
+    useAppStore.getState().selectLayer(id);
+    useAppStore.setState({ isDirty: false });
+    undo();
+    assert.equal(useAppStore.getState().layers.length, 0);
+    assert.equal(useAppStore.getState().selectedLayerId, null);
+    assert.equal(useAppStore.getState().isDirty, true);
+    assert.equal(told, 1);
+    assert.equal(logged.mock.callCount(), 1);
+  });
+
+  it("says nothing if there is no step, or if it is not the store's own", () => {
+    let told = 0;
+    unsubscribe = subscribeHistoryStep(() => (told += 1));
+    redo();
+    clearHistory();
+    undo();
+    const always = () => true;
+    setHistoryDelegate({ undo() {}, redo() {}, canUndo: always, canRedo: always });
+    try {
+      undo();
+      redo();
+    } finally {
+      setHistoryDelegate(null);
+    }
+    assert.equal(told, 0);
   });
 });
 
