@@ -76,7 +76,9 @@ A layer that keeps an `s3://` URI loads only for people who have a connection to
 
 A plain base applies only when the connection names exactly one bucket. If it covers several, put `{bucket}` where the bucket name belongs, e.g. `https://cdn.example.com/{bucket}`.
 
-Public URLs are read without signing, so the public address needs its own [CORS rule](#cors-for-private-buckets-web-app). The setting does not make a bucket public, and layers already on the map keep the URL they were added with.
+Public URLs are read without signing, so the public address needs its own [CORS rule](#cors-for-private-buckets-web-app). GeoLibre does not fall back to the connection when a public read fails, since that would leave a layer that loads for you but not for the people you share it with. If files in the bucket are not public at that address, leave the base blank. The web app needs an `https://` address; `http://` works only in the desktop app or a local build.
+
+The setting does not make a bucket public, and layers already on the map keep the URL they were added with.
 
 ## Default S3 Browser location
 

@@ -367,6 +367,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
   const addable: AddableEntry[] = [];
 
+  // Rebuild each listed file's Copy public URL button after a settings change.
+  const publicCopySyncs: Array<() => void> = [];
+
   // Open project buttons of the folder shown; at most one open runs at a time.
   const openProjects: HTMLButtonElement[] = [];
   let openingProject = false;
@@ -404,6 +407,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
 
   const unsubscribeLayers = useAppStore.subscribe((state, previous) => {
     if (state.layers !== previous.layers) syncAll();
+  });
+  const unsubscribeConnections = signer?.onConnectionsChange?.(() => {
+    for (const sync of publicCopySyncs) sync();
+    syncAll();
   });
 
   /**
@@ -616,8 +623,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
       card.append(el("div", CSS.sub, labels.notAddable));
     }
     actions.append(copyButton(labels.copyUri, object.uri));
-    const publicUrl = publicUrlOf(object, location.bucket);
-    if (publicUrl) actions.append(copyButton(labels.copyPublicUrl, publicUrl));
+    let publicCopy: HTMLButtonElement | null = null;
+    const syncPublicCopy = (): void => {
+      const publicUrl = publicUrlOf(object, location.bucket);
+      if (publicCopy?.title === publicUrl) return;
+      publicCopy?.remove();
+      publicCopy = publicUrl ? copyButton(labels.copyPublicUrl, publicUrl) : null;
+      if (publicCopy) actions.append(publicCopy);
+    };
+    syncPublicCopy();
+    publicCopySyncs.push(syncPublicCopy);
     card.append(actions);
     return card;
   }
@@ -631,6 +646,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     more.style.display = "none";
     list.replaceChildren();
     addable.length = 0;
+    publicCopySyncs.length = 0;
     openProjects.length = 0;
     syncSelectionBar();
     accessLine.textContent = "";
@@ -656,6 +672,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
       continuationToken = undefined;
       list.replaceChildren();
       addable.length = 0;
+      publicCopySyncs.length = 0;
       openProjects.length = 0;
       input.value = formatS3BrowseLocation(location);
       writeLastLocation(input.value);
@@ -726,6 +743,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     controller?.abort();
     projectAbort?.abort();
     unsubscribeLayers();
+    unsubscribeConnections?.();
     root.remove();
   };
 }

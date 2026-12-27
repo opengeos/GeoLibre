@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { registerS3UrlSigner } from "../packages/core/src/s3";
+import {
+  isCredentialedS3Url,
+  registerS3UrlSigner,
+  resolveReadableUrl,
+} from "../packages/core/src/s3";
 import {
   createS3Connection,
   isCustomNonAwsS3Endpoint,
@@ -127,6 +131,30 @@ describe("S3 public URL base", () => {
     assert.equal(signer.publicUrl?.({ bucket: "m-1", key: "k" }), "https://cdn.test/m-1/k");
     assert.equal(signer.publicUrl?.({ bucket: "private", key: "k" }), null);
     assert.equal(signer.publicUrl?.({ bucket: "other", key: "k" }), null);
+  });
+
+  it("reads an AWS-hosted public URL unsigned, and still signs the s3:// URI", async () => {
+    const keyed = connection("aws", {
+      buckets: ["maps"],
+      region: "us-west-2",
+      accessKeyId: "AKIAEXAMPLE",
+      secretAccessKey: "secret",
+      publicUrlBase: "https://maps.s3.us-west-2.amazonaws.com",
+    });
+    const publicUrl = `${keyed.publicUrlBase}/a%20b.tif`;
+    try {
+      registerS3UrlSigner(createS3Signer(() => [keyed]));
+      assert.equal(isCredentialedS3Url(publicUrl), false);
+      assert.equal(await resolveReadableUrl(publicUrl), publicUrl);
+      assert.equal(isCredentialedS3Url("s3://maps/a b.tif"), true);
+      assert.match(await resolveReadableUrl("s3://maps/a b.tif"), /X-Amz-Signature=/);
+
+      registerS3UrlSigner(createS3Signer(() => [{ ...keyed, publicUrlBase: "" }]));
+      assert.equal(isCredentialedS3Url(publicUrl), true);
+      assert.match(await resolveReadableUrl(publicUrl), /X-Amz-Signature=/);
+    } finally {
+      registerS3UrlSigner(null);
+    }
   });
 
   it("survives storage and a merge with another window's edit", () => {

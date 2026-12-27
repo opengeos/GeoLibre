@@ -592,7 +592,10 @@ export function installS3Signer(
   subscribe: (listener: () => void) => () => void,
   defaultLocation?: { get(): string; set(location: string): void },
 ): () => void {
-  registerS3UrlSigner(createS3Signer(getConnections, defaultLocation));
+  registerS3UrlSigner({
+    ...createS3Signer(getConnections, defaultLocation),
+    onConnectionsChange: subscribe,
+  });
   const unsubscribe = subscribe(clearS3SignerCaches);
   return () => {
     unsubscribe();
