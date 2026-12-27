@@ -233,6 +233,30 @@ describe("startup layers", () => {
     );
     assert.equal(useAppStore.getState().layers.length, 0);
   });
+
+  it("keep the features of an ArcGIS layer out of the same layer of another project", async () => {
+    const arcgis = layer({
+      id: "arcgis-layer-1",
+      metadata: { sourceKind: "arcgis-feature-query" },
+      source: {
+        type: "geojson",
+        url: "https://example.test/FeatureServer/0/query?where=1%3D1",
+        arcgisQueryUrl: "https://example.test/FeatureServer/0/query",
+      },
+    });
+    const project = { ...createEmptyProject(), layers: [arcgis] };
+    useAppStore.getState().loadProject(project, null);
+    let asked = 0;
+    globalThis.fetch = async (input) => {
+      if (!String(input).includes("/query?")) return Response.json({});
+      asked += 1;
+      useAppStore.getState().loadProject(project, null);
+      return Response.json(features);
+    };
+    await fetchStartupLayerData(new Set([arcgis.id]));
+    assert.ok(asked > 0);
+    assert.equal(useAppStore.getState().layers[0]?.geojson, undefined);
+  });
 });
 
 describe("newProject with seed layers", () => {

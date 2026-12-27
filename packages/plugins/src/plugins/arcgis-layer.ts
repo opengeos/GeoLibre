@@ -1180,6 +1180,8 @@ function keepArcGISFeaturesInView(layersBefore: readonly GeoLibreLayer[]): void 
     const load = arcGISLoad(layer);
     const inView = hasMap && coversArcGISView(load, map);
     if (hasUnsentArcGISEdits(before)) {
+      // A refresh under way must not end the redo history, which alone still holds those edits.
+      loader.stepIsDue = false;
       // Those edits kept the layer from loading this view.
       if (hasMap && !inView && !map.isMoving()) move();
       continue;
@@ -2296,7 +2298,8 @@ export async function refreshArcGISFeatureLayer(params: {
         });
       if (params.automatic && !layer.geojson?.features.length) runQuietly(write);
       else write();
-      // With the joined columns, which the store adds.
+      // The object in the store, with the joined columns. The Layers panel tells by it that
+      // the features are written already.
       return currentArcGISLayerGeojson(layer.id);
     }
   }

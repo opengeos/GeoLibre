@@ -1494,6 +1494,7 @@ describe("loads of the visible area and the undo history", () => {
   let ignoresOffset: boolean;
   let maxFeatures: number | undefined;
   let zoom: number;
+  let firstPage: Promise<void>;
   let laterPages: Promise<void>;
   let layerInfo: Record<string, unknown>;
   let view: ReturnType<typeof fakeViewportMap>;
@@ -1594,6 +1595,7 @@ describe("loads of the visible area and the undo history", () => {
     ignoresOffset = false;
     maxFeatures = undefined;
     zoom = 14;
+    firstPage = Promise.resolve();
     laterPages = Promise.resolve();
     layerInfo = {
       ...VIEWPORT_LAYER_INFO,
@@ -1632,7 +1634,7 @@ describe("loads of the visible area and the undo history", () => {
       if (ids) return answer(cities.filter((city) => ids.includes(Number(city.id))));
       queries += 1;
       const offset = Number(url.searchParams.get("resultOffset") ?? "0");
-      if (offset > 0) await laterPages;
+      await (offset > 0 ? laterPages : firstPage);
       if (fails) return new Response("Forbidden", { status: 403 });
       const [west, , east] = url.searchParams.get("geometry")!.split(",").map(Number);
       const inView = cities.filter(({ geometry }) => {
@@ -2095,6 +2097,31 @@ describe("loads of the visible area and the undo history", () => {
     undo();
     shows(["Ansa", "Arlo"]);
   });
+
+  for (const [where, area] of [
+    ["the same area", WEST],
+    ["another area", MIDDLE],
+  ] as const) {
+    it(`leave a feature edit to redo that is undone during a refresh of ${where}`, async () => {
+      pageSize = 1;
+      await open(WEST);
+      let release = () => {};
+      firstPage = new Promise((resolve) => (release = resolve));
+      const refreshed = refreshNewName();
+      await settle();
+      rename("Ansa", "Renamed");
+      await pan(area);
+      undo();
+      await settle();
+      release();
+      await refreshed;
+      await settle();
+      assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+      shows(area === WEST ? ["New name", "Arlo"] : ["Bree", "Bolt"]);
+      redo();
+      shows(["Renamed", "Arlo"], ["Ansa", "Arlo"]);
+    });
+  }
 
   it("do not take the place of a refresh that its caller called off", async () => {
     await open(WEST);
