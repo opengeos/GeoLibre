@@ -388,7 +388,11 @@ describe("reconcileArcGISLayerAfterSync", () => {
     service.rows.set(2, row(2, 2, "theirs", 9_000));
     const outcome = await syncOutboxEntry(entry, createArcGISSyncAdapter(entry, service.session()));
     let live = edited;
+    let kept: FeatureCollection[] = [];
     const ok = await reconcileArcGISLayerAfterSync(entry, outcome, {
+      keepLoad: (from, to) => {
+        kept = [from, to];
+      },
       getLayer: () => live,
       updateLayer: (_id, patch) => {
         live = { ...live, ...patch } as GeoLibreLayer;
@@ -396,6 +400,8 @@ describe("reconcileArcGISLayerAfterSync", () => {
       session: service.session(),
     });
     assert.ok(ok);
+    assert.equal(kept[0], edited.metadata.arcgisEditBaseline);
+    assert.equal(kept[1], live.metadata.arcgisEditBaseline);
     const byOid = new Map(live.geojson!.features.map((f) => [f.properties!.OBJECTID, f]));
     assert.equal(byOid.get(500)!.properties!.status, "new");
     assert.equal(
