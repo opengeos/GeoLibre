@@ -960,6 +960,17 @@ def test_slope_uses_the_latitude_of_each_row(
         # From 75 N to 55 S, where every row has its own cell width.
         pytest.param("EPSG:4326", rasterio.Affine(10, 0, -45, 0, -10, 75), id="tall"),
         pytest.param("EPSG:4326", rasterio.Affine(10, 0, -45, 0, 10, -55), id="tall-south-up"),
+        pytest.param(
+            "EPSG:4326",
+            rasterio.Affine.rotation(30) * rasterio.Affine(10, 0, -45, 0, -10, 65),
+            id="tall-rotated",
+        ),
+        pytest.param("EPSG:3857", rasterio.Affine(1e6, 0, -45e5, 0, 1e6, -55e5), id="mercator"),
+        pytest.param(
+            "EPSG:3857",
+            rasterio.Affine.rotation(30) * rasterio.Affine(1e6, 0, -45e5, 0, -1e6, 75e5),
+            id="mercator-rotated",
+        ),
     ],
 )
 def test_terrain_tools_follow_the_orientation_of_the_raster(
@@ -970,8 +981,8 @@ def test_terrain_tools_follow_the_orientation_of_the_raster(
     crs: str,
     transform: rasterio.Affine,
 ) -> None:
-    # A plane that rises 0.3 per unit eastwards and 0.5 northwards on the ground
-    # of UTM, and about as steeply at the equator in degrees.
+    # A plane that rises 0.3 per metre eastwards and 0.5 northwards. In degrees
+    # and Web Mercator that is so at the equator, and steeper elsewhere.
     metres = 111320.0 if crs == "EPSG:4326" else 1.0
     cols, rows = np.meshgrid(np.arange(9) + 0.5, np.arange(13) + 0.5)
     x, y = transform * (cols, rows)
@@ -989,8 +1000,12 @@ def test_terrain_tools_follow_the_orientation_of_the_raster(
         actual = ds.read(1).astype("float64")
         assert ds.transform == transform
 
-    east = 0.3 / np.cos(np.radians(y)) if crs == "EPSG:4326" else np.full_like(y, 0.3)
-    north = np.full_like(y, 0.5)
+    east, north = np.full_like(y, 0.3), np.full_like(y, 0.5)
+    if crs == "EPSG:4326":
+        east /= np.cos(np.radians(y))
+    elif crs == "EPSG:3857":
+        east *= np.cosh(y / 6378137.0)
+        north *= np.cosh(y / 6378137.0)
     downslope = np.arctan2(-east, -north)
     if tool == "slope":
         assert actual == pytest.approx(np.hypot(east, north) * 100, rel=1e-4)

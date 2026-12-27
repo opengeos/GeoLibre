@@ -56,8 +56,8 @@ def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
         src: The open rasterio dataset.
 
     Returns:
-        Two arrays of shape ``(height, 1)``: every row has its own latitude, and
-        the arrays broadcast over the columns.
+        Two arrays that broadcast over the raster: one value for each row, which
+        has its own latitude, or for each cell when the raster is rotated.
 
     Raises:
         ValueError: If the angular unit of a geographic CRS is not usable.
@@ -76,9 +76,10 @@ def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
         ones = np.ones((src.height, 1))
         return ones, ones
 
-    # The middle of each row, which also holds for south-up and rotated rasters.
     rows = np.arange(src.height)[:, None] + 0.5
-    y = src.transform.f + src.transform.d * src.width / 2.0 + src.transform.e * rows
+    y = src.transform.f + src.transform.e * rows
+    if src.transform.d:
+        y = y + src.transform.d * (np.arange(src.width) + 0.5)
     if deg_per_unit is None:
         # cos(lat) is 1 / cosh(y / R) here.
         ground_scale = 1.0 / np.cosh(y / WEB_MERCATOR_RADIUS)
