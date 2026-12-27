@@ -61,8 +61,9 @@ def _opaque(dtype):
 def _copy_into(method, filled, alphas, scales):
     """Return a ``merge`` method that records which cells it has written.
 
-    When there is no nodata value, ``merge`` itself takes every 0 in its output for a
-    cell that no raster has written yet. NaN counts as no data here.
+    Without a nodata value, ``merge`` itself takes every 0 in its output for a cell that
+    no raster has written yet. With one, it takes the values close to it for empty cells
+    in a float type. NaN counts as no data here.
 
     Args:
         method: "first", "last", "min" or "max".

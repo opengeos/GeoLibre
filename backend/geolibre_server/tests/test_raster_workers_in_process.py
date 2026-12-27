@@ -22,6 +22,7 @@ rasterio = pytest.importorskip("rasterio")
 
 from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
+from rasterio.vrt import WarpedVRT  # noqa: E402
 
 # The alpha of an opaque cell. For the other types it is 255.
 OPAQUE = {"uint16": 65535, "int16": 32767}
@@ -783,6 +784,13 @@ def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
         assert (src.dataset_mask() > 0).tolist() == [[True, True, False]]
 
 
+@pytest.mark.parametrize("dtype", ["uint8", "uint16", "int16", "int32", "float32"])
+def test_the_alpha_of_an_opaque_cell_is_that_of_gdal(tmp_path: Path, dtype: str) -> None:
+    path = _write_raster(tmp_path / "in.tif", np.ones((2, 2)), dtype=dtype, nodata=None)
+    with rasterio.open(path) as src, WarpedVRT(src, add_alpha=True) as vrt:
+        assert (vrt.read(2) == OPAQUE.get(dtype, 255)).all()
+
+
 @pytest.mark.parametrize("nodata", [None, 7])
 @pytest.mark.parametrize("swap", [False, True])
 @pytest.mark.parametrize(
@@ -825,7 +833,8 @@ def test_mosaic_scales_the_alpha_to_its_type(
     full = OPAQUE.get(expected, 255)
     with rasterio.open(out) as src:
         assert src.dtypes == (expected, expected)
-        assert src.colorinterp[1] == ColorInterp.alpha or nodata is not None
+        # With a nodata value, the mosaic does not mark the band, also for a single type.
+        assert (src.colorinterp[1] == ColorInterp.alpha) == (nodata is None)
         assert src.read(1).tolist() == [[1, 200, 1, 200]]
         np.testing.assert_allclose(src.read(2), [[full, full / 5] * 2], atol=1)
 
