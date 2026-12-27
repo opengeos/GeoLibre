@@ -714,7 +714,10 @@ def test_the_color_table_is_kept(
 
 @pytest.mark.parametrize(
     ("resampling", "warns"),
-    [("nearest", False), ("mode", False), ("max", False), ("bilinear", True), ("average", True)],
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
 )
 @pytest.mark.parametrize(
     ("tool", "params"), [("reproject", {"dst_crs": "EPSG:32631"}), ("resample", {"resolution": 5})]
@@ -765,6 +768,26 @@ def test_a_palette_band_without_a_color_table(
         assert (ds.read() == 1).all()
 
 
+def test_mosaic_keeps_a_color_table_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = []
+    for x in (0.0, 80.0):
+        paths.append(_write_classes(tmp_path / f"{x}.tif", CLASS_COLORS, bands=2, origin=(x, 100)))
+        with rasterio.open(paths[-1], "r+") as ds:
+            ds.colorinterp = [ColorInterp.palette, ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[0], "raster_2": paths[1], "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.palette, ColorInterp.alpha)
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
 @pytest.mark.parametrize("bands", [1, 2])
 @pytest.mark.parametrize("second", ["other colors", "no colors"])
 def test_mosaic_of_rasters_with_different_color_tables_has_none(
@@ -790,7 +813,7 @@ def test_mosaic_of_rasters_with_different_color_tables_has_none(
         "raster_tools.mosaic",
         {"input_path": a, "raster_2": str(b), "output_path": str(out)},
     )
-    assert "different color tables" in capsys.readouterr().out
+    assert "do not all have the same color table" in capsys.readouterr().out
     with rasterio.open(out) as ds:
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)[:bands]
 

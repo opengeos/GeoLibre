@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# The resampling methods that give a cell the value of one of the source cells.
+_KEEPS_CLASSES = {"nearest", "mode", "min", "max", "med", "q1", "q3"}
+
 
 def read_color_table(src: Any) -> dict[int, tuple[int, int, int, int]] | None:
     """Return the color table of a raster.
@@ -46,7 +49,7 @@ def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:
         table: What ``read_color_table`` returned for the source.
         resampling: The name of the resampling method.
     """
-    if table is not None and resampling not in ("nearest", "mode", "min", "max"):
+    if table is not None and resampling not in _KEEPS_CLASSES:
         print(
             f"Warning: the raster has a color table, so its values are classes, and "
             f"'{resampling}' mixes them into others. Use 'nearest' or 'mode' for classes."
