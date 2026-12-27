@@ -765,6 +765,7 @@ def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
     with rasterio.open(out) as src:
         assert src.read(1).tolist() == [[1000001, 0.5, 1000000]]
         assert src.nodata == 1000000
+        assert (src.dataset_mask() > 0).tolist() == [[True, True, False]]
 
 
 @pytest.mark.parametrize("swap", [False, True])
@@ -798,13 +799,19 @@ def test_mosaic_of_complex_rasters(
 
 
 @pytest.mark.parametrize(
-    ("types", "warns"), [(("uint64", "int64"), True), (("int32", "float32"), False)]
+    ("types", "expected", "warns"),
+    [
+        (("uint64", "int64"), "float64", True),
+        (("int64", "complex64"), "complex128", True),
+        (("int32", "float32"), "float64", False),
+    ],
 )
 def test_mosaic_warns_when_the_type_rounds_whole_numbers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     types: tuple[str, str],
+    expected: str,
     warns: bool,
 ) -> None:
     a, b = (
@@ -817,7 +824,7 @@ def test_mosaic_warns_when_the_type_rounds_whole_numbers(
         {"input_path": a, "raster_2": b, "output_path": str(tmp_path / "out.tif")},
     )
     printed = capsys.readouterr().out
-    assert "using float64." in printed
+    assert f"using {expected}." in printed
     assert ("rounds whole numbers" in printed) == warns
 
 

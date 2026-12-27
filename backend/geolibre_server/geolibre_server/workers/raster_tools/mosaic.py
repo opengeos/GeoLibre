@@ -156,7 +156,7 @@ def main() -> None:
         dtype = np.result_type(*("complex64" if d == "complex_int16" else d for d in dtypes))
         if len(dtypes) > 1:
             print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
-            if dtype.kind == "f" and {"int64", "uint64"} & set(dtypes):
+            if dtype.kind in "fc" and {"int64", "uint64"} & set(dtypes):
                 print(f"Warning: {dtype} rounds whole numbers above 2**53.")
         import math
 
@@ -180,8 +180,8 @@ def main() -> None:
                 else None
                 for g in grids
             ]
-        # With a float type, merge also takes whole numbers close to the nodata value for
-        # empty cells.
+        # When the type is a float type, merge takes values close to the nodata value for
+        # empty cells, and so would lose whole numbers of an integer raster.
         if base_nodata is None or len(dtypes) > 1:
             filled = np.zeros((base_count, rows, cols), dtype=bool)
         mosaic, out_transform = merge(
