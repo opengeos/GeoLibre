@@ -1130,8 +1130,14 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
     });
   }
 
-  for (const byHand of [false, true]) {
-    it(`${byHand ? "records" : "leaves out"} the first features of an ArcGIS layer that ${byHand ? "the user" : "the app"} loads`, async () => {
+  // Without a MapLibre map, such as on the globe engine, the layer holds the complete download.
+  for (const [byHand, viewportLoading] of [
+    [false, true],
+    [true, true],
+    [false, false],
+    [true, false],
+  ]) {
+    it(`${byHand ? "records" : "leaves out"} the first features of an ArcGIS layer that ${byHand ? "the user" : "the app"} loads ${viewportLoading ? "by viewport" : "as a whole"}`, async () => {
       const intervals = createFakeIntervals();
       intervals.install();
       // One step for writes that follow each other. The undo below ends it.
@@ -1172,7 +1178,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
             url: "https://example.test/FeatureServer/0/query?where=1%3D1",
             arcgisQueryUrl: "https://example.test/FeatureServer/0/query",
           },
-          metadata: { sourceKind: "arcgis-feature-query", viewportLoading: true },
+          metadata: { sourceKind: "arcgis-feature-query", viewportLoading },
           geojson: undefined,
           connection: { ...neverSynced(), lastSyncedAt: new Date().toISOString() },
         });

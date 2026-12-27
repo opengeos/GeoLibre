@@ -2204,6 +2204,8 @@ export async function refreshArcGISFeatureLayer(params: {
   queryUrl: string;
   signal?: AbortSignal;
   canCommit?: () => boolean;
+  /** Nobody asked for this refresh, so it is an undo step only if it replaces features. */
+  automatic?: boolean;
 }): Promise<FeatureCollection> {
   const blocked = (): boolean =>
     Boolean(params.signal?.aborted) ||
@@ -2239,15 +2241,19 @@ export async function refreshArcGISFeatureLayer(params: {
   if (params.layerId) {
     if (blocked()) return currentArcGISLayerGeojson(params.layerId);
     const layer = useAppStore.getState().layers.find((l) => l.id === params.layerId);
-    if (layer)
-      useAppStore.getState().updateLayer(layer.id, {
-        geojson: data,
-        metadata: {
-          ...layer.metadata,
-          arcgisEditInfo: layerInfo,
-          arcgisEditBaseline: structuredClone(data),
-        },
-      });
+    if (layer) {
+      const write = () =>
+        useAppStore.getState().updateLayer(layer.id, {
+          geojson: data,
+          metadata: {
+            ...layer.metadata,
+            arcgisEditInfo: layerInfo,
+            arcgisEditBaseline: structuredClone(data),
+          },
+        });
+      if (params.automatic && !layer.geojson?.features.length) runQuietly(write);
+      else write();
+    }
   }
   return data;
 }

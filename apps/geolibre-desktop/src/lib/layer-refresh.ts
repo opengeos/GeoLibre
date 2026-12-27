@@ -1213,6 +1213,7 @@ async function refreshArcGISLayer(
     queryUrl,
     signal: options.signal,
     canCommit: options.canCommit,
+    automatic: options.automatic,
   });
   return { geojson: data, featureCount: data.features.length };
 }
