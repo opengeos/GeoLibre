@@ -731,6 +731,48 @@ def test_mosaic_has_a_type_for_the_values_of_all_rasters(
         assert src.read(1).tolist() == [values[0] + values[1]]
 
 
+def test_mosaic_of_rasters_with_a_gap_and_different_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", np.array([[1, 2]]), dtype="uint8", nodata=None)
+    b = _write_raster(
+        tmp_path / "b.tif", np.array([[0.5]]), dtype="float32", nodata=None, origin=(30.0, 100.0)
+    )
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        np.testing.assert_array_equal(src.read(1), [[1, 2, np.nan, 0.5]])
+        assert src.dataset_mask().tolist() == [[255, 255, 0, 255]]
+
+
+@pytest.mark.parametrize(
+    ("types", "warns"), [(("uint64", "int64"), True), (("int32", "float32"), False)]
+)
+def test_mosaic_warns_when_the_type_rounds_whole_numbers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    types: tuple[str, str],
+    warns: bool,
+) -> None:
+    a, b = (
+        str(_write_raster(tmp_path / f"{t}.tif", np.ones((2, 2)), dtype=t, nodata=None))
+        for t in types
+    )
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": b, "output_path": str(tmp_path / "out.tif")},
+    )
+    printed = capsys.readouterr().out
+    assert "using float64." in printed
+    assert ("rounds whole numbers" in printed) == warns
+
+
 def test_mosaic_rejects_bad_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a = _write_raster(tmp_path / "a.tif", np.ones((3, 3)))
     wgs = _write_raster(tmp_path / "wgs.tif", np.ones((3, 3)), crs="EPSG:4326")

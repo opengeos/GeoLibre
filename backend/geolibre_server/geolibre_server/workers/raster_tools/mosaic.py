@@ -155,6 +155,8 @@ def main() -> None:
         dtype = np.result_type(*dtypes)
         if len(dtypes) > 1:
             print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
+            if dtype.kind == "f" and {"int64", "uint64"} & set(dtypes):
+                print(f"Warning: {dtype} rounds whole numbers above 2**53.")
         import math
 
         grids = [_north_up(s, copies) for s in sources]
