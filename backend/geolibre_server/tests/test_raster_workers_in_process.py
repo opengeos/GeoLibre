@@ -814,6 +814,24 @@ def test_mosaic_keeps_a_color_table_next_to_an_alpha_band(
         assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
 
 
+@pytest.mark.parametrize("dtypes", [("uint8", "uint16"), ("uint16", "uint8")])
+def test_mosaic_keeps_the_same_colors_of_8_bit_and_16_bit_rasters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtypes: tuple[str, str]
+) -> None:
+    """GDAL fills the color table up to 256 or 65536 colors, depending on the type."""
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, dtypes[0])
+    b = _write_classes(tmp_path / "b.tif", CLASS_COLORS, dtypes[1], origin=(80.0, 100.0))
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": b, "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
 @pytest.mark.parametrize("bands", [1, 2])
 @pytest.mark.parametrize("second", ["other colors", "no colors"])
 def test_mosaic_of_rasters_with_different_color_tables_has_none(

@@ -192,13 +192,12 @@ def main() -> None:
         table = tables[0]
         # Compare the colors without their alpha. A GeoTIFF does not store it: GDAL reads 0
         # for the nodata value and 255 for the others, so rasters with the same table can
-        # differ in it.
-        colors = [{value: color[:3] for value, color in (t or {}).items()} for t in tables]
+        # differ in it. Skip black, which GDAL adds for the unused values: a table has 256
+        # colors in an 8-bit GeoTIFF and 65536 in a 16-bit one.
+        colors = [{v: c[:3] for v, c in (t or {}).items() if any(c[:3])} for t in tables]
         if any(c != colors[0] for c in colors):
             print("Warning: the rasters do not all have the same color table; the output has none.")
             table = None
-        if table is None:
-            colorinterp = [ColorInterp.gray if c == ColorInterp.palette else c for c in colorinterp]
     finally:
         copies.close()
         for s in sources:
@@ -214,8 +213,11 @@ def main() -> None:
         write_color_table(dst, table)
         if filled is not None and alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
-            # for an 8-bit RGBA raster.
-            dst.colorinterp = colorinterp
+            # for an 8-bit RGBA raster. A band without a color table is not a palette.
+            dst.colorinterp = [
+                ColorInterp.gray if table is None and c == ColorInterp.palette else c
+                for c in colorinterp
+            ]
         dst.write(mosaic)
         # Without a nodata value or an alpha band, only a mask can mark the empty cells.
         # It is shared by all bands, so a cell with data in any band stays valid.
