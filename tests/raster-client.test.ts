@@ -191,16 +191,15 @@ describe("raster-client compute", () => {
   });
 
   it("uses the latitude of each row in a tall raster", () => {
-    // 70 N to 70 S in 20 degree rows, rising 1000 km per 10 degrees eastwards.
-    // The middle row is the equator, so one latitude for all rows would not
-    // correct anything here.
-    const lats = [60, 40, 20, 0, -20, -40, -60];
+    // 90 N to 50 S in 20 degree rows, rising 1000 km per 10 degrees eastwards.
+    // More of it is north of the equator, so rows in the wrong order show.
+    const lats = [80, 60, 40, 20, 0, -20, -40];
     const band = lats.flatMap(() => [0, 1e6, 2e6]);
     const grade = (lat: number) => (1e6 / (10 * 111320 * Math.cos((lat * Math.PI) / 180))) * 100;
-    const degrees = { resX: 10, resY: 20, originY: 70 };
+    const degrees = { resX: 10, resY: 20, originY: 90 };
     for (const [name, grid] of Object.entries({
       "north-up": degrees,
-      "south-up": { ...degrees, originY: -70, flipY: true },
+      "south-up": { ...degrees, originY: -50, flipY: true },
     })) {
       const out = slope(makeRaster([band], 3, 7, grid), { units: "percent" });
       lats.forEach((lat, row) => {
@@ -211,19 +210,20 @@ describe("raster-client compute", () => {
       });
     }
 
-    // The same in Web Mercator: 100 km rows, rising half a map metre per metre.
+    // The same in Web Mercator: 100 km rows, rising half a map metre per metre,
+    // with the equator at row 100 of 161.
     const height = 161;
     const res = 1e5;
     const ramp = Array.from({ length: height }, () => [0, res / 2, res]).flat();
     const mercator = makeRaster([ramp], 3, height, {
       resX: res,
       resY: res,
-      originY: (height / 2) * res,
+      originY: 100.5 * res,
       geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
     });
     const out = slope(mercator, { units: "percent" }).bands[0];
     for (const row of [1, 40, 80, 120, 159]) {
-      const expected = 50 * Math.cosh(((80 - row) * res) / 6378137);
+      const expected = 50 * Math.cosh(((100 - row) * res) / 6378137);
       assert.ok(Math.abs(out[row * 3 + 1] - expected) < 1e-3, `row ${row}`);
     }
   });
