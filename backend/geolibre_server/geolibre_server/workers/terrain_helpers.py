@@ -62,7 +62,10 @@ def _body_radius(params: Mapping[str, Any], name: str, earth: float) -> float:
     Raises:
         ValueError: If the parameter is not a positive number.
     """
-    radius = float(params.get(name, earth))
+    try:
+        radius = float(params.get(name, earth))
+    except (TypeError, ValueError):
+        radius = math.nan
     if not math.isfinite(radius) or radius <= 0:
         raise ValueError(f"{name} must be a positive number of metres.")
     return radius

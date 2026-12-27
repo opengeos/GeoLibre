@@ -983,16 +983,27 @@ def test_slope_on_another_body(
     assert center == pytest.approx(100.0 / size_on_mars * 100, rel=1e-6)
 
 
-@pytest.mark.parametrize("radius", [0, -1.0, float("nan"), float("inf")])
+@pytest.mark.parametrize("radius", [0, -1.0, float("nan"), float("inf"), None, "Mars"])
+@pytest.mark.parametrize(
+    ("crs", "name"),
+    [("EPSG:3857", "body_semi_major_axis_m"), ("EPSG:4326", "body_mean_radius_m")],
+)
 def test_terrain_metres_per_unit_rejects_a_body_without_a_radius(
-    tmp_path: Path, radius: float
+    tmp_path: Path, crs: str, name: str, radius: object
 ) -> None:
     from geolibre_server.workers.terrain_helpers import terrain_metres_per_unit
 
     dem = np.zeros((3, 3), dtype="float32")
-    path = _write_raster(tmp_path / "dem.tif", dem, crs="EPSG:3857")
-    with rasterio.open(path) as src, pytest.raises(ValueError, match="body_semi_major_axis_m"):
-        terrain_metres_per_unit(src, {"body_semi_major_axis_m": radius})
+    path = _write_raster(tmp_path / "dem.tif", dem, crs=crs)
+    with rasterio.open(path) as src, pytest.raises(ValueError, match=f"{name} must be a positive"):
+        terrain_metres_per_unit(src, {name: radius})
+
+
+def test_earth_mean_radius_is_that_of_the_browser() -> None:
+    from geolibre_server.workers.terrain_helpers import EARTH_MEAN_RADIUS
+
+    # EARTH_MEAN_RADIUS_METERS in packages/core/src/ellipsoids.ts.
+    assert EARTH_MEAN_RADIUS == pytest.approx(6371008.7714, abs=1e-3)
 
 
 @pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
