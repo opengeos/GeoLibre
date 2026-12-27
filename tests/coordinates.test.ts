@@ -54,9 +54,15 @@ describe("parseLatLon — decimal degrees", () => {
       assertClose(parseLatLon(text), 51.5, 0.1);
     }
     assertClose(parseLatLon("51.5N \u2013 0.1W"), 51.5, -0.1);
-    // A minus stays a sign, and it contradicts the E.
+    // The ASCII hyphen is the usual way to type a minus, so like U+2212 it stays a sign,
+    // and it contradicts the E.
     assert.equal(parseLatLon("51.5N-0.1E"), null);
     assert.equal(parseLatLon("51.5N\u22120.1E"), null);
+  });
+
+  it("takes a dash attached to the second number only for a sign", () => {
+    assert.equal(parseLatLon("33.8688S \u2013151.2093E"), null);
+    assertClose(parseLatLon("33.8688S \u2013151.2093W"), -33.8688, -151.2093);
   });
 
   it("does not take the hyphen inside a label for a sign", () => {
