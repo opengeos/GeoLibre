@@ -446,6 +446,16 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
 };
 
 /**
+ * Cell size on the ground for each row of a raster, from north to south. That
+ * is also the order for a south-up raster, because the terrain tools turn it
+ * north-up before they use the sizes.
+ */
+export interface CellSizeByRow {
+  resX: Float64Array;
+  resY: Float64Array;
+}
+
+/**
  * Terrain gradients compare elevation (metres) against horizontal distance, so
  * their denominators must be metres. Rasters stored in a geographic CRS (the
  * distribution format of SRTM/AW3D30/Copernicus DEM) have cell sizes in
@@ -460,32 +470,35 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
  * times as long on the map as on the ground, so at 60 degrees a slope would
  * come back half as steep as it is. The global DEM download writes such files.
  *
- * One latitude, the middle one, stands for the whole raster in both cases, so
- * gradients drift towards the northern and southern edges of a raster that is
- * many degrees tall.
+ * Both depend on the latitude, so every row gets its own cell size. In a DEM of
+ * the whole world the middle latitude is the equator, where nothing is scaled.
  */
 function gradientResolutions(
   input: RasterData,
   ellipsoid: Ellipsoid = getActiveEllipsoid(),
-): {
-  resX: number;
-  resY: number;
-} {
+): CellSizeByRow {
+  const { height } = input;
   const geoKeys = input.geoKeys ?? {};
   const modelType = geoKeys.GTModelTypeGeoKey as number | undefined;
   const isGeographic =
     modelType === 2 || (modelType == null && geoKeys.GeographicTypeGeoKey != null);
+  const resX = new Float64Array(height).fill(input.resX);
+  const resY = new Float64Array(height).fill(input.resY);
   // North-up GeoTIFFs put originY on the top (northern) edge; south-up rasters
-  // (flipY) put it on the southern edge, so the sign of the middle follows flipY.
-  const halfSpan = (input.height * input.resY) / 2;
-  const midY = input.flipY ? input.originY + halfSpan : input.originY - halfSpan;
+  // (flipY) put it on the southern edge.
+  const northY = input.flipY ? input.originY + height * input.resY : input.originY;
+  const rowY = (row: number) => northY - (row + 0.5) * input.resY;
   if (!isGeographic) {
-    if (!isWebMercatorRaster(input)) return { resX: input.resX, resY: input.resY };
-    // cos(latitude) is 1 / cosh(y / R) here. The map's metres are the Earth's,
-    // whatever body the raster shows.
-    const groundScale =
-      ellipsoid.semiMajorAxisMeters / WEB_MERCATOR_RADIUS / Math.cosh(midY / WEB_MERCATOR_RADIUS);
-    return { resX: input.resX * groundScale, resY: input.resY * groundScale };
+    if (!isWebMercatorRaster(input)) return { resX, resY };
+    // The map's metres are the Earth's, whatever body the raster shows.
+    const bodyScale = ellipsoid.semiMajorAxisMeters / WEB_MERCATOR_RADIUS;
+    for (let row = 0; row < height; row += 1) {
+      // cos(latitude) is 1 / cosh(y / R) here.
+      const groundScale = bodyScale / Math.cosh(rowY(row) / WEB_MERCATOR_RADIUS);
+      resX[row] *= groundScale;
+      resY[row] *= groundScale;
+    }
+    return { resX, resY };
   }
   const unitKey = geoKeys.GeogAngularUnitsGeoKey as number | undefined;
   const degreesPerUnit = unitKey == null ? 1 : DEGREES_PER_ANGULAR_UNIT[unitKey];
@@ -496,15 +509,15 @@ function gradientResolutions(
       `Unsupported geographic angular unit (GeogAngularUnitsGeoKey ${unitKey}). Convert the raster or use the sidecar (rasterio/GDAL) engine instead.`,
     );
   }
-  const midLat = midY * degreesPerUnit;
-  // Clamped so near-polar extents (cos -> 0) cannot collapse the east-west
-  // denominators to zero; at the clamp the correction is meaningless anyway.
-  const lonScale = Math.max(Math.cos((midLat * Math.PI) / 180), 1e-4);
-  const metersPerDegree = earthLengthToBody(METERS_PER_DEGREE_LAT, ellipsoid);
-  return {
-    resX: input.resX * degreesPerUnit * metersPerDegree * lonScale,
-    resY: input.resY * degreesPerUnit * metersPerDegree,
-  };
+  const metersPerUnit = degreesPerUnit * earthLengthToBody(METERS_PER_DEGREE_LAT, ellipsoid);
+  for (let row = 0; row < height; row += 1) {
+    // Clamped so rows at a pole (cos -> 0) cannot collapse the east-west
+    // denominators to zero; at the clamp the correction is meaningless anyway.
+    const lonScale = Math.max(Math.cos(rowY(row) * degreesPerUnit * DEG), 1e-4);
+    resX[row] *= metersPerUnit * lonScale;
+    resY[row] *= metersPerUnit;
+  }
+  return { resX, resY };
 }
 
 export interface HillshadeParams {
@@ -517,7 +530,7 @@ export interface HillshadeParams {
 export function hillshade(
   input: RasterData,
   params: HillshadeParams,
-  resolvedRes?: { resX: number; resY: number },
+  resolvedRes?: CellSizeByRow,
   rowRange?: { start: number; end: number },
 ): RasterData {
   input = toNorthUp(input);
@@ -546,8 +559,8 @@ export function hillshade(
         out[i] = TERRAIN_NODATA;
         continue;
       }
-      const dzdx = gradX(win, resX) * zFactor;
-      const dzdy = gradY(win, resY) * zFactor;
+      const dzdx = gradX(win, resX[row]) * zFactor;
+      const dzdy = gradY(win, resY[row]) * zFactor;
       const slopeRad = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy));
       let aspectRad: number;
       if (dzdx !== 0) {
@@ -587,7 +600,7 @@ export interface SlopeParams {
 export function slope(
   input: RasterData,
   params: SlopeParams,
-  resolvedRes?: { resX: number; resY: number },
+  resolvedRes?: CellSizeByRow,
   rowRange?: { start: number; end: number },
 ): RasterData {
   input = toNorthUp(input);
@@ -610,8 +623,8 @@ export function slope(
         out[i] = TERRAIN_NODATA;
         continue;
       }
-      const dzdx = gradX(win, resX) * zFactor;
-      const dzdy = gradY(win, resY) * zFactor;
+      const dzdx = gradX(win, resX[row]) * zFactor;
+      const dzdy = gradY(win, resY[row]) * zFactor;
       const rise = Math.sqrt(dzdx * dzdx + dzdy * dzdy);
       out[i] = percent ? rise * 100 : Math.atan(rise) / DEG;
     }
@@ -635,7 +648,7 @@ export function slope(
  */
 export function aspect(
   input: RasterData,
-  resolvedRes?: { resX: number; resY: number },
+  resolvedRes?: CellSizeByRow,
   rowRange?: { start: number; end: number },
 ): RasterData {
   input = toNorthUp(input);
@@ -656,8 +669,8 @@ export function aspect(
         out[i] = TERRAIN_NODATA;
         continue;
       }
-      const dzdx = gradX(win, resX);
-      const dzdy = gradY(win, resY);
+      const dzdx = gradX(win, resX[row]);
+      const dzdy = gradY(win, resY[row]);
       if (dzdx === 0 && dzdy === 0) {
         out[i] = TERRAIN_NODATA; // flat: no aspect, masked by the renderer
         continue;
@@ -1509,7 +1522,7 @@ export async function runRasterToolStripStreamed(
   let focalStatistic: FocalStatistic = "mean";
   let sarDirection: "to-db" | "to-linear" | string | undefined;
   let sarQuantity: "power" | "amplitude" | string | undefined;
-  let resolvedTerrainRes: { resX: number; resY: number } | undefined;
+  let resolvedTerrainRes: CellSizeByRow | undefined;
 
   const fullMetaGrid: RasterData = {
     bands: [],
@@ -1759,6 +1772,11 @@ export async function runRasterToolStripStreamed(
       end: coreStartRow + coreRowCount,
     };
 
+    const stripTerrainRes = resolvedTerrainRes && {
+      resX: resolvedTerrainRes.resX.subarray(readY0, readY1),
+      resY: resolvedTerrainRes.resY.subarray(readY0, readY1),
+    };
+
     let stripOut: RasterData;
     switch (toolId) {
       case "hillshade":
@@ -1769,7 +1787,7 @@ export async function runRasterToolStripStreamed(
             altitude: hsAltitude,
             z_factor: hsZFactor,
           },
-          resolvedTerrainRes,
+          stripTerrainRes,
           coreRowRange,
         );
         break;
@@ -1780,14 +1798,14 @@ export async function runRasterToolStripStreamed(
             units: slopeUnits,
             z_factor: slopeZFactor,
           },
-          resolvedTerrainRes,
+          stripTerrainRes,
           coreRowRange,
         );
         break;
       case "aspect":
         stripOut = aspect(
           { ...stripRaster, bands: [orientedBands[0]] },
-          resolvedTerrainRes,
+          stripTerrainRes,
           coreRowRange,
         );
         break;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { setActiveEllipsoidId } from "@geolibre/core";
+import { getActiveEllipsoid, setActiveEllipsoidId } from "@geolibre/core";
 import { writeArrayBuffer } from "geotiff";
 import {
   aspect,
@@ -188,6 +188,61 @@ describe("raster-client compute", () => {
     const ground = { ...grid(y60 + 30, 32633), resX: 10, resY: 10 };
     const shade = hillshade(grid(y60 + 30, 3857), {}).bands[0][4];
     assert.ok(Math.abs(shade - hillshade(ground, {}).bands[0][4]) < 0.01);
+  });
+
+  it("uses the latitude of each row in a tall raster", async () => {
+    // 90 N to 50 S in 20 degree rows, rising 1000 km per 10 degrees eastwards.
+    // More of it is north of the equator, so rows in the wrong order show.
+    const lats = [80, 60, 40, 20, 0, -20, -40];
+    const band = lats.flatMap(() => [0, 1e6, 2e6]);
+    const grade = (lat: number) => (1e6 / (10 * 111320 * Math.cos((lat * Math.PI) / 180))) * 100;
+    const degrees = { resX: 10, resY: 20, originY: 90 };
+    for (const [name, grid] of Object.entries({
+      "north-up": degrees,
+      "south-up": { ...degrees, originY: -50, flipY: true },
+    })) {
+      const raster = makeRaster([band], 3, 7, grid);
+      const parameters = { units: "percent" as const };
+      // The dispatcher works out the cell sizes before the tool turns the
+      // raster north-up.
+      const { bytes } = runRasterToolClient(
+        "slope",
+        raster,
+        parameters,
+        undefined,
+        getActiveEllipsoid(),
+      );
+      for (const out of [slope(raster, parameters), await readRasterData(bytes)]) {
+        lats.forEach((lat, row) => {
+          // The outer rows have no complete window.
+          if (row === 0 || row === 6) return;
+          const actual = out.bands[0][row * 3 + 1];
+          assert.ok(Math.abs(actual - grade(lat)) < 1e-3, `${name}, ${lat}: ${actual}`);
+        });
+      }
+    }
+
+    // The same in Web Mercator: 100 km rows, rising half a map metre per metre
+    // eastwards or southwards, with the equator at row 100 of 161.
+    const height = 161;
+    const res = 1e5;
+    const rows = Array.from({ length: height }, (_, row) => row);
+    for (const [name, ramp] of Object.entries({
+      eastwards: rows.flatMap(() => [0, res / 2, res]),
+      southwards: rows.flatMap((row) => Array(3).fill((row * res) / 2)),
+    })) {
+      const mercator = makeRaster([ramp], 3, height, {
+        resX: res,
+        resY: res,
+        originY: 100.5 * res,
+        geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
+      });
+      const out = slope(mercator, { units: "percent" }).bands[0];
+      for (const row of [1, 40, 80, 120, 159]) {
+        const expected = 50 * Math.cosh(((100 - row) * res) / 6378137);
+        assert.ok(Math.abs(out[row * 3 + 1] - expected) < 1e-3, `${name}, row ${row}`);
+      }
+    }
   });
 
   it("scales Web Mercator gradients to the active body", () => {

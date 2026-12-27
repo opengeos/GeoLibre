@@ -8,6 +8,7 @@ happy paths and the validation errors are measured.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -900,6 +901,47 @@ def test_slope_web_mercator_uses_ground_metres(
     with rasterio.open(out) as ds:
         center = float(ds.read(1)[2, 2])
     assert center == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize("south_up", [False, True])
+@pytest.mark.parametrize(
+    ("crs", "res", "axis", "ground_size"),
+    [
+        ("EPSG:4326", 10.0, 1, lambda y: 10 * 111320.0 * np.cos(np.radians(y))),
+        ("EPSG:3857", 1e6, 1, lambda y: 1e6 / np.cosh(y / 6378137.0)),
+        ("EPSG:3857", 1e6, 0, lambda y: 1e6 / np.cosh(y / 6378137.0)),
+    ],
+)
+def test_slope_uses_the_latitude_of_each_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    crs: str,
+    res: float,
+    axis: int,
+    ground_size: Callable[[np.ndarray], np.ndarray],
+    south_up: bool,
+) -> None:
+    # From 7.5 rows north of the equator to 5.5 rows south of it, so rows in the
+    # wrong order show. The elevation rises 1000 km per row or col.
+    dem = np.indices((13, 4), dtype="float32")[axis] * 1e6
+    top, bottom = 7.5 * res, -5.5 * res
+    src = _write_raster(tmp_path / "tall.tif", dem, crs=crs, origin=(0.0, top), res=res)
+    if south_up:
+        with rasterio.open(src, "r+") as ds:
+            ds.transform = rasterio.Affine(res, 0.0, 0.0, 0.0, res, bottom)
+    out = tmp_path / "slope_tall.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {"input_path": str(src), "output_path": str(out), "units": "percent", "z_factor": 1},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        actual = ds.read(1)
+    y = (np.arange(13) - 5) * res if south_up else (7 - np.arange(13)) * res
+    expected = 1e6 / ground_size(y) * 100
+    assert actual == pytest.approx(np.repeat(expected[:, None], 4, axis=1), rel=1e-6)
 
 
 def test_slope_geographic_crs_non_degree_angular_units_grads(
