@@ -965,7 +965,9 @@ def test_slope_uses_the_latitude_of_each_row(
             rasterio.Affine.rotation(30) * rasterio.Affine(10, 0, -45, 0, -10, 65),
             id="tall-rotated",
         ),
-        pytest.param("EPSG:3857", rasterio.Affine(1e6, 0, -45e5, 0, 1e6, -55e5), id="mercator"),
+        pytest.param(
+            "EPSG:3857", rasterio.Affine(1e6, 0, -45e5, 0, 1e6, -55e5), id="mercator-south-up"
+        ),
         pytest.param(
             "EPSG:3857",
             rasterio.Affine.rotation(30) * rasterio.Affine(1e6, 0, -45e5, 0, -1e6, 75e5),
@@ -1016,6 +1018,14 @@ def test_terrain_tools_follow_the_orientation_of_the_raster(
         steepness = np.arctan(np.hypot(east, north))
         light = np.cos(steepness) + np.sin(steepness) * np.cos(np.radians(315) - downslope)
         assert actual == pytest.approx(255 * np.sqrt(0.5) * light, abs=1.01)
+
+
+def test_terrain_gradients_reject_cells_without_a_size() -> None:
+    from geolibre_server.workers.terrain_helpers import terrain_gradients
+
+    ones = np.ones((3, 1))
+    with pytest.raises(ValueError, match="have no size"):
+        terrain_gradients(np.zeros((3, 3)), rasterio.Affine(10, 0, 0, 0, 0, 0), (ones, ones))
 
 
 def test_aspect_without_georeferencing_takes_the_first_row_as_the_top(

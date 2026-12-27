@@ -103,8 +103,13 @@ def terrain_gradients(
         metres_per_unit: The result of :func:`terrain_metres_per_unit`.
 
     Returns:
-        The two gradients, in the row and column order of ``elev``.
+        The two gradients, each with one value for each cell of ``elev``.
+
+    Raises:
+        ValueError: If the cells of the raster have no size.
     """
+    if transform.is_degenerate:
+        raise ValueError("The cells of the raster have no size, so it has no gradients.")
     if transform.is_identity:
         # No georeferencing. An image starts at its top.
         transform = transform.scale(1.0, -1.0)
