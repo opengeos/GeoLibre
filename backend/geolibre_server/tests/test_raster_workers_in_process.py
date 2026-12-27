@@ -1144,17 +1144,17 @@ def test_terrain_metres_per_unit_rejects_a_body_without_a_radius(
 
 
 @pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
-def test_terrain_tools_read_the_radius_of_the_body(
+def test_terrain_tools_read_the_body(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
-    dem = np.zeros((3, 3), dtype="float32")
-    src = _write_raster(tmp_path / "dem.tif", dem, crs="EPSG:4326")
+    # A refused radius shows this for aspect too, whose result has no scale.
+    src = _write_raster(tmp_path / "dem.tif", np.zeros((3, 3), dtype="float32"), crs="EPSG:3857")
     params = {
         "input_path": str(src),
         "output_path": str(tmp_path / "out.tif"),
-        "body_mean_radius_m": 0,
+        "body_semi_major_axis_m": 0,
     }
-    with pytest.raises(ValueError, match="body_mean_radius_m must be a positive"):
+    with pytest.raises(ValueError, match="body_semi_major_axis_m must be a positive"):
         _run_worker(monkeypatch, f"raster_tools.{tool}", params)
 
 
