@@ -744,7 +744,36 @@ def test_a_method_that_mixes_classes_gives_a_warning(
                 **params,
             },
         )
-        assert ("its values are classes" in capsys.readouterr().out) == expected
+        assert ("If its values are classes" in capsys.readouterr().out) == expected
+
+
+def test_a_color_table_that_a_geotiff_cannot_have_gives_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "in.img"
+    with rasterio.open(
+        path,
+        "w",
+        driver="HFA",
+        height=8,
+        width=8,
+        count=1,
+        dtype="int16",
+        crs="EPSG:3857",
+        transform=from_origin(0, 100, 10, 10),
+    ) as ds:
+        ds.write(np.ones((1, 8, 8), dtype="int16"))
+        ds.write_colormap(1, CLASS_COLORS)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {"input_path": str(path), "output_path": str(out), "resolution": 5, "resampling": "mode"},
+    )
+    assert "a GeoTIFF of type int16 cannot have a color table" in capsys.readouterr().out
+    with rasterio.open(out) as ds:
+        assert ds.dtypes == ("int16",)
+        assert (ds.read() == 1).all()
 
 
 def test_a_palette_band_without_a_color_table(

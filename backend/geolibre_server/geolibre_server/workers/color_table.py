@@ -32,18 +32,22 @@ def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | No
     """Give a new GeoTIFF the color table of its source.
 
     A GeoTIFF can only have one for 8-bit or 16-bit unsigned values. For other data types
-    this does nothing.
+    this prints a warning.
 
     Args:
         dst: The rasterio dataset, open for writing.
         table: What ``read_color_table`` returned for the source.
     """
-    if table is not None and dst.dtypes[0] in ("uint8", "uint16"):
+    if table is None:
+        return
+    if dst.dtypes[0] in ("uint8", "uint16"):
         dst.write_colormap(1, table)
+    else:
+        print(f"Warning: a GeoTIFF of type {dst.dtypes[0]} cannot have a color table.")
 
 
 def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:
-    """Print a warning when a method averages the values of a raster with classes.
+    """Print a warning when a method averages values that can be classes.
 
     Args:
         table: What ``read_color_table`` returned for the source.
@@ -51,6 +55,6 @@ def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:
     """
     if table is not None and resampling not in _KEEPS_CLASSES:
         print(
-            f"Warning: the raster has a color table, so its values are classes, and "
-            f"'{resampling}' mixes them into others. Use 'nearest' or 'mode' for classes."
+            f"Warning: the raster has a color table. If its values are classes, "
+            f"'{resampling}' mixes them into others; use 'nearest' or 'mode' then."
         )
