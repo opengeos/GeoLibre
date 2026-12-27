@@ -3,6 +3,7 @@
 
 def main() -> None:
     import json
+    import math
     import sys
 
     import numpy as np
@@ -26,9 +27,10 @@ def main() -> None:
 
     if np.issubdtype(arr.dtype, np.floating):
         print(
-            "Warning: only neighboring cells with exactly the same value are merged, "
-            "so a float band can give one polygon per cell. Polygonize is best suited "
-            "to categorical rasters; reclassify a continuous one first."
+            "Warning: only neighboring cells with the same value (within float "
+            "rounding) are merged, so a float band can give one polygon per cell. "
+            "Polygonize is best suited to categorical rasters; reclassify a continuous "
+            "one first."
         )
 
     def _outer_ring_area(geom):
@@ -45,6 +47,10 @@ def main() -> None:
 
     features = []
     for geom, value in rio_shapes(arr, mask=valid, connectivity=connectivity, transform=transform):
+        # GDAL before 3.12.1 polygonizes float64 in a float32 buffer, where a very large
+        # value (an undeclared -1.8e308 nodata, say) turns into infinity.
+        if not math.isfinite(value):
+            continue
         features.append({"type": "Feature", "properties": {field: value}, "geometry": geom})
     # GDAL emits a region once the scan finishes it, so a large polygon lands after
     # the small islands in its holes. Map renderers (MapLibre included) draw an
