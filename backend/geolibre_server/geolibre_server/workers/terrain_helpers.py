@@ -57,7 +57,7 @@ def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
 
     Returns:
         Two arrays that broadcast over the raster: one value for each row, which
-        has its own latitude, or for each cell when the raster is rotated.
+        has its own latitude, or for each cell where a rotated raster needs it.
 
     Raises:
         ValueError: If the angular unit of a geographic CRS is not usable.
@@ -86,7 +86,7 @@ def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
         return ground_scale, ground_scale
     lon_scale = np.maximum(np.cos(np.radians(y * deg_per_unit)), 1e-4)
     scale_y = deg_per_unit * METERS_PER_DEGREE_LAT
-    return scale_y * lon_scale, np.full_like(y, scale_y)
+    return scale_y * lon_scale, np.full((src.height, 1), scale_y)
 
 
 def terrain_gradients(
@@ -101,6 +101,9 @@ def terrain_gradients(
         elev: The elevations.
         transform: The affine transform of the raster.
         metres_per_unit: The result of :func:`terrain_metres_per_unit`.
+
+    Returns:
+        The two gradients, in the row and column order of ``elev``.
     """
     if transform.is_identity:
         # No georeferencing. An image starts at its top.

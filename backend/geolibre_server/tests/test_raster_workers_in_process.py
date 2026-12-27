@@ -948,7 +948,7 @@ def test_slope_uses_the_latitude_of_each_row(
 @pytest.mark.parametrize(
     ("crs", "transform"),
     [
-        # 13 rows and 9 cols around the same point, laid out in different ways.
+        # 13 rows and 9 cols, laid out in different ways.
         ("EPSG:32633", rasterio.Affine(10, 0, -45, 0, -10, 65)),
         pytest.param("EPSG:32633", rasterio.Affine(10, 0, -45, 0, 10, -65), id="south-up"),
         pytest.param("EPSG:32633", rasterio.Affine(-10, 0, 45, 0, -10, 65), id="east-to-west"),
@@ -982,7 +982,7 @@ def test_terrain_tools_follow_the_orientation_of_the_raster(
     transform: rasterio.Affine,
 ) -> None:
     # A plane that rises 0.3 per metre eastwards and 0.5 northwards. In degrees
-    # and Web Mercator that is so at the equator, and steeper elsewhere.
+    # and Web Mercator it does so only at the equator, and is steeper elsewhere.
     metres = 111320.0 if crs == "EPSG:4326" else 1.0
     cols, rows = np.meshgrid(np.arange(9) + 0.5, np.arange(13) + 0.5)
     x, y = transform * (cols, rows)
