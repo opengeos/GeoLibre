@@ -59,13 +59,15 @@ describe("parseLatLon — decimal degrees", () => {
     assert.equal(parseLatLon("51.5N\u22120.1E"), null);
   });
 
-  it("takes a hyphen after a letter for no sign", () => {
+  it("does not take the hyphen inside a label for a sign", () => {
     assertClose(parseLatLon("Pt-7 40.7"), 7, 40.7);
   });
 
   it("rejects a sign that contradicts the hemisphere", () => {
     assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
     assert.equal(parseLatLon("\u201333.8688N, 151.2093E"), null);
+    assert.equal(parseLatLon("33.8688S, \u2013151.2093E"), null);
+    assertClose(parseLatLon("33.8688S, \u2013151.2093W"), -33.8688, -151.2093);
   });
 
   it("does not take a hyphen between degrees, minutes and seconds for a sign", () => {
