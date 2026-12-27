@@ -1162,13 +1162,14 @@ def test_polygonize_leaves_out_non_finite_cells(
 
 
 def test_polygonize_leaves_out_values_that_overflow_the_polygonizer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A finite cell that rasterio hands back as infinity must not reach the JSON.
 
     Args:
         tmp_path: Directory for the input raster and the output file.
         monkeypatch: Fixture that replaces the rasterio call.
+        capsys: Fixture that captures the worker's log.
     """
     import rasterio.features
 
@@ -1186,6 +1187,7 @@ def test_polygonize_leaves_out_values_that_overflow_the_polygonizer(
     )
     fc = json.loads(out.read_text())
     assert [f["properties"]["value"] for f in fc["features"]] == [2.0]
+    assert "left out 1 polygon(s)" in capsys.readouterr().out
 
 
 # --- terrain (geographic CRS) ---------------------------------------------------

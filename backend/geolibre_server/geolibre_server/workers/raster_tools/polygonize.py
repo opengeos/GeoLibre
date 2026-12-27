@@ -46,10 +46,12 @@ def main() -> None:
         return abs(total) / 2.0
 
     features = []
+    overflowed = 0
     for geom, value in rio_shapes(arr, mask=valid, connectivity=connectivity, transform=transform):
         # GDAL before 3.12.1 polygonizes float64 in a float32 buffer, where a very large
-        # value (an undeclared -1.8e308 nodata, say) turns into infinity.
+        # value (an undeclared -1.7e308 nodata, say) turns into infinity.
         if not math.isfinite(value):
+            overflowed += 1
             continue
         features.append({"type": "Feature", "properties": {field: value}, "geometry": geom})
     # GDAL emits a region once the scan finishes it, so a large polygon lands after
@@ -70,6 +72,11 @@ def main() -> None:
             fc["crs"] = {"type": "name", "properties": {"name": crs.to_wkt()}}
     with open(output_path, "w") as f:
         json.dump(fc, f)
+    if overflowed:
+        print(
+            f"Warning: left out {overflowed} polygon(s) whose value is too large for the "
+            "32-bit floats of the installed GDAL."
+        )
     print(f"Polygonized into {len(features)} feature(s) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))
 
