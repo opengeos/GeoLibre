@@ -200,6 +200,9 @@ export function mergeEditedS3Connection(
   if (nextConn.profile !== prevConn.profile) merged.profile = nextConn.profile;
   if (nextConn.roleArn !== prevConn.roleArn) merged.roleArn = nextConn.roleArn;
   if (nextConn.externalId !== prevConn.externalId) merged.externalId = nextConn.externalId;
+  if (nextConn.publicUrlBase !== prevConn.publicUrlBase) {
+    merged.publicUrlBase = nextConn.publicUrlBase;
+  }
   if (nextConn.allowAmbientCustomEndpoint !== prevConn.allowAmbientCustomEndpoint) {
     if (nextConn.allowAmbientCustomEndpoint === undefined) {
       delete merged.allowAmbientCustomEndpoint;

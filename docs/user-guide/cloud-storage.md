@@ -24,6 +24,7 @@ Open **Settings → Cloud Storage** and choose **Add connection**. Each connecti
 - **Region**: leave blank to auto-detect each bucket's region.
 - **Endpoint** and **Path-style addressing**: for S3-compatible stores. Leave them blank for AWS.
 - **Role to assume** and **External ID**: optional; see [IAM roles](#iam-roles).
+- **Public URL base**: optional; see [Public URLs for sharing](#public-urls-for-sharing).
 
 **Test connection** lists the first bucket named in the connection, or just checks that the credentials resolve when it names no bucket.
 
@@ -65,6 +66,19 @@ Temporary credentials are refreshed shortly before they expire.
 
 !!! note "Desktop only"
     AWS profiles, environment variables, instance roles, and assuming a role need the desktop app. Reading local files, the process environment, and instance metadata is impossible in a browser, and AWS STS does not answer browser (CORS) requests. The web app supports access keys (including temporary keys with a session token) and anonymous access.
+
+## Public URLs for sharing
+
+A layer that keeps an `s3://` URI loads only for people who have a connection to that bucket. If the bucket is also served publicly (a Cloudflare R2 `r2.dev` address, a custom domain, or a CDN), set the connection's **Public URL base**, e.g. `https://pub-xxxxxxxx.r2.dev`. In the S3 Browser:
+
+- **Add** uses the object's public URL, so a saved or shared project loads without the connection.
+- **Copy public URL** appears next to **Copy URI**.
+
+A plain base applies only when the connection names exactly one bucket. If it covers several, put `{bucket}` where the bucket name belongs, e.g. `https://cdn.example.com/{bucket}`.
+
+Public URLs are read without signing, so the public address needs its own [CORS rule](#cors-for-private-buckets-web-app). GeoLibre does not fall back to the connection when a public read fails, since that would leave a layer that loads for you but not for the people you share it with. If files in the bucket are not public at that address, leave the base blank. The web app needs an `https://` address; `http://` works only in the desktop app or a local build.
+
+The setting does not make a bucket public, and layers already on the map keep the URL they were added with.
 
 ## Default S3 Browser location
 

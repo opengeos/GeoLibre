@@ -5,6 +5,12 @@
  * (see `desktop-settings-secrets.ts`), never in a project file.
  */
 
+import {
+  S3_PUBLIC_BUCKET_PLACEHOLDER,
+  s3PublicObjectUrl,
+  type S3ObjectLocation,
+} from "@geolibre/core";
+
 /**
  * Where a connection's credentials come from.
  *
@@ -177,6 +183,11 @@ export interface S3Connection {
   /** External ID the role's trust policy requires, if any. */
   externalId: string;
   /**
+   * Base URL the connection's bucket is publicly served from (`{bucket}` stands
+   * for the bucket name); empty for none. See {@link s3ConnectionPublicUrl}.
+   */
+  publicUrlBase: string;
+  /**
    * Explicit opt-in allowing ambient AWS credentials (`profile`, `environment`,
    * or `instance`) to sign requests against a custom non-AWS `endpoint`.
    */
@@ -203,6 +214,7 @@ export function createS3Connection(id: string, name: string): S3Connection {
     sessionToken: "",
     roleArn: "",
     externalId: "",
+    publicUrlBase: "",
   };
 }
 
@@ -258,6 +270,7 @@ export function normalizeS3Connections(value: unknown): S3Connection[] {
       sessionToken: text(candidate.sessionToken),
       roleArn: text(candidate.roleArn),
       externalId: text(candidate.externalId),
+      publicUrlBase: text(candidate.publicUrlBase),
       ...(candidate.allowAmbientCustomEndpoint === true
         ? { allowAmbientCustomEndpoint: true }
         : {}),
@@ -293,6 +306,58 @@ export function matchS3Connection(
     connection.buckets.some((pattern) => pattern.includes("*") && patternMatches(pattern, bucket)),
   );
   return wildcard ?? connections.find((connection) => connection.buckets.length === 0) ?? null;
+}
+
+/**
+ * What is wrong with a connection's public URL base: `invalid` when it is not a
+ * plain HTTP(S) URL, `ambiguous` when it has no `{bucket}` although the
+ * connection does not name exactly one bucket (one plain base cannot serve
+ * several buckets), or null when it is blank or usable.
+ */
+export function s3PublicUrlBaseProblem(connection: S3Connection): "invalid" | "ambiguous" | null {
+  const base = connection.publicUrlBase;
+  if (!base) return null;
+  if (s3PublicObjectUrl({ bucket: "bucket", key: "" }, base) === null) return "invalid";
+  if (base.includes(S3_PUBLIC_BUCKET_PLACEHOLDER)) return null;
+  const { buckets } = connection;
+  return buckets.length === 1 && !buckets[0].includes("*") ? null : "ambiguous";
+}
+
+/**
+ * The public URL of an object, from the public URL base of the connection that
+ * covers its bucket.
+ *
+ * @returns The URL, or null when no usable base applies to the bucket.
+ */
+export function s3ConnectionPublicUrl(
+  connections: readonly S3Connection[],
+  location: S3ObjectLocation,
+): string | null {
+  const connection = matchS3Connection(connections, location.bucket);
+  if (!connection?.publicUrlBase || s3PublicUrlBaseProblem(connection)) return null;
+  return s3PublicObjectUrl(location, connection.publicUrlBase);
+}
+
+/**
+ * Whether `url` lies under the public URL base of the connection that covers
+ * `bucket`. The base is matched as a prefix, not by rebuilding the URL from its
+ * parsed key: a base with a path (`https://b.s3.amazonaws.com/public`) makes
+ * that path part of the key.
+ */
+export function isS3ConnectionPublicUrl(
+  connections: readonly S3Connection[],
+  url: string,
+  bucket: string,
+): boolean {
+  const connection = matchS3Connection(connections, bucket);
+  if (!connection?.publicUrlBase || s3PublicUrlBaseProblem(connection)) return false;
+  const base = s3PublicObjectUrl({ bucket, key: "" }, connection.publicUrlBase);
+  if (!base) return false;
+  try {
+    return new URL(url.trim()).href.startsWith(base);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether a connection has what it needs to sign, without resolving anything. */

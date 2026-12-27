@@ -342,6 +342,36 @@ export async function presignS3Url(options: PresignS3Options): Promise<string> {
 // Signer registry
 // ---------------------------------------------------------------------------
 
+/** Stands for the bucket name in a connection's public URL base. */
+export const S3_PUBLIC_BUCKET_PLACEHOLDER = "{bucket}";
+
+/**
+ * Builds the public (unsigned) URL of an object from the base URL its bucket is
+ * published at, e.g. an R2 `r2.dev` address or a CDN.
+ *
+ * The base must be a plain HTTP(S) URL: a user name, password, query, or
+ * fragment is refused, since the result is saved in projects and shared.
+ *
+ * @param location The bucket and key.
+ * @param base The public base URL; `{bucket}` in it stands for the bucket name.
+ * @returns The object URL, or null when the base or key cannot form one.
+ */
+export function s3PublicObjectUrl(location: S3ObjectLocation, base: string): string | null {
+  const { bucket, key } = location;
+  if (!isSafeBucketName(bucket) || /^\.+$/.test(bucket)) return null;
+  // URL parsers drop these segments, so the URL would name another object.
+  if (key.split("/").some((segment) => segment === "." || segment === "..")) return null;
+  const text = base.trim().split(S3_PUBLIC_BUCKET_PLACEHOLDER).join(bucket);
+  if (!/^https?:\/\//i.test(text) || /[?#\\{}]/.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    if (parsed.username || parsed.password) return null;
+    return `${parsed.origin}${endpointPathPrefix(parsed)}/${encodeS3Key(key)}`;
+  } catch {
+    return null;
+  }
+}
+
 /** One signed S3 GET: an object read, or a bucket-level call such as ListObjectsV2. */
 export interface S3PresignRequest {
   bucket: string;
@@ -376,6 +406,18 @@ export interface S3UrlSigner {
   covers(bucket: string): boolean;
   /** Presigns a GET; rejects when the connection's credentials cannot be resolved. */
   presign(request: S3PresignRequest, signal?: AbortSignal): Promise<S3SignedUrl | null>;
+  /**
+   * The public URL of an object, when the connection covering its bucket has a
+   * public URL base that applies to that bucket; null otherwise.
+   */
+  publicUrl?(location: S3ObjectLocation): string | null;
+  /**
+   * Whether `url`, an HTTPS object URL in `bucket`, lies under the public URL
+   * base of the connection covering that bucket.
+   */
+  isPublicUrl?(url: string, bucket: string): boolean;
+  /** Calls `listener` whenever the connections change; returns an unsubscribe. */
+  onConnectionsChange?(listener: () => void): () => void;
   /** The configured connections, for pickers. */
   connections(): S3ConnectionSummary[];
   /**
@@ -415,13 +457,24 @@ export function registerS3UrlSigner(signer: S3UrlSigner | null): void {
 }
 
 /**
+ * Whether `url` is under the address its connection publishes objects at. An
+ * AWS-hosted public base parses as an S3 URL, but is read unsigned so that the
+ * author sees what the people they share with will see.
+ */
+function isPublishedUrl(url: string, location: S3ObjectLocation): boolean {
+  return !isS3Uri(url) && activeSigner?.isPublicUrl?.(url, location.bucket) === true;
+}
+
+/**
  * Whether reading `url` needs the S3 signer: it names an S3 object in a bucket
- * a configured connection covers.
+ * a configured connection covers, and is not that connection's public URL.
  */
 export function isCredentialedS3Url(url: string): boolean {
   if (!activeSigner) return false;
   const location = parseS3Url(url);
-  return Boolean(location && activeSigner.covers(location.bucket));
+  return Boolean(
+    location && activeSigner.covers(location.bucket) && !isPublishedUrl(url, location),
+  );
 }
 
 /** Records that `signedHref` reads `sourceUrl`, so a layer can keep the latter. */
@@ -476,6 +529,7 @@ export function unsignedSourceUrl(url: string | undefined): string | undefined {
  * Resolves a data URL into one a plain HTTP reader can fetch:
  *
  * - an S3 object in a bucket a configured connection covers → a presigned URL;
+ * - an object's public URL, from its connection's public URL base → unchanged;
  * - any other `s3://` URI → the public HTTPS object URL (anonymous read);
  * - anything else → unchanged.
  *
@@ -487,7 +541,7 @@ export function unsignedSourceUrl(url: string | undefined): string | undefined {
 export async function resolveReadableUrl(url: string, signal?: AbortSignal): Promise<string> {
   const location = parseS3Url(url);
   if (!location) return url;
-  if (activeSigner?.covers(location.bucket)) {
+  if (activeSigner?.covers(location.bucket) && !isPublishedUrl(url, location)) {
     const signed = await activeSigner.presign(
       { bucket: location.bucket, key: location.key, region: location.region },
       signal,

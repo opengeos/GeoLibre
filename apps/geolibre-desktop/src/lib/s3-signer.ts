@@ -21,7 +21,9 @@ import { isTauri } from "./is-tauri";
 import type { NativeMediaPlatform } from "./local-media-url";
 import {
   isS3ConnectionComplete,
+  isS3ConnectionPublicUrl,
   matchS3Connection,
+  s3ConnectionPublicUrl,
   needsDesktopResolution,
   presignLifetimeSeconds,
   type S3Connection,
@@ -487,6 +489,8 @@ export function createS3Signer(
         }
       : {}),
     covers: (bucket) => matchS3Connection(getConnections(), bucket) !== null,
+    publicUrl: (location) => s3ConnectionPublicUrl(getConnections(), location),
+    isPublicUrl: (url, bucket) => isS3ConnectionPublicUrl(getConnections(), url, bucket),
     connections: () =>
       getConnections().map(({ id, name, buckets }) => ({ id, name, buckets: [...buckets] })),
     fetchText,
@@ -590,7 +594,10 @@ export function installS3Signer(
   subscribe: (listener: () => void) => () => void,
   defaultLocation?: { get(): string; set(location: string): void },
 ): () => void {
-  registerS3UrlSigner(createS3Signer(getConnections, defaultLocation));
+  registerS3UrlSigner({
+    ...createS3Signer(getConnections, defaultLocation),
+    onConnectionsChange: subscribe,
+  });
   const unsubscribe = subscribe(clearS3SignerCaches);
   return () => {
     unsubscribe();

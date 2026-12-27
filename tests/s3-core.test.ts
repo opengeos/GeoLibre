@@ -11,6 +11,7 @@ import {
   registerS3UrlSigner,
   resolveReadableUrl,
   s3ObjectHttpsUrl,
+  s3PublicObjectUrl,
   unsignedSourceUrl,
 } from "../packages/core/src/s3";
 
@@ -123,6 +124,51 @@ describe("s3ObjectHttpsUrl", () => {
 
   it("encodes reserved characters SigV4 treats as unreserved-only", () => {
     assert.equal(encodeS3Key("a(1)!*'.tif"), "a%281%29%21%2A%27.tif");
+  });
+});
+
+describe("s3PublicObjectUrl", () => {
+  const location = { bucket: "b", key: "My dir/a+b#1?.tif" };
+
+  it("joins the base and an encoded key with one slash", () => {
+    for (const base of ["https://pub-x.r2.dev", " https://pub-x.r2.dev// "]) {
+      assert.equal(
+        s3PublicObjectUrl(location, base),
+        "https://pub-x.r2.dev/My%20dir/a%2Bb%231%3F.tif",
+      );
+    }
+    assert.equal(
+      s3PublicObjectUrl({ bucket: "b", key: "k" }, "http://localhost:9000/data/"),
+      "http://localhost:9000/data/k",
+    );
+  });
+
+  it("puts the bucket name where the base asks for it", () => {
+    assert.equal(
+      s3PublicObjectUrl({ bucket: "b", key: "k" }, "https://cdn.test/{bucket}"),
+      "https://cdn.test/b/k",
+    );
+    assert.equal(
+      s3PublicObjectUrl({ bucket: "b", key: "k" }, "https://{bucket}.cdn.test"),
+      "https://b.cdn.test/k",
+    );
+  });
+
+  it("refuses bases that are not plain web URLs, and unaddressable keys", () => {
+    for (const base of [
+      "",
+      "pub-x.r2.dev",
+      "s3://b",
+      "javascript:alert(1)",
+      "https://user:pw@cdn.test",
+      "https://cdn.test/?token=x",
+      "https://cdn.test/#x",
+      "https://cdn.test/{name}",
+    ]) {
+      assert.equal(s3PublicObjectUrl({ bucket: "b", key: "k" }, base), null, base);
+    }
+    assert.equal(s3PublicObjectUrl({ bucket: "b", key: "../k" }, "https://cdn.test"), null);
+    assert.equal(s3PublicObjectUrl({ bucket: "..", key: "k" }, "https://cdn.test/{bucket}"), null);
   });
 });
 
