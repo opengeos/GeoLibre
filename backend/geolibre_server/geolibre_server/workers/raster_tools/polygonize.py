@@ -26,7 +26,7 @@ def main() -> None:
 
     if np.issubdtype(arr.dtype, np.floating):
         print(
-            "Warning: only neighbouring cells with exactly the same value are merged, "
+            "Warning: only neighboring cells with exactly the same value are merged, "
             "so a float band can give one polygon per cell. Polygonize is best suited "
             "to categorical rasters; reclassify a continuous one first."
         )

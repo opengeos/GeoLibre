@@ -1056,9 +1056,19 @@ def test_polygonize_float_band_with_nan_nodata(
     assert ("crs" in fc) is has_wkt
 
 
-@pytest.mark.parametrize("nodata", [None, -9999.0, float("nan")])
+@pytest.mark.parametrize(
+    ("nodata", "expected"),
+    [
+        (None, [-9999, 1.25, 1.75]),
+        (-9999.0, [1.25, 1.75]),
+        (float("nan"), [-9999, 1.25, 1.75]),
+    ],
+)
 def test_polygonize_leaves_out_cells_that_are_not_a_number(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nodata: float | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    nodata: float | None,
+    expected: list[float],
 ) -> None:
     grid = [[1.25, 1.25, np.nan], [1.75, np.inf, np.nan], [1.75, -9999, -np.inf]]
     src = _write_raster(tmp_path / "float.tif", grid, nodata=nodata)
@@ -1071,8 +1081,7 @@ def test_polygonize_leaves_out_cells_that_are_not_a_number(
         raise AssertionError(f"{constant} is not valid JSON")
 
     fc = json.loads(out.read_text(), parse_constant=refuse)
-    values = sorted(f["properties"]["value"] for f in fc["features"])
-    assert values == ([1.25, 1.75] if nodata == -9999 else [-9999, 1.25, 1.75])
+    assert sorted(f["properties"]["value"] for f in fc["features"]) == expected
 
 
 # --- terrain (geographic CRS) ---------------------------------------------------
