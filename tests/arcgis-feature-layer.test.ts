@@ -15,6 +15,7 @@ import type { ArcGISEditInfo } from "../packages/plugins/src/plugins/arcgis-edit
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import {
   addArcGISLayer,
+  keepArcGISLoad,
   setArcGISFetch,
   refreshArcGISFeatureLayer,
   reloadArcGISViewportLayer,
@@ -1490,6 +1491,7 @@ describe("loads of the visible area and the undo history", () => {
   let queries: number;
   let fails: boolean;
   let pageSize: number;
+  let ignoresOffset: boolean;
   let maxFeatures: number | undefined;
   let zoom: number;
   let laterPages: Promise<void>;
@@ -1589,6 +1591,7 @@ describe("loads of the visible area and the undo history", () => {
     queries = 0;
     fails = false;
     pageSize = 10;
+    ignoresOffset = false;
     maxFeatures = undefined;
     zoom = 14;
     laterPages = Promise.resolve();
@@ -1636,7 +1639,8 @@ describe("loads of the visible area and the undo history", () => {
         const [lng] = (geometry as Point).coordinates;
         return lng >= west && lng <= east;
       });
-      return answer(inView.slice(offset, offset + pageSize));
+      const start = ignoresOffset ? 0 : offset;
+      return answer(inView.slice(start, start + pageSize));
     });
   });
 
@@ -1904,6 +1908,21 @@ describe("loads of the visible area and the undo history", () => {
     shows(["Renamed", "Arlo"]);
   });
 
+  it("are taken back with a refresh that follows a save through the desktop outbox", async () => {
+    await open(WEST);
+    // The outbox replaces the baseline itself.
+    const baseline = layer().metadata.arcgisEditBaseline as FeatureCollection;
+    const next = structuredClone(baseline);
+    keepArcGISLoad(baseline, next);
+    useAppStore
+      .getState()
+      .updateLayer(id, { metadata: { ...layer().metadata, arcgisEditBaseline: next } });
+    setHistoryCoalesceMs(ONE_BURST);
+    await refreshNewName();
+    undo();
+    shows(["Ansa", "Arlo"]);
+  });
+
   // Opening the attribute table makes the map smaller, for example.
   for (const [when, change] of [
     ["before", async () => (await refreshNewName(), await pan(HALF_OF_WEST))],
@@ -2055,6 +2074,7 @@ describe("loads of the visible area and the undo history", () => {
   for (const [what, prepare] of [
     ["had simplified shapes", () => simplifyShapes()],
     ["were cut off at the limit", () => (maxFeatures = 1)],
+    ["were cut off by the service", () => ((pageSize = 1), (ignoresOffset = true))],
   ] as const) {
     it(`are not taken back with a refresh on a closer view if they ${what}`, async () => {
       prepare();

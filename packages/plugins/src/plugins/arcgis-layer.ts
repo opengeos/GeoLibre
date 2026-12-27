@@ -448,6 +448,18 @@ interface ArcGISLoad {
  */
 const arcgisLoads = new WeakMap<FeatureCollection, ArcGISLoad>();
 
+/**
+ * Keep the record of a load for the baseline that a save puts in place of
+ * another. Saving does not change what is loaded.
+ *
+ * @param from - The baseline from before the save.
+ * @param to - The baseline that the layer holds from now on.
+ */
+export function keepArcGISLoad(from: FeatureCollection, to: FeatureCollection): void {
+  const load = arcgisLoads.get(from);
+  if (load) arcgisLoads.set(to, load);
+}
+
 export async function addArcGISLayer(
   app: GeoLibreAppAPI,
   options: ArcGISLayerOptions,
@@ -884,6 +896,8 @@ function startArcGISViewportLoader(
       };
       // The record of the last page, or null if that page was held back.
       let loaded = null as ArcGISLoad | null;
+      // Whether the service had more features than it let the query page through.
+      let isTruncated = false;
       const publish = (): void => {
         loaded = null;
         if (
@@ -949,6 +963,9 @@ function startArcGISViewportLoader(
                 pages[index] = features;
                 publish();
               },
+              onTruncated: () => {
+                isTruncated = true;
+              },
             },
           );
           pages[index] = data.features;
@@ -970,7 +987,10 @@ function startArcGISViewportLoader(
       // One half failing still leaves the other's features on the map; the error
       // says the view is incomplete rather than pretending it is whole.
       const failed = results.find((result) => result.status === "rejected");
-      if (!failed && loaded) loaded.envelopes = envelopes;
+      if (!failed && loaded) {
+        loaded.envelopes = envelopes;
+        if (isTruncated) loaded.maxZoom = zoom;
+      }
       if (failed && !hasBlockingEdits(requestOptions)) throw failed.reason;
       if (!hasBlockingEdits(requestOptions)) reportArcGISViewportError(layerId, null);
       return currentArcGISLayerGeojson(layerId);
@@ -2268,6 +2288,8 @@ interface ArcGISPagingPlan {
   objectIdField: string | undefined;
   onProgress: ArcGISLayerOptions["onProgress"];
   onPage?: (features: Feature[]) => void;
+  /** Called once if the walk gives up with rows still unread. */
+  onTruncated?: () => void;
   /** Features to request per `/query` call. */
   pageSize: number;
   /** Query params every page shares (including the token, if any). */
@@ -2320,6 +2342,7 @@ async function fetchArcGISFeaturePages(
     params?: Record<string, string>;
     signal?: AbortSignal;
     onPage?: (features: Feature[]) => void;
+    onTruncated?: () => void;
   } = {},
 ): Promise<FeatureCollection> {
   const plan = await planArcGISPaging(queryUrl, options, layerInfo, request);
@@ -2350,6 +2373,7 @@ async function planArcGISPaging(
     params?: Record<string, string>;
     signal?: AbortSignal;
     onPage?: (features: Feature[]) => void;
+    onTruncated?: () => void;
   },
 ): Promise<ArcGISPagingPlan> {
   const params = {
@@ -2365,6 +2389,7 @@ async function planArcGISPaging(
     objectIdField: layerInfo.objectIdField?.trim() || undefined,
     onProgress: options.onProgress,
     onPage: request.onPage,
+    onTruncated: request.onTruncated,
     pageSize: resolveArcGISPageSize(options.pageSize, layerInfo.maxRecordCount),
     params,
     queryUrl,
@@ -2643,6 +2668,7 @@ function finishArcGISPaging(
   features: Feature[],
   truncated: boolean,
 ): FeatureCollection {
+  if (truncated) plan.onTruncated?.();
   if (plan.maxFeatures !== null && features.length >= plan.maxFeatures) {
     console.warn(
       `[GeoLibre] ArcGIS feature download stopped at the requested maximum of ` +
@@ -3699,9 +3725,7 @@ export async function saveArcGISLayerEdits(
         type: "FeatureCollection",
         features: [...nextBaseline.values()],
       });
-      // Saving does not change what is loaded.
-      const load = arcgisLoads.get(baseline);
-      if (load) arcgisLoads.set(next, load);
+      keepArcGISLoad(baseline, next);
       return next;
     };
     let features = [...latest.geojson.features];
