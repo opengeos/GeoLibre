@@ -45,6 +45,7 @@ def main() -> None:
     # Use an explicit validity mask rather than nodata=0 so valid shadow pixels
     # with illumination 0 remain valid data.
     profile.update(dtype="uint8", count=1, nodata=None, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(shaded, 1)
         dst.write_mask(np.where(invalid, 0, 255).astype("uint8"))

@@ -73,6 +73,8 @@ def main() -> None:
         fill_val = src.nodata if src.nodata is not None else 0
         out_image = np.ma.filled(out_masked, fill_val)
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(
             height=out_image.shape[1],
             width=out_image.shape[2],

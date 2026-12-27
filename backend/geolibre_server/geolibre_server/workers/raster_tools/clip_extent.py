@@ -46,6 +46,8 @@ def main() -> None:
         has_explicit_mask = src.nodata is None and bool((dataset_mask == 0).any())
         transform = src.window_transform(window)
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(
             height=data.shape[1], width=data.shape[2], transform=transform, compress="deflate"
         )
