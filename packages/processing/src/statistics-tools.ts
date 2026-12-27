@@ -594,6 +594,28 @@ function readWeightsParams(ctx: ProcessingContext): {
 
 // -- Global Moran's I --------------------------------------------------------
 
+/** How far rounding may push a permuted Moran's I from the observed one it equals. */
+const PERMUTATION_TIE_TOLERANCE = 1e-9;
+
+/**
+ * Pseudo p value of an observed statistic: the share of permutations at least as
+ * extreme, on the side the statistic lies.
+ *
+ * A permutation that gives the observed value again counts on both sides. With
+ * counts or 0/1 data most of them do, and leaving them out of the lower tail
+ * would give the most ordinary value the smallest p there is.
+ */
+function permutationP(observed: number, permutations: number, permuted: () => number): number {
+  let atLeast = 0;
+  let atMost = 0;
+  for (let p = 0; p < permutations; p++) {
+    const value = permuted();
+    if (value >= observed - PERMUTATION_TIE_TOLERANCE) atLeast++;
+    if (value <= observed + PERMUTATION_TIE_TOLERANCE) atMost++;
+  }
+  return (Math.min(atLeast, atMost) + 1) / (permutations + 1);
+}
+
 export const globalMoransITool: ProcessingAlgorithm = {
   id: "global-morans-i",
   name: "Global Moran's I",
@@ -670,15 +692,8 @@ export const globalMoransITool: ProcessingAlgorithm = {
     // Standard (unconditional) permutation test: freely shuffle all values and
     // recompute I. (The conditional variant — holding z_i fixed — is used for
     // the per-feature local statistic below.)
-    let ge = 0;
     const permValues = z.slice();
-    for (let p = 0; p < permutations; p++) {
-      shuffle(permValues);
-      if (moran(permValues) >= observed) ge++;
-    }
-    let larger = ge;
-    if (permutations - larger < larger) larger = permutations - larger;
-    const pSim = (larger + 1) / (permutations + 1);
+    const pSim = permutationP(observed, permutations, () => moran(shuffle(permValues)));
     const pattern =
       pSim > 0.05
         ? "no significant spatial autocorrelation"
@@ -775,9 +790,8 @@ export const localMoransITool: ProcessingAlgorithm = {
       // Conditional permutation of the neighbor set.
       pool.length = 0;
       for (let j = 0; j < n; j++) if (j !== i) pool.push(j);
-      let ge = 0;
       const deg = nb.length;
-      for (let p = 0; p < permutations; p++) {
+      const pSim = permutationP(localI, permutations, () => {
         // Partial Fisher-Yates: draw `deg` indices from the pool.
         let permLagSum = 0;
         for (let s = 0; s < deg; s++) {
@@ -785,12 +799,8 @@ export const localMoransITool: ProcessingAlgorithm = {
           [pool[s], pool[r]] = [pool[r], pool[s]];
           permLagSum += z[pool[s]];
         }
-        const permI = (z[i] / m2) * (permLagSum / deg);
-        if (permI >= localI) ge++;
-      }
-      let larger = ge;
-      if (permutations - larger < larger) larger = permutations - larger;
-      const pSim = (larger + 1) / (permutations + 1);
+        return (z[i] / m2) * (permLagSum / deg);
+      });
 
       const quadrant = z[i] > 0 ? (lag > 0 ? 1 : 4) : lag > 0 ? 2 : 3;
       const isSig = pSim <= 0.05;
