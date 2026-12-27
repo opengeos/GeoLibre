@@ -913,6 +913,38 @@ def test_a_palette_band_without_a_color_table(
         assert (ds.read() == 1).all()
 
 
+@pytest.mark.parametrize("has_table", [True, False])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("clip_extent", {"minx": 5, "miny": 45, "maxx": 55, "maxy": 95}),
+        ("reproject", {"dst_crs": "EPSG:32631", "resampling": "nearest"}),
+        ("resample", {"resolution": 5, "resampling": "nearest"}),
+    ],
+)
+def test_a_palette_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, params: dict, has_table: bool
+) -> None:
+    """A band that is marked as a palette but has no color table becomes a gray one."""
+    path = tmp_path / "in.tif"
+    if has_table:
+        _write_classes(path, CLASS_COLORS, bands=2)
+    else:
+        _write_raster(path, np.full((2, 8, 8), 255), dtype="uint8", nodata=None)
+    with rasterio.open(path, "r+") as ds:
+        ds.colorinterp = [ColorInterp.palette, ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), **params},
+    )
+    with rasterio.open(out) as ds:
+        first = ColorInterp.palette if has_table else ColorInterp.gray
+        assert ds.colorinterp == (first, ColorInterp.alpha)
+        assert (read_color_table(ds) is not None) == has_table
+
+
 def test_mosaic_keeps_a_color_table_next_to_an_alpha_band(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

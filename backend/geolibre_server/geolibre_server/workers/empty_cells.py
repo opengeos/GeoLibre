@@ -21,7 +21,11 @@ def keep_alpha_band(src: Any, dst: Any) -> bool:
 
     has_alpha = ColorInterp.alpha in src.colorinterp
     if has_alpha:
-        dst.colorinterp = src.colorinterp
+        # A band is only a palette when it has a color table, which GDAL knows.
+        dst.colorinterp = [
+            known if c == ColorInterp.palette else c
+            for c, known in zip(src.colorinterp, dst.colorinterp, strict=True)
+        ]
     return has_alpha
 
 
