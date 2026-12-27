@@ -1,7 +1,7 @@
 import { getActiveEllipsoid, latLonBoxArea, type Ellipsoid } from "@geolibre/core/worker-safe";
 import type { RasterData } from "./raster-client";
 import { assertSameGrid } from "./raster-change";
-import { rasterEpsg, toNorthUp } from "./raster-geo";
+import { isWebMercatorRaster, toNorthUp, WEB_MERCATOR_RADIUS } from "./raster-geo";
 
 /**
  * Cut-and-fill / surface volume between an existing surface and a reference
@@ -119,12 +119,6 @@ export function projectedMetersPerUnit(
   return null;
 }
 
-/** EPSG codes of spherical (Pseudo-)Mercator, whose cells are not equal-area. */
-const WEB_MERCATOR_EPSG = new Set([3857, 3785, 900913, 102100, 102113]);
-
-/** Sphere radius Web Mercator projects onto, in metres. */
-const WEB_MERCATOR_RADIUS = 6_378_137;
-
 /** An inverse projection: map coordinates to `[lon, lat]` in degrees. */
 export type InverseProjection = (coord: [number, number]) => [number, number];
 
@@ -238,17 +232,15 @@ export function cellAreasByRow(
   const areas = new Float64Array(raster.height);
   if (!isGeographicRaster(raster)) {
     const mapArea = raster.resX * metersPerUnit * raster.resY * metersPerUnit;
-    const epsg = rasterEpsg(raster);
-    const radius = epsg != null && WEB_MERCATOR_EPSG.has(epsg) ? WEB_MERCATOR_RADIUS : null;
-    if (radius == null) {
+    if (!isWebMercatorRaster(raster)) {
       areas.fill(mapArea);
       return areas;
     }
     // Web Mercator's metres are the Earth's, whatever body the raster shows.
-    const bodyArea = mapArea * (ellipsoid.semiMajorAxisMeters / radius) ** 2;
+    const bodyArea = mapArea * (ellipsoid.semiMajorAxisMeters / WEB_MERCATOR_RADIUS) ** 2;
     for (let row = 0; row < raster.height; row += 1) {
       const y = (raster.originY - (row + 0.5) * raster.resY) * metersPerUnit;
-      const lat = Math.atan(Math.sinh(y / radius));
+      const lat = Math.atan(Math.sinh(y / WEB_MERCATOR_RADIUS));
       areas[row] = bodyArea * Math.cos(lat) ** 2;
     }
     return areas;

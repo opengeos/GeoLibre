@@ -9,6 +9,9 @@ from typing import Any
 # gradientResolutions() in packages/processing/src/raster-client.ts.
 METERS_PER_DEGREE_LAT = 111320.0
 
+# Radius of the sphere that Web Mercator (EPSG:3857) projects onto, in metres.
+WEB_MERCATOR_RADIUS = 6378137.0
+
 
 def terrain_cell_size_m(src: Any) -> tuple[float, float]:
     """Return ``(xres, yres)`` in horizontal units suitable for terrain gradients.
@@ -16,12 +19,21 @@ def terrain_cell_size_m(src: Any) -> tuple[float, float]:
     For geographic CRSs, converts angular pixel spacing (degrees, grads,
     radians, etc. via ``CRS.units_factor``) to metres using the gdaldem
     latitude convention and a ``cos(mid_lat)`` correction on the east-west
-    spacing. Non-geographic or CRS-less rasters return ``src.res`` unchanged.
+    spacing. Web Mercator spacing is ``1 / cos(lat)`` times as long as on the
+    ground, so it is scaled back at the middle latitude. Other projected and
+    CRS-less rasters return ``src.res`` unchanged.
     """
     xres, yres = src.res
     crs = src.crs
-    if crs is None or not crs.is_geographic:
+    if crs is None:
         return float(xres), float(yres)
+    if not crs.is_geographic:
+        if crs.to_epsg() != 3857:
+            return float(xres), float(yres)
+        # cos(lat) is 1 / cosh(y / R) here.
+        mid_y = (src.bounds.bottom + src.bounds.top) / 2.0
+        ground_scale = 1.0 / math.cosh(mid_y / WEB_MERCATOR_RADIUS)
+        return float(xres) * ground_scale, float(yres) * ground_scale
 
     unit_name, rad_per_unit = crs.units_factor
     if rad_per_unit is None or not math.isfinite(rad_per_unit) or rad_per_unit <= 0:

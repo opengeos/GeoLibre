@@ -160,6 +160,35 @@ describe("raster-client compute", () => {
     assert.ok(Math.abs(deg - (Math.atan(5566 / 111320) * 180) / Math.PI) < 1e-4);
   });
 
+  it("scales Web Mercator gradients to ground metres", () => {
+    // At 60 N a Web Mercator metre is half a ground metre: 10 m of rise per
+    // 20 m cell is a 1:1 slope, not 1:2.
+    const y60 = 6378137 * Math.asinh(Math.tan(Math.PI / 3));
+    const band = [0, 10, 20, 0, 10, 20, 0, 10, 20];
+    const grid = (originY: number, epsg: number, flipY = false) =>
+      makeRaster([band], 3, 3, {
+        resX: 20,
+        resY: 20,
+        originY,
+        flipY,
+        geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: epsg },
+      });
+    const centre = (raster: RasterData) => slope(raster, { units: "degrees" }).bands[0][4];
+    for (const epsg of [3857, 900913, 102100]) {
+      assert.ok(Math.abs(centre(grid(y60 + 30, epsg)) - 45) < 1e-3, `EPSG:${epsg}`);
+    }
+    assert.ok(Math.abs(centre(grid(-y60 + 30, 3857)) - 45) < 1e-3, "60 S");
+    assert.ok(Math.abs(centre(grid(y60 - 30, 3857, true)) - 45) < 1e-3, "south-up");
+    // Nothing changes at the equator or in another projection.
+    const plain = (Math.atan(0.5) * 180) / Math.PI;
+    assert.ok(Math.abs(centre(grid(30, 3857)) - plain) < 1e-3);
+    assert.ok(Math.abs(centre(grid(y60 + 30, 32633)) - plain) < 1e-3);
+    // Shading a DEM and shading the same ground in a metre grid agree.
+    const ground = { ...grid(y60 + 30, 32633), resX: 10, resY: 10 };
+    const shade = hillshade(grid(y60 + 30, 3857), {}).bands[0][4];
+    assert.ok(Math.abs(shade - hillshade(ground, {}).bands[0][4]) < 0.01);
+  });
+
   it("honours GeoTIFF angular unit codes before scaling", () => {
     // The same ~30.87 m equator grid as above, expressed in each EPSG angular
     // unit. Per the GeoTIFF 1.0 unit table: 9101 radian, 9102 degree, 9103
