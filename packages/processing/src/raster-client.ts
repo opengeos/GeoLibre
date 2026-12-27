@@ -459,6 +459,10 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
  * Web Mercator metres are not ground metres either: a cell is 1/cos(latitude)
  * times as long on the map as on the ground, so at 60 degrees a slope would
  * come back half as steep as it is. The global DEM download writes such files.
+ *
+ * One latitude, the middle one, stands for the whole raster in both cases, so
+ * gradients drift towards the northern and southern edges of a raster that is
+ * many degrees tall.
  */
 function gradientResolutions(
   input: RasterData,

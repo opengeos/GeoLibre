@@ -866,21 +866,28 @@ def test_hillshade_geographic_crs_east_west_at_60n(
 
 
 @pytest.mark.parametrize(
-    ("crs", "expected"), [("EPSG:3857", 45.0), ("EPSG:32633", 26.565)], ids=["mercator", "utm"]
+    ("crs", "lat", "expected"),
+    [
+        ("EPSG:3857", 60, 45.0),
+        ("EPSG:3857", -60, 45.0),
+        ("ESRI:102113", 60, 45.0),
+        ("EPSG:32633", 60, 26.565),
+    ],
 )
 def test_slope_web_mercator_uses_ground_metres(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     crs: str,
+    lat: float,
     expected: float,
 ) -> None:
-    # At 60 deg N a 20 m Web Mercator cell is 10 m of ground, so a 10 m rise per
+    # At 60 deg a 20 m Web Mercator cell is 10 m of ground, so a 10 m rise per
     # col is a 45 deg slope. In UTM the same cell is 20 m of ground.
-    y60 = 6378137.0 * float(np.arcsinh(np.tan(np.pi / 3)))
+    y = 6378137.0 * float(np.arcsinh(np.tan(np.radians(lat))))
     dem = np.broadcast_to(np.arange(5, dtype="float32")[None, :] * 10.0, (5, 5)).copy()
-    src = _write_raster(tmp_path / "dem_60n.tif", dem, crs=crs, origin=(0.0, y60 + 50.0), res=20.0)
-    out = tmp_path / "slope_60n.tif"
+    src = _write_raster(tmp_path / "dem_60.tif", dem, crs=crs, origin=(0.0, y + 50.0), res=20.0)
+    out = tmp_path / "slope_60.tif"
     _run_worker(
         monkeypatch,
         "raster_tools.slope",

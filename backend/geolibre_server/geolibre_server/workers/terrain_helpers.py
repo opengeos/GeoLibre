@@ -9,8 +9,10 @@ from typing import Any
 # gradientResolutions() in packages/processing/src/raster-client.ts.
 METERS_PER_DEGREE_LAT = 111320.0
 
-# Radius of the sphere that Web Mercator (EPSG:3857) projects onto, in metres.
+# Radius of the sphere that Web Mercator projects onto, in metres, and the codes
+# it has had. Both mirror packages/processing/src/raster-geo.ts.
 WEB_MERCATOR_RADIUS = 6378137.0
+WEB_MERCATOR_CODES = frozenset({"3857", "3785", "900913", "102100", "102113"})
 
 
 def terrain_cell_size_m(src: Any) -> tuple[float, float]:
@@ -22,13 +24,18 @@ def terrain_cell_size_m(src: Any) -> tuple[float, float]:
     spacing. Web Mercator spacing is ``1 / cos(lat)`` times as long as on the
     ground, so it is scaled back at the middle latitude. Other projected and
     CRS-less rasters return ``src.res`` unchanged.
+
+    One latitude stands for the whole raster, so gradients drift towards the
+    northern and southern edges of a raster that is many degrees tall.
     """
     xres, yres = src.res
     crs = src.crs
     if crs is None:
         return float(xres), float(yres)
     if not crs.is_geographic:
-        if crs.to_epsg() != 3857:
+        # Not to_epsg(), which is None for the ESRI codes.
+        authority = crs.to_authority()
+        if authority is None or authority[1] not in WEB_MERCATOR_CODES:
             return float(xres), float(yres)
         # cos(lat) is 1 / cosh(y / R) here.
         mid_y = (src.bounds.bottom + src.bounds.top) / 2.0
