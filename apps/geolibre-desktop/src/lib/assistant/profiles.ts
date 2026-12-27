@@ -193,9 +193,9 @@ const KEY_SEPARATOR = "\u0000";
  * — conversation history included.
  *
  * Only the fields that feed {@link configForProfile} and `configForProvider`
- * are included. A profile's `name` is deliberately left out: renaming a profile
- * in Settings does not change how its agent is built, so it must not count as a
- * different selection.
+ * are included, plus the reasoning effort. A profile's `name` is deliberately
+ * left out: renaming a profile in Settings does not change how its agent is
+ * built, so it must not count as a different selection.
  *
  * @param selection A saved profile, a legacy provider/model pin, or null for
  *   auto-resolution from the runtime env.
@@ -211,9 +211,14 @@ export function assistantSelectionKey(
     const fields = Object.keys(selection.fieldValues)
       .sort()
       .map((key) => `${key}=${selection.fieldValues[key]}`);
-    return ["profile", selection.id, selection.provider, selection.modelId, ...fields].join(
-      KEY_SEPARATOR,
-    );
+    return [
+      "profile",
+      selection.id,
+      selection.provider,
+      selection.modelId,
+      selection.reasoningEffort ?? "",
+      ...fields,
+    ].join(KEY_SEPARATOR);
   }
   return ["provider", selection.provider, selection.model ?? ""].join(KEY_SEPARATOR);
 }
@@ -230,5 +235,8 @@ export function configForProfile(
     ...(profile.provider === "webgpu" ? { GEOLIBRE_WEBGPU_AI_ENABLED: "true" } : {}),
     ...profile.fieldValues,
   };
-  return configForProvider(profile.provider, profile.modelId, augmented);
+  const config = configForProvider(profile.provider, profile.modelId, augmented);
+  return config && profile.reasoningEffort
+    ? { ...config, reasoningEffort: profile.reasoningEffort }
+    : config;
 }

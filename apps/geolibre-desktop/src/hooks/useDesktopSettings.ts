@@ -44,6 +44,7 @@ import {
 } from "../lib/s3-connections";
 import { ASSISTANT_PROVIDER_IDS } from "../lib/assistant/provider";
 import type { AssistantProfile } from "../lib/assistant/provider";
+import { parseReasoningEffort } from "../lib/assistant/reasoning-effort";
 import {
   DEFAULT_TOUCH_UI_MODE,
   isTouchUiMode,
@@ -576,6 +577,7 @@ function normalizeAssistantProfiles(value: unknown, legacyEnv: unknown): Assista
         typeof candidate.modelId === "string" && candidate.modelId.trim()
           ? candidate.modelId.trim()
           : "";
+      const reasoningEffort = parseReasoningEffort(candidate.reasoningEffort);
       const fieldValues: Record<string, string> = {};
       if (
         candidate.fieldValues &&
@@ -607,6 +609,7 @@ function normalizeAssistantProfiles(value: unknown, legacyEnv: unknown): Assista
           name,
           provider,
           modelId,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           fieldValues,
           ...(configuredSecretKeys.length > 0 ? { configuredSecretKeys } : {}),
         }),

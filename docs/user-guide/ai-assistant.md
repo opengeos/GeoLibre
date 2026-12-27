@@ -259,6 +259,29 @@ When more than one provider key is configured, a **provider** dropdown appears i
 the panel header; a **model** dropdown lets you switch models for the selected
 provider. Your choice is remembered across sessions.
 
+### Reasoning effort
+
+Each profile in **Settings → AI Providers** has a **Reasoning effort** level:
+**Default**, **Low**, **Medium**, **High**, or **Extra high**. Higher levels can
+help with complex, multi-step GIS tasks, but replies take longer and use more
+tokens. **Default** sends no level, so the model uses its own.
+
+The levels a model accepts vary. For the **Google Gemini**, **Anthropic**, and
+**Amazon Bedrock** providers, GeoLibre adjusts the level to the model:
+
+- **Extra high** is sent as **High** to models whose levels stop there: Gemini 3,
+  Gemini 4 Carbon, Claude 4.6, Claude Opus 4.5, and Claude Mythos Preview. The
+  Gemini `-latest` aliases are treated the same way.
+- Gemini 2 models, Claude models before 4.6 (except Opus 4.5), and Bedrock models
+  other than Claude are sent no level.
+- Any other model is sent the level as chosen.
+
+Every other provider, including gateways such as OpenRouter, is always sent the
+level as chosen, whichever model you use. If a provider rejects the level, set the
+profile back to **Default**.
+
+The **WebGPU** provider has no reasoning effort setting.
+
 ### Reading keys from your system environment (desktop)
 
 On the **desktop app**, GeoLibre also reads the assistant's keys directly from
