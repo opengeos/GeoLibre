@@ -33,6 +33,16 @@ describe("parseLatLon — decimal degrees", () => {
     assertClose(parseLatLon("-97.514272, 35.475317"), 35.475317, -97.514272);
   });
 
+  it("keeps the sign of a pair in brackets", () => {
+    assertClose(parseLatLon("(-33.8688, 151.2093)"), -33.8688, 151.2093);
+    assertClose(parseLatLon("[-22.9068, -43.1729]"), -22.9068, -43.1729);
+  });
+
+  it("reads the typographic minus as a sign", () => {
+    assertClose(parseLatLon("\u221222.9068, \u221243.1729"), -22.9068, -43.1729);
+    assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
+  });
+
   it("honors hemisphere letters on bare decimals regardless of order", () => {
     assertClose(parseLatLon("0.1278W, 51.5074N"), 51.5074, -0.1278);
   });
