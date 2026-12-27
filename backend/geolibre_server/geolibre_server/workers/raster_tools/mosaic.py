@@ -183,6 +183,8 @@ def main() -> None:
                 # NaN is not a transparency; 0 is.
                 mosaic[alphas[0]][~filled[alphas[0]]] = 0
         profile = sources[0].profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
     finally:
         copies.close()

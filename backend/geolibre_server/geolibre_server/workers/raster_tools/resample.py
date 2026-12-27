@@ -39,6 +39,8 @@ def main() -> None:
             )
         transform = from_origin(left, top, resolution, resolution)
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(transform=transform, width=width, height=height, compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
             if src.nodata is None and ColorInterp.alpha not in src.colorinterp:

@@ -36,6 +36,7 @@ def main() -> None:
     out = np.where(input_invalid | np.isnan(out), nodata, out).astype("float32")
 
     profile.update(dtype="float32", count=1, nodata=nodata, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(out, 1)
     print(f"Wrote slope ({units}) to {output_path}")

@@ -24,6 +24,8 @@ def main() -> None:
             src.crs, dst_crs, src.width, src.height, *src.bounds
         )
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(
             crs=dst_crs, transform=transform, width=width, height=height, compress="deflate"
         )
