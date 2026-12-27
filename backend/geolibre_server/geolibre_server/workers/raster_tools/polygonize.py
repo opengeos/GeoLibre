@@ -3,7 +3,6 @@
 
 def main() -> None:
     import json
-    import math
     import sys
 
     import numpy as np
@@ -19,18 +18,17 @@ def main() -> None:
 
     with rasterio.open(input_path) as src:
         arr = src.read(band)
-        mask = src.read_masks(band)
-        valid = (mask > 0).astype("uint8")
-        if src.nodata is not None and isinstance(src.nodata, float) and math.isnan(src.nodata):
-            valid = (valid & (~np.isnan(arr)).astype("uint8")).astype("uint8")
+        # A raster can hold NaN or infinity without declaring it as nodata. JSON has
+        # neither, so such a polygon would make the whole file unreadable.
+        valid = (src.read_masks(band) > 0) & np.isfinite(arr)
         transform = src.transform
         crs = src.crs
 
     if np.issubdtype(arr.dtype, np.floating):
         print(
-            "Warning: rasterio.features.shapes floor-truncates float bands to int32, "
-            "so sub-integer values are merged. Polygonize is best suited to "
-            "categorical (integer) rasters."
+            "Warning: only neighbouring cells with exactly the same value are merged, "
+            "so a float band can give one polygon per cell. Polygonize is best suited "
+            "to categorical rasters; reclassify a continuous one first."
         )
 
     def _outer_ring_area(geom):

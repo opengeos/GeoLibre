@@ -1027,7 +1027,7 @@ def test_polygonize_integer_classes_largest_first(
         {"input_path": str(src), "output_path": str(out), "field": "cls", "connectivity": 8},
     )
     captured = capsys.readouterr().out
-    assert "floor-truncates" not in captured
+    assert "Warning" not in captured
     fc = json.loads(out.read_text())
     assert fc["crs"]["properties"]["name"] == "urn:ogc:def:crs:EPSG::3857"
     assert [f["properties"]["cls"] for f in fc["features"]] == [1, 2]
@@ -1050,10 +1050,29 @@ def test_polygonize_float_band_with_nan_nodata(
     _run_worker(
         monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
     )
-    assert "floor-truncates" in capsys.readouterr().out
+    assert "exactly the same value" in capsys.readouterr().out
     fc = json.loads(out.read_text())
     assert [f["properties"]["value"] for f in fc["features"]] == [4.0]
     assert ("crs" in fc) is has_wkt
+
+
+@pytest.mark.parametrize("nodata", [None, -9999.0, float("nan")])
+def test_polygonize_leaves_out_cells_that_are_not_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nodata: float | None
+) -> None:
+    grid = [[1.25, 1.25, np.nan], [1.75, np.inf, np.nan], [1.75, -9999, -np.inf]]
+    src = _write_raster(tmp_path / "float.tif", grid, nodata=nodata)
+    out = tmp_path / "polys.geojson"
+    _run_worker(
+        monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
+    )
+
+    def refuse(constant: str) -> None:
+        raise AssertionError(f"{constant} is not valid JSON")
+
+    fc = json.loads(out.read_text(), parse_constant=refuse)
+    values = sorted(f["properties"]["value"] for f in fc["features"])
+    assert values == ([1.25, 1.75] if nodata == -9999 else [-9999, 1.25, 1.75])
 
 
 # --- terrain (geographic CRS) ---------------------------------------------------
