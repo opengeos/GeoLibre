@@ -18,7 +18,7 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         transform = src.transform
-        metres_per_unit = terrain_metres_per_unit(src)
+        metres_per_unit = terrain_metres_per_unit(src, params)
         profile = src.profile.copy()
 
     # Aspect is a direction, so a z_factor would cancel inside arctan2; it is

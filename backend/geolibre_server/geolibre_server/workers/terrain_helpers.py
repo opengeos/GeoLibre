@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,10 @@ import numpy as np
 # Metres per degree of latitude on WGS84. Mirrors METERS_PER_DEGREE_LAT and
 # gradientResolutions() in packages/processing/src/raster-client.ts.
 METERS_PER_DEGREE_LAT = 111320.0
+
+# Mean radius of the Earth in metres, (2a + b) / 3 on WGS84. Mirrors
+# EARTH_MEAN_RADIUS_METERS in packages/core/src/ellipsoids.ts.
+EARTH_MEAN_RADIUS = 6378137.0 * (1 - 1 / 298.257223563 / 3)
 
 # Radius of the sphere that Web Mercator projects onto, in metres, and the codes
 # it has had. Both mirror packages/processing/src/raster-geo.ts.
@@ -43,24 +48,47 @@ def is_web_mercator(crs: Any) -> bool:
     )
 
 
-def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
+def _body_radius(params: Mapping[str, Any], name: str, earth: float) -> float:
+    """Return a radius of the project's body from the tool parameters.
+
+    Args:
+        params: The parameters of the tool.
+        name: The parameter that holds the radius, in metres.
+        earth: The radius of the Earth, which applies without the parameter.
+
+    Returns:
+        The radius in metres.
+
+    Raises:
+        ValueError: If the parameter is not a positive number.
+    """
+    radius = float(params.get(name, earth))
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError(f"{name} must be a positive number of metres.")
+    return radius
+
+
+def terrain_metres_per_unit(src: Any, params: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     """Return the ground length of one CRS unit eastwards and northwards.
 
     For geographic CRSs, converts angular units (degrees, grads, radians, etc.
     via ``CRS.units_factor``) to metres using the gdaldem latitude convention
     and a ``cos(lat)`` correction on the east-west axis. A Web Mercator metre is
     ``1 / cos(lat)`` times as long as on the ground, so it is scaled back. Other
-    projected and CRS-less rasters return 1.
+    projected and CRS-less rasters return 1. Both conversions are for the body of
+    the project, whose radii are in ``params`` when it is not the Earth.
 
     Args:
         src: The open rasterio dataset.
+        params: The parameters of the tool.
 
     Returns:
         Two arrays that broadcast over the raster: one value for each row, which
         has its own latitude, or for each cell where a rotated raster needs it.
 
     Raises:
-        ValueError: If the angular unit of a geographic CRS is not usable.
+        ValueError: If the angular unit of a geographic CRS or a radius of the
+            body is not usable.
     """
     crs = src.crs
     deg_per_unit = None
@@ -81,11 +109,14 @@ def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
     if src.transform.d:
         y = y + src.transform.d * (np.arange(src.width) + 0.5)
     if deg_per_unit is None:
+        # The map's metres are the Earth's, whatever body the raster shows.
+        radius = _body_radius(params, "body_semi_major_axis_m", WEB_MERCATOR_RADIUS)
         # cos(lat) is 1 / cosh(y / R) here.
-        ground_scale = 1.0 / np.cosh(y / WEB_MERCATOR_RADIUS)
+        ground_scale = radius / WEB_MERCATOR_RADIUS / np.cosh(y / WEB_MERCATOR_RADIUS)
         return ground_scale, ground_scale
     lon_scale = np.maximum(np.cos(np.radians(y * deg_per_unit)), 1e-4)
-    scale_y = deg_per_unit * METERS_PER_DEGREE_LAT
+    radius = _body_radius(params, "body_mean_radius_m", EARTH_MEAN_RADIUS)
+    scale_y = deg_per_unit * METERS_PER_DEGREE_LAT * radius / EARTH_MEAN_RADIUS
     return scale_y * lon_scale, np.full((src.height, 1), scale_y)
 
 
