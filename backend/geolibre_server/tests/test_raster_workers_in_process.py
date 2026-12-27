@@ -726,6 +726,36 @@ def test_the_order_of_rows_and_cols_does_not_matter(
         assert actual[cell] == pytest.approx(value)
 
 
+def test_mosaic_keeps_64_bit_integers_of_a_south_up_raster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Doubles cannot tell these values apart, and 0 is nodata.
+    values = np.arange(48, dtype="int64").reshape(8, 6) + 2**60
+    values[::3] = 0
+    a = _write_raster(tmp_path / "a.tif", values, nodata=0, dtype="int64")
+    b = _write_raster(
+        tmp_path / "b.tif", values + 100, origin=(40.0, 60.0), nodata=0, dtype="int64"
+    )
+    relaid = _relay(a, tmp_path / "relaid.tif", south_up=True, east_to_west=False)
+    results = []
+    for path in (a, relaid):
+        out = tmp_path / f"out_{path.name}"
+        _run_worker(
+            monkeypatch,
+            "raster_tools.mosaic",
+            {
+                "input_path": str(path),
+                "raster_2": str(b),
+                "output_path": str(out),
+                "method": "min",
+            },
+        )
+        _result(capsys)
+        results.append(_cells(out))
+    assert len(results[0]) > 10
+    assert results[1] == results[0]
+
+
 # --- contour --------------------------------------------------------------------
 
 

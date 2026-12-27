@@ -1,38 +1,52 @@
 """Raster processing worker for 'mosaic'."""
 
 
-def _north_up(src):
-    """Return ``src``, or a view of it whose rows run south and cols run east.
+def _north_up(src, stack):
+    """Return ``src``, or a copy of it whose rows run south and cols run east.
 
-    ``merge`` only works with that layout. The view has the same grid, so no value
-    is interpolated.
+    ``merge`` only works with that layout. The cells are copied in reverse order rather
+    than read through a ``WarpedVRT``, which rounds 64-bit integers to doubles and
+    ignores their nodata value.
 
     Args:
         src: The open rasterio dataset.
+        stack: The ``contextlib.ExitStack`` that closes the copy.
 
     Returns:
-        ``src`` itself, or a ``WarpedVRT`` to close before it. A validity mask
-        of ``src`` is an extra alpha band there.
+        ``src`` itself, or an in-memory dataset with the same bands and mask.
     """
     from rasterio.enums import ColorInterp
+    from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
-    from rasterio.vrt import WarpedVRT
 
     a, b, _, d, e, _ = src.transform[:6]
     if b != 0 or d != 0 or (a > 0 and e < 0):
         return src
     left, top = min(src.bounds.left, src.bounds.right), max(src.bounds.bottom, src.bounds.top)
-    return WarpedVRT(
-        src,
-        crs=src.crs,
-        transform=from_origin(left, top, *src.res),
+    rows = slice(None, None, -1 if e > 0 else 1)
+    cols = slice(None, None, -1 if a < 0 else 1)
+    memfile = stack.enter_context(MemoryFile())
+    with memfile.open(
+        driver="GTiff",
         width=src.width,
         height=src.height,
-        add_alpha=src.nodata is None and ColorInterp.alpha not in src.colorinterp,
-    )
+        count=src.count,
+        dtype=src.dtypes[0],
+        crs=src.crs,
+        transform=from_origin(left, top, *src.res),
+        nodata=src.nodata,
+        BIGTIFF="IF_SAFER",
+    ) as copy:
+        copy.colorinterp = src.colorinterp
+        for band in src.indexes:
+            copy.write(src.read(band)[rows, cols], band)
+        if src.nodata is None and ColorInterp.alpha not in src.colorinterp:
+            copy.write_mask(src.dataset_mask()[rows, cols])
+    return stack.enter_context(memfile.open())
 
 
 def main() -> None:
+    import contextlib
     import json
     import sys
 
@@ -58,7 +72,7 @@ def main() -> None:
     # Open inside the try so a failure on a later path still closes the handles
     # opened before it (a list comprehension would raise before ``finally`` is set).
     sources = []
-    grids = []
+    copies = contextlib.ExitStack()
     try:
         for p in paths:
             sources.append(rasterio.open(p))
@@ -87,8 +101,7 @@ def main() -> None:
                 )
         import math
 
-        for s in sources:
-            grids.append(_north_up(s))
+        grids = [_north_up(s, copies) for s in sources]
         xres, yres = sources[0].res
         min_x = min(g.bounds.left for g in grids)
         min_y = min(g.bounds.bottom for g in grids)
@@ -104,14 +117,12 @@ def main() -> None:
             bounds=aligned_bounds,
             res=(xres, yres),
             method=method,
-            indexes=list(range(1, base_count + 1)),
         )
         profile = sources[0].profile.copy()
     finally:
-        # A grid is the source itself unless it had to be turned north-up.
-        for s in (*grids, *sources):
-            if not s.closed:
-                s.close()
+        copies.close()
+        for s in sources:
+            s.close()
 
     profile.update(
         height=mosaic.shape[1],
