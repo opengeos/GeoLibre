@@ -23,6 +23,7 @@ rasterio = pytest.importorskip("rasterio")
 
 from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
+from rasterio.warp import transform as warp_transform  # noqa: E402
 
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
 
@@ -726,7 +727,7 @@ def test_cells_without_data_stay_empty(
         values = ds.read(1)
         assert ds.colorinterp == colorinterp
         centers = np.array([ds.xy(row, col) for row, col in np.ndindex(ds.shape)]).T
-        xs, ys = rasterio.warp.transform(ds.crs, "EPSG:32633", *centers)
+        xs, ys = warp_transform(ds.crs, "EPSG:32633", *centers)
     # The values of the empty cells do not mix into the others.
     assert set(values[valid]) == {100}
     cols = np.reshape((np.array(xs) - 300000) / 1000, values.shape)
@@ -734,9 +735,57 @@ def test_cells_without_data_stay_empty(
     inside = (cols >= 0) & (cols < 20) & (rows >= 0) & (rows < 20)
     if marked_by != "nothing":
         inside &= (cols >= 5) | (rows >= 5)
-    # Only cells at an edge can differ.
-    assert (valid != inside).sum() <= 12
-    assert (~inside).any() == (tool == "reproject" or marked_by != "nothing")
+    # GDAL approximates the positions, so a cell can only differ next to one across the edge.
+    around = np.pad(inside, 1, mode="edge")
+    neighbors = [around[:-2, 1:-1], around[2:, 1:-1], around[1:-1, :-2], around[1:-1, 2:]]
+    at_edge = np.any([n != inside for n in neighbors], axis=0)
+    assert not ((valid != inside) & ~at_edge).any()
+    # The output has empty cells exactly when the source does or the grid is turned.
+    assert (~valid).any() == (tool == "reproject" or marked_by != "nothing")
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+@pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [("reproject", {"dst_crs": "EPSG:32633"}), ("resample", {"resolution": 1000})],
+)
+def test_a_mask_next_to_an_alpha_band_keeps_its_cells_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    params: dict,
+    resampling: str,
+    dtype: str,
+) -> None:
+    """The cells hidden by a mask stay empty where the alpha band says they are opaque."""
+    data = np.full((4, 20, 20), 100)
+    data[-1] = np.iinfo(dtype).max
+    empty = np.zeros((20, 20), dtype=bool)
+    empty[5:10, 5:10] = True
+    data[:3, empty] = 30
+    path = _write_raster(
+        tmp_path / "in.tif",
+        data,
+        crs="EPSG:32633",
+        nodata=None,
+        origin=(300000.0, 5500000.0),
+        res=1000,
+        dtype=dtype,
+    )
+    with rasterio.open(path, "r+") as ds:
+        ds.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+        ds.write_mask(~empty)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), "resampling": resampling, **params},
+    )
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp[-1] == ColorInterp.alpha
+        np.testing.assert_array_equal(ds.dataset_mask() == 0, empty)
+        assert set(ds.read(1)[~empty]) == {100}
 
 
 # --- color tables ---------------------------------------------------------------

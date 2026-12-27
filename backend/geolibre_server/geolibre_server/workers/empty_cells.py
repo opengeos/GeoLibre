@@ -8,7 +8,8 @@ from typing import Any
 def keep_alpha_band(src: Any, dst: Any) -> bool:
     """Mark the alpha band of a new raster, as the profile of the source does not say it.
 
-    GDAL only assumes one for an 8-bit RGBA raster.
+    GDAL only assumes one for an 8-bit RGBA raster. The other bands get the color of the
+    source as well, except that a palette band without a color table becomes a gray one.
 
     Args:
         src: The open rasterio dataset to read.
@@ -42,11 +43,14 @@ def write_warped(src: Any, dst: Any, method: Any) -> None:
         method: The ``rasterio.enums.Resampling`` method.
     """
     import rasterio
+    from rasterio.enums import MaskFlags
     from rasterio.vrt import WarpedVRT
     from rasterio.warp import reproject
 
     has_alpha = keep_alpha_band(src, dst)
-    if src.nodata is not None:
+    # A VRT only looks at the alpha band when there is one, but reproject() reads the mask.
+    masked_alpha = has_alpha and src.mask_flag_enums[0] == [MaskFlags.per_dataset]
+    if src.nodata is not None or masked_alpha:
         for band in src.indexes:
             reproject(
                 source=rasterio.band(src, band),
