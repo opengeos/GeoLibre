@@ -210,21 +210,26 @@ describe("raster-client compute", () => {
       });
     }
 
-    // The same in Web Mercator: 100 km rows, rising half a map metre per metre,
-    // with the equator at row 100 of 161.
+    // The same in Web Mercator: 100 km rows, rising half a map metre per metre
+    // eastwards or southwards, with the equator at row 100 of 161.
     const height = 161;
     const res = 1e5;
-    const ramp = Array.from({ length: height }, () => [0, res / 2, res]).flat();
-    const mercator = makeRaster([ramp], 3, height, {
-      resX: res,
-      resY: res,
-      originY: 100.5 * res,
-      geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
-    });
-    const out = slope(mercator, { units: "percent" }).bands[0];
-    for (const row of [1, 40, 80, 120, 159]) {
-      const expected = 50 * Math.cosh(((100 - row) * res) / 6378137);
-      assert.ok(Math.abs(out[row * 3 + 1] - expected) < 1e-3, `row ${row}`);
+    const rows = Array.from({ length: height }, (_, row) => row);
+    for (const [name, ramp] of Object.entries({
+      eastwards: rows.flatMap(() => [0, res / 2, res]),
+      southwards: rows.flatMap((row) => Array(3).fill((row * res) / 2)),
+    })) {
+      const mercator = makeRaster([ramp], 3, height, {
+        resX: res,
+        resY: res,
+        originY: 100.5 * res,
+        geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
+      });
+      const out = slope(mercator, { units: "percent" }).bands[0];
+      for (const row of [1, 40, 80, 120, 159]) {
+        const expected = 50 * Math.cosh(((100 - row) * res) / 6378137);
+        assert.ok(Math.abs(out[row * 3 + 1] - expected) < 1e-3, `${name}, row ${row}`);
+      }
     }
   });
 

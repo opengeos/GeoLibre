@@ -905,10 +905,11 @@ def test_slope_web_mercator_uses_ground_metres(
 
 @pytest.mark.parametrize("south_up", [False, True])
 @pytest.mark.parametrize(
-    ("crs", "res", "ground_width"),
+    ("crs", "res", "axis", "ground_size"),
     [
-        ("EPSG:4326", 10.0, lambda y: 10 * 111320.0 * np.cos(np.radians(y))),
-        ("EPSG:3857", 1e6, lambda y: 1e6 / np.cosh(y / 6378137.0)),
+        ("EPSG:4326", 10.0, 1, lambda y: 10 * 111320.0 * np.cos(np.radians(y))),
+        ("EPSG:3857", 1e6, 1, lambda y: 1e6 / np.cosh(y / 6378137.0)),
+        ("EPSG:3857", 1e6, 0, lambda y: 1e6 / np.cosh(y / 6378137.0)),
     ],
 )
 def test_slope_uses_the_latitude_of_each_row(
@@ -917,12 +918,13 @@ def test_slope_uses_the_latitude_of_each_row(
     capsys: pytest.CaptureFixture[str],
     crs: str,
     res: float,
-    ground_width: Callable[[np.ndarray], np.ndarray],
+    axis: int,
+    ground_size: Callable[[np.ndarray], np.ndarray],
     south_up: bool,
 ) -> None:
     # From 7.5 rows north of the equator to 5.5 rows south of it, so rows in the
-    # wrong order show. The elevation rises 1000 km per col.
-    dem = np.broadcast_to(np.arange(4, dtype="float32")[None, :] * 1e6, (13, 4)).copy()
+    # wrong order show. The elevation rises 1000 km per row or col.
+    dem = np.indices((13, 4), dtype="float32")[axis] * 1e6
     top, bottom = 7.5 * res, -5.5 * res
     src = _write_raster(tmp_path / "tall.tif", dem, crs=crs, origin=(0.0, top), res=res)
     if south_up:
@@ -938,7 +940,7 @@ def test_slope_uses_the_latitude_of_each_row(
     with rasterio.open(out) as ds:
         actual = ds.read(1)
     y = (np.arange(13) - 5) * res if south_up else (7 - np.arange(13)) * res
-    expected = 1e6 / ground_width(y) * 100
+    expected = 1e6 / ground_size(y) * 100
     assert actual == pytest.approx(np.repeat(expected[:, None], 4, axis=1), rel=1e-6)
 
 
