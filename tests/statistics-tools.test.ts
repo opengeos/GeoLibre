@@ -144,6 +144,15 @@ describe("global Moran's I", () => {
     assert.ok(observed < 0, `expected I < 0, got ${observed}`);
   });
 
+  it("does not call a field clustered when every permutation gives the same I", () => {
+    // Every feature neighbors all the others, so the order of the values cannot
+    // change I. Only rounding does, as the sums run in another order.
+    const layer = gradientLine([0.1, 0.7, 1.3, 2.9, 3.1, 4.7, 5.3, 6.1, 7.9, 8.3]);
+    const { messages } = run(globalMoransITool, layer, { k: 9, permutations: 99 });
+    assert.equal(loggedNumber(messages, "p (sim):"), 1);
+    assert.ok(messages.some((m) => m.includes("no significant spatial autocorrelation")));
+  });
+
   it("errors on a constant field and on too few features", () => {
     const constant = run(globalMoransITool, gradientLine([5, 5, 5, 5]), {
       k: 2,
@@ -213,6 +222,55 @@ describe("local Moran's I (LISA)", () => {
       assert.equal(f.properties?.["v_lisa_q"], 1);
       assert.ok((f.properties?.["v_lisa_I"] as number) > 0);
     }
+  });
+
+  it("does not flag the only non-zero count of a layer as an outlier", () => {
+    // Whichever features the permutations draw as neighbors, they are zeros like
+    // the real ones, so nothing about the feature's surroundings is unusual.
+    const layer = gradientLine(Array.from({ length: 30 }, (_, i) => (i === 15 ? 1 : 0)));
+    const { results } = run(localMoransITool, layer, { k: 4, permutations: 99 });
+    const lone = results[0].geojson.features.find((f) => f.properties?.["v"] === 1);
+    assert.equal(lone?.properties?.["v_lisa_p"], 1);
+    assert.equal(lone?.properties?.["v_lisa_cluster"], "Not significant");
+  });
+
+  it("does not flag a value that equals the mean", () => {
+    // Its local I is 0 whatever the neighbors are.
+    const layer = gradientLine([-4, -3, -2, -1, 0, 1, 2, 3, 4]);
+    const { results } = run(localMoransITool, layer, { k: 2, permutations: 99 });
+    const middle = results[0].geojson.features.find((f) => f.properties?.["v"] === 0);
+    assert.equal(middle?.properties?.["v_lisa_p"], 1);
+    assert.equal(middle?.properties?.["v_lisa_cluster"], "Not significant");
+  });
+
+  it("does not flag a value that differs from the mean only by rounding", () => {
+    // The mean of these is 0.7, but adding them up gives 0.7000000000000001.
+    const values = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1];
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    assert.notEqual(mean, 0.7);
+    const { results } = run(localMoransITool, gradientLine(values), { k: 2, permutations: 99 });
+    const middle = results[0].geojson.features.find((f) => f.properties?.["v"] === 0.7);
+    assert.equal(middle?.properties?.["v_lisa_p"], 1);
+  });
+
+  it("counts permutations that differ from the observed I by rounding as ties", () => {
+    // Every feature neighbors all the others, so each permutation adds up the
+    // same values in another order.
+    const layer = gradientLine([0.1, 0.7, 1.3, 2.9, 3.1, 4.7, 5.3, 6.1, 7.9, 8.3]);
+    const { results } = run(localMoransITool, layer, { k: 9, permutations: 99 });
+    for (const f of results[0].geojson.features) assert.equal(f.properties?.["v_lisa_p"], 1);
+  });
+
+  it("still finds a cluster of ones among zeros, and a zero inside it", () => {
+    // 60 features in a row. Of the four neighbors of the 0 in the middle of the
+    // ones, all are ones, which a random draw gives once in about 2,200 times.
+    const ones = new Set([20, 21, 22, 23, 24, 26, 27, 28, 29, 30]);
+    const layer = gradientLine(Array.from({ length: 60 }, (_, i) => (ones.has(i) ? 1 : 0)));
+    const { results } = run(localMoransITool, layer, { k: 4, permutations: 999 });
+    const cluster = results[0].geojson.features.map((f) => f.properties?.["v_lisa_cluster"]);
+    assert.equal(cluster[22], "High-High");
+    assert.equal(cluster[25], "Low-High");
+    assert.equal(cluster[45], "Not significant");
   });
 
   it("finds a polygon's neighbors from its area centroid, not its vertex mean", () => {
