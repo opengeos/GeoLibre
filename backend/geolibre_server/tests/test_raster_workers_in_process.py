@@ -715,6 +715,11 @@ def test_the_order_of_rows_and_cols_does_not_matter(
         _result(capsys)
         results.append(_cells(out))
     expected, actual = results
+    if tool == "mosaic":
+        first, second = _cells(north_up), _cells(other)
+        # Every value of the second raster is higher.
+        merged = second | first if params["method"] == "first" else first | second
+        assert {cell: expected[cell] for cell in merged} == merged
     assert len(expected) > 10
     assert actual.keys() == expected.keys()
     for cell, value in expected.items():

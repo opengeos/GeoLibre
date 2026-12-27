@@ -26,7 +26,8 @@ def main() -> None:
 
     max_pixels = 250_000_000
     with rasterio.open(input_path) as src:
-        # The "top" of a south-up raster is its southern edge, where its rows start.
+        # Sorted, because bounds.top is the edge where the rows start, and that is
+        # the southern one in a south-up raster.
         left, right = sorted((src.bounds.left, src.bounds.right))
         bottom, top = sorted((src.bounds.bottom, src.bounds.top))
         width = max(1, int(math.ceil((right - left) / resolution - 1e-9)))

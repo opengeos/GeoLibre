@@ -4,8 +4,8 @@
 def _north_up(src):
     """Return ``src``, or a view of it whose rows run south and cols run east.
 
-    ``merge`` reads no other layout. The view has the same grid, so no value is
-    interpolated.
+    ``merge`` only works with that layout. The view has the same grid, so no value
+    is interpolated.
 
     Args:
         src: The open rasterio dataset.
