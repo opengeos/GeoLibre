@@ -594,7 +594,11 @@ function readWeightsParams(ctx: ProcessingContext): {
 
 // -- Global Moran's I --------------------------------------------------------
 
-/** How far rounding may push a permuted Moran's I from the observed one it equals. */
+/**
+ * How far rounding may push a permuted Moran's I from the observed one it equals.
+ * I has no unit, since the values are divided by their variance, so one number
+ * fits every field. Rounding stays orders of magnitude below it.
+ */
 const PERMUTATION_TIE_TOLERANCE = 1e-9;
 
 /**
@@ -693,7 +697,10 @@ export const globalMoransITool: ProcessingAlgorithm = {
     // recompute I. (The conditional variant — holding z_i fixed — is used for
     // the per-feature local statistic below.)
     const permValues = z.slice();
-    const pSim = permutationP(observed, permutations, () => moran(shuffle(permValues)));
+    const pSim = permutationP(observed, permutations, () => {
+      shuffle(permValues);
+      return moran(permValues);
+    });
     const pattern =
       pSim > 0.05
         ? "no significant spatial autocorrelation"
