@@ -1125,7 +1125,9 @@ def test_slope_on_another_body(
     assert center == pytest.approx(100.0 / size_on_mars * 100, rel=1e-6)
 
 
-@pytest.mark.parametrize("radius", [0, -1.0, float("nan"), float("inf"), None, "Mars"])
+@pytest.mark.parametrize(
+    "radius", [0, -1.0, float("nan"), float("inf"), None, "Mars", "3396190", True]
+)
 @pytest.mark.parametrize(
     ("crs", "name"),
     [("EPSG:3857", "body_semi_major_axis_m"), ("EPSG:4326", "body_mean_radius_m")],
@@ -1139,6 +1141,21 @@ def test_terrain_metres_per_unit_rejects_a_body_without_a_radius(
     path = _write_raster(tmp_path / "dem.tif", dem, crs=crs)
     with rasterio.open(path) as src, pytest.raises(ValueError, match=f"{name} must be a positive"):
         terrain_metres_per_unit(src, {name: radius})
+
+
+@pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
+def test_terrain_tools_read_the_radius_of_the_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    dem = np.zeros((3, 3), dtype="float32")
+    src = _write_raster(tmp_path / "dem.tif", dem, crs="EPSG:4326")
+    params = {
+        "input_path": str(src),
+        "output_path": str(tmp_path / "out.tif"),
+        "body_mean_radius_m": 0,
+    }
+    with pytest.raises(ValueError, match="body_mean_radius_m must be a positive"):
+        _run_worker(monkeypatch, f"raster_tools.{tool}", params)
 
 
 def test_earth_mean_radius_is_that_of_the_browser() -> None:

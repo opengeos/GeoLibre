@@ -62,13 +62,11 @@ def _body_radius(params: Mapping[str, Any], name: str, earth: float) -> float:
     Raises:
         ValueError: If the parameter is not a positive number.
     """
-    try:
-        radius = float(params.get(name, earth))
-    except (TypeError, ValueError):
-        radius = math.nan
-    if not math.isfinite(radius) or radius <= 0:
+    radius = params.get(name, earth)
+    is_number = isinstance(radius, (int, float)) and not isinstance(radius, bool)
+    if not is_number or not math.isfinite(radius) or radius <= 0:
         raise ValueError(f"{name} must be a positive number of metres.")
-    return radius
+    return float(radius)
 
 
 def terrain_metres_per_unit(src: Any, params: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
@@ -119,7 +117,8 @@ def terrain_metres_per_unit(src: Any, params: Mapping[str, Any]) -> tuple[np.nda
         return ground_scale, ground_scale
     lon_scale = np.maximum(np.cos(np.radians(y * deg_per_unit)), 1e-4)
     radius = _body_radius(params, "body_mean_radius_m", EARTH_MEAN_RADIUS)
-    scale_y = deg_per_unit * METERS_PER_DEGREE_LAT * radius / EARTH_MEAN_RADIUS
+    # The ratio is exactly 1 on Earth, so results there do not change.
+    scale_y = deg_per_unit * METERS_PER_DEGREE_LAT * (radius / EARTH_MEAN_RADIUS)
     return scale_y * lon_scale, np.full((src.height, 1), scale_y)
 
 
