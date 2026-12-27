@@ -54,10 +54,18 @@ describe("parseLatLon — decimal degrees", () => {
       assertClose(parseLatLon(text), 51.5, 0.1);
     }
     assertClose(parseLatLon("51.5N \u2013 0.1W"), 51.5, -0.1);
+    // A minus stays a sign, and it contradicts the E.
+    assert.equal(parseLatLon("51.5N-0.1E"), null);
+    assert.equal(parseLatLon("51.5N\u22120.1E"), null);
   });
 
-  it("rejects a typographic minus that contradicts the hemisphere", () => {
+  it("takes a hyphen after a letter for no sign", () => {
+    assertClose(parseLatLon("Pt-7 40.7"), 7, 40.7);
+  });
+
+  it("rejects a sign that contradicts the hemisphere", () => {
     assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
+    assert.equal(parseLatLon("\u201333.8688N, 151.2093E"), null);
   });
 
   it("does not take a hyphen between degrees, minutes and seconds for a sign", () => {

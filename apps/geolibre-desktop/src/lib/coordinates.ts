@@ -45,7 +45,7 @@ function parseComponent(raw: string): Component | null {
   // The sign may follow a bracket, as in a pasted "(-33.8, 151.2)". Text copied from
   // a paper often has the typographic minus (U+2212), and word processors and web
   // pages put a dash or another hyphen (U+2010 to U+2013) in its place.
-  const negative = /^[^\d.]*[-\u2010-\u2013\u2212]/.test(text);
+  const negative = /^[\s([{]*[-\u2010-\u2013\u2212]/.test(text);
   // Numbers in order are degrees, then optional minutes, then optional seconds.
   // Recognize standalone leading-dot decimals (e.g. ".5") without splitting
   // malformed multi-dot tokens like "51.5.30".
@@ -94,7 +94,7 @@ export function parseLatLon(input: string): LatLon | null {
       text
         .split(/(?<=[NSEW])/i)
         // The letter gives the sign, so a dash between the two halves is a separator.
-        .map((part) => part.replace(/^[\s,\u2010-\u2013]+/, "").trim())
+        .map((part, i) => part.replace(i ? /^[\s,\u2010-\u2013]+/ : /^[\s,]+/, "").trim())
         .filter(Boolean)
     : // A bare decimal pair separated by a comma and/or whitespace.
       text.split(/[\s,]+/).filter(Boolean);
