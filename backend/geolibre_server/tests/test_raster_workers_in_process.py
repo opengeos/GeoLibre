@@ -865,6 +865,43 @@ def test_hillshade_geographic_crs_east_west_at_60n(
         assert abs(int(ds_geo.read(1)[2, 2]) - int(ds_proj.read(1)[2, 2])) <= 1
 
 
+@pytest.mark.parametrize(
+    ("crs", "lat", "expected"),
+    [
+        ("EPSG:3857", 60, 45.0),
+        ("EPSG:3857", -60, 45.0),
+        ("ESRI:102113", 60, 45.0),
+        # A vertical datum leaves the CRS without a code of its own.
+        ("EPSG:3857+5773", 60, 45.0),
+        ("EPSG:32633+5773", 60, 26.565),
+        ("EPSG:32633", 60, 26.565),
+    ],
+)
+def test_slope_web_mercator_uses_ground_metres(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    crs: str,
+    lat: float,
+    expected: float,
+) -> None:
+    # At 60 deg a 20 m Web Mercator cell is 10 m of ground, so a 10 m rise per
+    # col is a 45 deg slope. In UTM the same cell is 20 m of ground.
+    y = 6378137.0 * float(np.arcsinh(np.tan(np.radians(lat))))
+    dem = np.broadcast_to(np.arange(5, dtype="float32")[None, :] * 10.0, (5, 5)).copy()
+    src = _write_raster(tmp_path / "dem_60.tif", dem, crs=crs, origin=(0.0, y + 50.0), res=20.0)
+    out = tmp_path / "slope_60.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {"input_path": str(src), "output_path": str(out), "units": "degrees", "z_factor": 1},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(expected, abs=0.01)
+
+
 def test_slope_geographic_crs_non_degree_angular_units_grads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -20,10 +20,12 @@ import {
   epsgDefinition,
   geojsonEpsg,
   geojsonFeatures,
+  isWebMercatorRaster,
   mapGeometry,
   rasterCrsDefinition,
   rasterEpsg,
   toNorthUp,
+  WEB_MERCATOR_RADIUS,
 } from "./raster-geo";
 import { interpolatePoints } from "./raster-interpolate";
 import { dualPolRgb, floodMap, sarDbConvert, speckleFilter } from "./raster-sar";
@@ -453,6 +455,14 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
  * Without this, slope on a 4326 DEM comes back ~111,320x too steep and
  * saturates at 90 degrees. The length of a degree is the active body's: a
  * lunar one is 3.7 times shorter than the Earth's.
+ *
+ * Web Mercator metres are not ground metres either: a cell is 1/cos(latitude)
+ * times as long on the map as on the ground, so at 60 degrees a slope would
+ * come back half as steep as it is. The global DEM download writes such files.
+ *
+ * One latitude, the middle one, stands for the whole raster in both cases, so
+ * gradients drift towards the northern and southern edges of a raster that is
+ * many degrees tall.
  */
 function gradientResolutions(
   input: RasterData,
@@ -465,8 +475,17 @@ function gradientResolutions(
   const modelType = geoKeys.GTModelTypeGeoKey as number | undefined;
   const isGeographic =
     modelType === 2 || (modelType == null && geoKeys.GeographicTypeGeoKey != null);
+  // North-up GeoTIFFs put originY on the top (northern) edge; south-up rasters
+  // (flipY) put it on the southern edge, so the sign of the middle follows flipY.
+  const halfSpan = (input.height * input.resY) / 2;
+  const midY = input.flipY ? input.originY + halfSpan : input.originY - halfSpan;
   if (!isGeographic) {
-    return { resX: input.resX, resY: input.resY };
+    if (!isWebMercatorRaster(input)) return { resX: input.resX, resY: input.resY };
+    // cos(latitude) is 1 / cosh(y / R) here. The map's metres are the Earth's,
+    // whatever body the raster shows.
+    const groundScale =
+      ellipsoid.semiMajorAxisMeters / WEB_MERCATOR_RADIUS / Math.cosh(midY / WEB_MERCATOR_RADIUS);
+    return { resX: input.resX * groundScale, resY: input.resY * groundScale };
   }
   const unitKey = geoKeys.GeogAngularUnitsGeoKey as number | undefined;
   const degreesPerUnit = unitKey == null ? 1 : DEGREES_PER_ANGULAR_UNIT[unitKey];
@@ -477,11 +496,7 @@ function gradientResolutions(
       `Unsupported geographic angular unit (GeogAngularUnitsGeoKey ${unitKey}). Convert the raster or use the sidecar (rasterio/GDAL) engine instead.`,
     );
   }
-  // North-up GeoTIFFs put originY on the top (northern) edge; south-up rasters
-  // (flipY) put it on the southern edge, so the mid-latitude sign follows flipY.
-  const halfSpan = (input.height * input.resY) / 2;
-  const midLat =
-    (input.flipY ? input.originY + halfSpan : input.originY - halfSpan) * degreesPerUnit;
+  const midLat = midY * degreesPerUnit;
   // Clamped so near-polar extents (cos -> 0) cannot collapse the east-west
   // denominators to zero; at the clamp the correction is meaningless anyway.
   const lonScale = Math.max(Math.cos((midLat * Math.PI) / 180), 1e-4);

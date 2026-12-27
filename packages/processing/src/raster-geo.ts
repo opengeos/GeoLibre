@@ -81,6 +81,18 @@ export function rasterEpsg(raster: Pick<RasterData, "geoKeys">): number | null {
   return null;
 }
 
+/** EPSG codes of spherical (Pseudo-)Mercator, whose scale grows with latitude. */
+const WEB_MERCATOR_EPSG = new Set([3857, 3785, 900913, 102100, 102113]);
+
+/** Sphere radius Web Mercator projects onto, in metres. */
+export const WEB_MERCATOR_RADIUS = 6_378_137;
+
+/** Whether a raster is stored in Web Mercator. */
+export function isWebMercatorRaster(raster: Pick<RasterData, "geoKeys">): boolean {
+  const epsg = rasterEpsg(raster);
+  return epsg != null && WEB_MERCATOR_EPSG.has(epsg);
+}
+
 /**
  * Resolve the proj4 definition of a raster's CRS from its GeoKeys (with the
  * datum shift GeoLibre adds where the EPSG tables leave it out), or throw a
