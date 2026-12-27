@@ -635,10 +635,10 @@ test("Export script saves the search the panel describes", async ({ page }) => {
   const scriptPath = await script.path();
   expect(scriptPath).toBeTruthy();
   const text = await readFile(scriptPath as string, "utf8");
-  expect(text).toContain("from pystac_client import Client");
-  expect(text).toContain('CATALOG_URL = "https://api.stac.test/v1"');
-  expect(text).toContain("max_items=");
-  expect(text).toContain('filter_lang="cql2-json"');
+  expect(text).toContain("import urllib.request");
+  expect(text).toContain("api.stac.test");
+  expect(text).toContain("ThreadPoolExecutor");
+  expect(text).toContain("cql2-json");
   await expect(page.getByText("Saved the search as stac-search.py.")).toBeVisible();
 
   // A control changed after the search does not change what is exported: the results on screen

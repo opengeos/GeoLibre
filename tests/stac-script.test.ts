@@ -67,17 +67,33 @@ describe("buildStacScript", () => {
     assert.equal(isStacScriptKind("fortran"), false);
   });
 
-  it("writes Python that opens the catalog and asks for the same search", () => {
+  it("writes Python that posts the same search with the standard library", () => {
     const script = buildStacScript(API, SEARCH, "python");
     assert.equal(script.fileName, "stac-search.py");
-    assert.match(script.text, /from pystac_client import Client/);
-    assert.match(script.text, /CATALOG_URL = "https:\/\/earth-search\.aws\.element84\.com\/v1"/);
-    assert.match(script.text, /max_items=25,/);
-    assert.match(script.text, /collections=\["sentinel-2-l2a"\],/);
-    assert.match(script.text, /bbox=\[-105\.3, 39\.9, -105\.1, 40\.1\],/);
-    assert.match(script.text, /filter_lang="cql2-json",/);
+    assert.doesNotMatch(script.text, /pystac|pip install|import requests/);
+    assert.match(script.text, /import urllib\.request/);
+    assert.match(
+      script.text,
+      /SEARCH_URL = "https:\/\/earth-search\.aws\.element84\.com\/v1\/search"/,
+    );
+    assert.match(script.text, /"collections": \["sentinel-2-l2a"\],/);
+    assert.match(script.text, /"bbox": \[-105\.3, 39\.9, -105\.1, 40\.1\],/);
+    assert.match(script.text, /"filter-lang": "cql2-json",/);
     assert.match(script.text, /"direction": "desc"/);
-    assert.doesNotMatch(script.text, /planetary_computer/);
+    assert.doesNotMatch(script.text, /sign\(/);
+  });
+
+  it("downloads assets on a pool of threads, sized as asked and kept in range", () => {
+    const text = buildStacScript(API, SEARCH, "python").text;
+    assert.match(text, /^ASSETS = \[\]$/m);
+    assert.match(text, /ThreadPoolExecutor\(max_workers=WORKERS\)/);
+    assert.match(text, /^WORKERS = 4 /m);
+    const workers = (n: number) =>
+      /^WORKERS = (\d+)/m.exec(buildStacScript(API, SEARCH, "python", { workers: n }).text)![1];
+    assert.equal(workers(6), "6");
+    assert.equal(workers(99), "16");
+    assert.equal(workers(0), "1");
+    assert.equal(workers(Number.NaN), "1");
   });
 
   it("keeps every character of a hostile collection name", () => {
@@ -92,8 +108,8 @@ describe("buildStacScript", () => {
     const body = { collections: names, limit: 5 };
     for (const kind of ["python", "notebook"] as const) {
       const { text } = buildStacScript(API, body as StacSearchOptions, kind);
-      const source = kind === "notebook" ? JSON.parse(text).cells[2].source.join("") : text;
-      const literal = /collections=(\[[^\n]*\]),/.exec(source)![1];
+      const source = kind === "notebook" ? JSON.parse(text).cells[1].source.join("") : text;
+      const literal = /"collections": (\[[^\n]*\]),/.exec(source)![1];
       assert.deepEqual(JSON.parse(literal), names);
     }
     assert.deepEqual(
@@ -106,7 +122,7 @@ describe("buildStacScript", () => {
     );
   });
 
-  it("writes a notebook of three cells, with the install first", () => {
+  it("writes a notebook of two cells: a note, then the search", () => {
     const { text, fileName } = buildStacScript(API, SEARCH, "notebook");
     const notebook = JSON.parse(text);
     assert.equal(fileName, "stac-search.ipynb");
@@ -114,11 +130,11 @@ describe("buildStacScript", () => {
     assert.equal(notebook.nbformat_minor, 5);
     assert.deepEqual(
       notebook.cells.map((cell: { cell_type: string }) => cell.cell_type),
-      ["markdown", "code", "code"],
+      ["markdown", "code"],
     );
-    assert.equal(new Set(notebook.cells.map((cell: { id: string }) => cell.id)).size, 3);
-    assert.equal(notebook.cells[1].source[0], "%pip install -q pystac-client");
-    assert.match(notebook.cells[2].source.join(""), /client\.search\(/);
+    assert.equal(new Set(notebook.cells.map((cell: { id: string }) => cell.id)).size, 2);
+    assert.doesNotMatch(notebook.cells[1].source.join(""), /pip install/);
+    assert.match(notebook.cells[1].source.join(""), /urllib\.request\.urlopen\(request/);
   });
 
   it("writes bash that posts the body as it is", () => {
@@ -166,13 +182,6 @@ describe("buildStacScript", () => {
     assert.match(rust.text, /\.send\(body\)\?;/);
   });
 
-  it("carries a field the Python client cannot in R and Rust too", () => {
-    const odd = { ...SEARCH, additional: { cursor: "next:abc" } };
-    for (const kind of ["r", "rust"] as const) {
-      assert.match(buildStacScript(API, odd, kind).text, /"cursor": "next:abc"/);
-    }
-  });
-
   it("quotes a single quote in the address for the shell", () => {
     const text = buildStacScript(
       { ...API, searchUrl: "https://example.org/it's/search" },
@@ -182,26 +191,25 @@ describe("buildStacScript", () => {
     assert.match(text, /-X POST 'https:\/\/example\.org\/it'\\''s\/search'/);
   });
 
-  it("signs a Planetary Computer search in Python and the notebook", () => {
+  it("signs Planetary Computer assets before downloading them", () => {
     const pc = {
       url: "https://planetarycomputer.microsoft.com/api/stac/v1",
       isApi: true,
       searchUrl: "https://planetarycomputer.microsoft.com/api/stac/v1/search",
     };
     const python = buildStacScript(pc, SEARCH, "python").text;
-    assert.match(python, /import planetary_computer/);
-    assert.match(python, /modifier=planetary_computer\.sign_inplace/);
-    assert.match(python, /pip install pystac-client planetary-computer/);
+    assert.match(python, /def sign\(href\):/);
+    assert.match(python, /api\/sas\/v1\/sign\?href=/);
+    assert.match(python, /        href = sign\(href\)/);
     const notebook = JSON.parse(buildStacScript(pc, SEARCH, "notebook").text);
-    assert.equal(notebook.cells[1].source[0], "%pip install -q pystac-client planetary-computer");
+    assert.match(notebook.cells[1].source.join(""), /def sign\(href\):/);
   });
 
-  it("refuses a Python field named like an inherited property", () => {
-    for (const name of ["constructor", "toString", "__proto__"]) {
-      const additional = JSON.parse(`{"${name}": 1}`) as Record<string, unknown>;
-      const odd = { ...SEARCH, additional };
-      assert.throws(() => buildStacScript(API, odd, "python"), /cannot carry/, name);
-    }
+  it("carries a field named like an inherited property", () => {
+    const additional = JSON.parse('{"constructor": 1, "toString": 2}') as Record<string, unknown>;
+    const { text } = buildStacScript(API, { ...SEARCH, additional }, "python");
+    assert.match(text, /"constructor": 1,/);
+    assert.match(text, /"toString": 2,/);
   });
 
   it("refuses a login typed into the additional parameters", () => {
@@ -218,14 +226,6 @@ describe("buildStacScript", () => {
     );
   });
 
-  it("writes one Python argument for filter-lang and filter_lang, or refuses two answers", () => {
-    const same = { ...SEARCH, additional: { filter_lang: "cql2-json" } };
-    const text = buildStacScript(API, same, "python").text;
-    assert.equal(text.match(/filter_lang=/g)?.length, 1);
-    const apart = { ...SEARCH, additional: { filter_lang: "cql2-text" } };
-    assert.throws(() => buildStacScript(API, apart, "python"), /two different values/);
-  });
-
   it("falls back to an escaped Rust string where raw strings run out of hashes", () => {
     const long = { collections: ['"' + "#".repeat(255)], limit: 5 };
     const { text } = buildStacScript(API, long as StacSearchOptions, "rust");
@@ -240,13 +240,14 @@ describe("buildStacScript", () => {
     assert.deepEqual(bashBody(text), plain);
     assert.match(text, /--data-binary @-/);
     const python = buildStacScript(API, SEARCH, "python", { request: plain }).text;
-    assert.doesNotMatch(python, /filter_lang|sortby/);
+    assert.doesNotMatch(python, /filter-lang|sortby/);
   });
 
-  it("refuses a Python field the client cannot carry, but not in bash", () => {
+  it("carries any field in every kind", () => {
     const odd = { ...SEARCH, additional: { cursor: "next:abc" } };
-    assert.throws(() => buildStacScript(API, odd, "python"), /"cursor".*cannot carry/);
-    assert.throws(() => buildStacScript(API, odd, "notebook"), /"cursor"/);
+    assert.match(buildStacScript(API, odd, "python").text, /"cursor": "next:abc",/);
+    const notebook = JSON.parse(buildStacScript(API, odd, "notebook").text);
+    assert.match(notebook.cells[1].source.join(""), /"cursor": "next:abc",/);
     assert.deepEqual(
       (bashBody(buildStacScript(API, odd, "bash").text) as { cursor: string }).cursor,
       "next:abc",

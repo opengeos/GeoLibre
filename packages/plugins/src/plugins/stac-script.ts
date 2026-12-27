@@ -37,22 +37,6 @@ const MAX_SCRIPT_BYTES = 4 * 1024 * 1024;
  */
 const DIRECTION_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
-/** The members of a search that `pystac-client`'s `search` takes, by the name it gives them. */
-const PYSTAC_ARGUMENTS: Readonly<Record<string, string>> = {
-  limit: "limit",
-  collections: "collections",
-  bbox: "bbox",
-  intersects: "intersects",
-  datetime: "datetime",
-  ids: "ids",
-  query: "query",
-  fields: "fields",
-  sortby: "sortby",
-  filter: "filter",
-  "filter-lang": "filter_lang",
-  filter_lang: "filter_lang",
-};
-
 /**
  * Whether a value is a kind of script that can be written.
  *
@@ -102,63 +86,101 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The lines of the Python that makes the search, from the imports to the loop over the items. */
-function pythonLines(url: string, body: Record<string, unknown>, signed: boolean): string[] {
-  const arguments_: string[] = [];
-  const written = new Map<string, string>();
-  for (const [key, value] of Object.entries(body)) {
-    // Own keys only: "constructor" or "__proto__" typed as a parameter must be refused too.
-    const name = Object.prototype.hasOwnProperty.call(PYSTAC_ARGUMENTS, key)
-      ? PYSTAC_ARGUMENTS[key]
-      : undefined;
-    if (!name) {
-      throw new LocalizedError(
-        "stacScript.errors.unsupportedField",
-        'The search has "{{field}}", which the Python script cannot carry. Remove it from the additional parameters, or write a bash script instead.',
-        { field: key },
-      );
-    }
-    // `filter-lang` and `filter_lang` are one argument: say it once, or refuse two answers.
-    const literal = pythonLiteral(value, 1);
-    const before = written.get(name);
-    if (before !== undefined) {
-      if (before === literal) continue;
-      throw new LocalizedError(
-        "stacScript.errors.conflict",
-        'The search gives "{{field}}" two different values, which the Python script cannot carry. Keep one in the additional parameters.',
-        { field: key },
-      );
-    }
-    written.set(name, literal);
-    arguments_.push(`    ${name}=${literal},`);
-  }
-  // `max_items` is what GeoLibre shows first: its page. Without it the client walks every match.
-  const limit = typeof body.limit === "number" ? body.limit : 20;
+/** The most threads a script is told to download with, as in the panel. */
+const MAX_SCRIPT_WORKERS = 16;
+
+/**
+ * The Python that makes the search with the standard library alone: it posts the body, lists the
+ * items, and, for the asset keys named in `ASSETS`, downloads them on a pool of threads.
+ */
+function pythonLines(
+  searchUrl: string,
+  body: Record<string, unknown>,
+  signed: boolean,
+  workers: number,
+): string[] {
+  const count = Math.min(MAX_SCRIPT_WORKERS, Math.max(1, Math.round(workers) || 1));
   return [
-    "from pystac_client import Client",
-    ...(signed ? ["import planetary_computer"] : []),
+    "import json",
+    "import os",
+    "import shutil",
+    "import urllib.request",
+    "from concurrent.futures import ThreadPoolExecutor",
+    signed ? "from urllib.parse import quote, urlparse" : "from urllib.parse import urlparse",
     "",
-    `CATALOG_URL = ${JSON.stringify(url)}`,
+    `SEARCH_URL = ${JSON.stringify(searchUrl)}`,
+    `BODY = ${pythonLiteral(body)}`,
     "",
-    `client = Client.open(CATALOG_URL${signed ? ", modifier=planetary_computer.sign_inplace" : ""})`,
-    "search = client.search(",
-    `    max_items=${limit},  # the first page, as in GeoLibre; remove to fetch every match`,
-    ...arguments_,
-    ")",
-    "items = list(search.items())",
+    '# Asset keys to download, such as ["visual", "B04"]. Left empty, the items are only listed.',
+    "ASSETS = []",
+    `WORKERS = ${count}  # downloads at once; each one waits on the network, so threads are enough`,
+    'OUTPUT_DIR = "stac-downloads"',
+    "",
+    "",
+    "def post(url, body):",
+    "    request = urllib.request.Request(",
+    "        url,",
+    '        data=json.dumps(body).encode("utf-8"),',
+    "        headers={",
+    '            "Content-Type": "application/json",',
+    '            "Accept": "application/geo+json, application/json",',
+    "        },",
+    '        method="POST",',
+    "    )",
+    "    with urllib.request.urlopen(request, timeout=60) as response:",
+    "        return json.load(response)",
+    "",
+    ...(signed
+      ? [
+          "",
+          "def sign(href):",
+          "    # Planetary Computer assets need a short-lived token to be read.",
+          '    url = "https://planetarycomputer.microsoft.com/api/sas/v1/sign?href=" + quote(href, safe="")',
+          "    with urllib.request.urlopen(url, timeout=60) as response:",
+          '        return json.load(response)["href"]',
+          "",
+        ]
+      : []),
+    "",
+    "def download(job):",
+    "    item_id, key, href = job",
+    "    name = os.path.basename(urlparse(href).path) or key",
+    "    path = os.path.join(OUTPUT_DIR, item_id, name)",
+    "    os.makedirs(os.path.dirname(path), exist_ok=True)",
+    "    try:",
+    ...(signed ? ["        href = sign(href)"] : []),
+    '        with urllib.request.urlopen(href, timeout=60) as response, open(path, "wb") as out:',
+    "            shutil.copyfileobj(response, out)",
+    '        return f"saved {path}"',
+    "    except Exception as error:  # one failed file should not stop the others",
+    '        return f"failed {item_id} {key}: {error}"',
+    "",
+    "",
+    'items = post(SEARCH_URL, BODY).get("features", [])',
     'print(f"{len(items)} items")',
     "for item in items:",
-    "    print(item.id, item.datetime)",
+    '    print(item["id"], item["properties"].get("datetime"))',
+    "",
+    "jobs = [",
+    '    (item["id"], key, item["assets"][key]["href"])',
+    "    for item in items",
+    "    for key in ASSETS",
+    '    if key in item.get("assets", {}) and item["assets"][key]["href"].startswith("http")',
+    "]",
+    "if jobs:",
+    "    with ThreadPoolExecutor(max_workers=WORKERS) as pool:",
+    "        for message in pool.map(download, jobs):",
+    "            print(message)",
   ];
 }
 
-/** The `pip` line for the Python scripts. */
-function installLine(signed: boolean): string {
-  return `pip install pystac-client${signed ? " planetary-computer" : ""}`;
-}
-
-/** A notebook (nbformat 4.5): the install, the search, and a note on where it came from. */
-function notebook(url: string, body: Record<string, unknown>, signed: boolean): string {
+/** A notebook (nbformat 4.5): a note on where it came from, and the search in one cell. */
+function notebook(
+  searchUrl: string,
+  body: Record<string, unknown>,
+  signed: boolean,
+  workers: number,
+): string {
   const source = (lines: string[]) =>
     lines.map((line, index) => (index < lines.length - 1 ? `${line}\n` : line));
   const cells = [
@@ -169,16 +191,9 @@ function notebook(url: string, body: Record<string, unknown>, signed: boolean): 
       source: source([
         "# STAC search",
         "",
-        "Exported from GeoLibre: the search its STAC panel described.",
+        "Exported from GeoLibre: the search its STAC panel described. It uses the Python standard library only.",
+        "Set `ASSETS` in the next cell to download assets in parallel.",
       ]),
-    },
-    {
-      id: "geolibre-stac-install",
-      cell_type: "code",
-      metadata: {},
-      execution_count: null,
-      outputs: [],
-      source: [`%${installLine(signed).replace("pip install", "pip install -q")}`],
     },
     {
       id: "geolibre-stac-search",
@@ -186,7 +201,7 @@ function notebook(url: string, body: Record<string, unknown>, signed: boolean): 
       metadata: {},
       execution_count: null,
       outputs: [],
-      source: source(pythonLines(url, body, signed)),
+      source: source(pythonLines(searchUrl, body, signed, workers)),
     },
   ];
   return `${JSON.stringify(
@@ -322,7 +337,7 @@ export function buildStacScript(
   connection: Pick<StacConnection, "url" | "isApi" | "searchUrl">,
   options: StacSearchOptions,
   kind: StacScriptKind,
-  known: { request?: Record<string, unknown>; viaGet?: boolean } = {},
+  known: { request?: Record<string, unknown>; viaGet?: boolean; workers?: number } = {},
 ): StacScript {
   const { searchUrl } = connection;
   if (!connection.isApi || !searchUrl) {
@@ -353,6 +368,7 @@ export function buildStacScript(
     );
   }
   const signed = isPlanetaryComputer(connection.url, searchUrl);
+  const workers = known.workers ?? 4;
   let text: string;
   let fileName: string;
   let extension: string;
@@ -360,13 +376,13 @@ export function buildStacScript(
   if (kind === "python") {
     text = [
       "# STAC search exported from GeoLibre.",
-      `# Install the client first:  ${installLine(signed)}`,
-      ...pythonLines(connection.url, body, signed),
+      "# Standard library only: nothing to install.",
+      ...pythonLines(searchUrl, body, signed, workers),
       "",
     ].join("\n");
     [fileName, extension, mimeType] = ["stac-search.py", "py", "text/x-python"];
   } else if (kind === "notebook") {
-    text = notebook(connection.url, body, signed);
+    text = notebook(searchUrl, body, signed, workers);
     [fileName, extension, mimeType] = ["stac-search.ipynb", "ipynb", "application/x-ipynb+json"];
   } else if (kind === "r") {
     text = rScript(searchUrl, body);

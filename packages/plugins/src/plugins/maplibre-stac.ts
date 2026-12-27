@@ -507,7 +507,7 @@ let labels: StacLabels = {
   exportScript: "Export script…",
   exportScriptHint:
     "Save this search as a script that makes the same request to the catalog without GeoLibre",
-  exportScriptPython: "Python (pystac-client)",
+  exportScriptPython: "Python",
   exportScriptNotebook: "Jupyter notebook",
   exportScriptR: "R (httr2)",
   exportScriptRust: "Rust (ureq)",
@@ -3158,6 +3158,7 @@ function buildPanel(container: HTMLElement): () => void {
       const script = buildStacScript(connection, last.options, kind, {
         request: last.request,
         viaGet: last.viaGet,
+        workers: clampParallelDownloads(Number(parallelInput.value)),
       });
       const saved = await saveBinaryFileWithHost(
         appRef,

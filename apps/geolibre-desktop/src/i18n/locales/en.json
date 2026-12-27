@@ -7020,9 +7020,7 @@
       "directionControl": "The search holds a text-direction control character, which would make the script read differently from what it does.",
       "tooLarge": "The search is too large to write as a script. Use a smaller search area.",
       "credentialField": "The search has \"{{field}}\", which looks like a password, token or key. A script would share it, so none is written.",
-      "conflict": "The search gives \"{{field}}\" two different values, which the Python script cannot carry. Keep one in the additional parameters.",
-      "getOnly": "This catalog answered the search only as a GET request, which a script does not repeat yet.",
-      "unsupportedField": "The search has \"{{field}}\", which the Python script cannot carry. Remove it from the additional parameters, or write a bash script instead."
+      "getOnly": "This catalog answered the search only as a GET request, which a script does not repeat yet."
     }
   },
   "stacPlugin": {
@@ -7106,7 +7104,7 @@
     "pointCloudsVpcHint": "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
     "exportScript": "Export script…",
     "exportScriptHint": "Save this search as a script that makes the same request to the catalog without GeoLibre",
-    "exportScriptPython": "Python (pystac-client)",
+    "exportScriptPython": "Python",
     "exportScriptNotebook": "Jupyter notebook",
     "exportScriptR": "R (httr2)",
     "exportScriptRust": "Rust (ureq)",
