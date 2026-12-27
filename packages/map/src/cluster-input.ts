@@ -12,10 +12,8 @@ import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
 // clustered source data by the layer's authored filters the same way. Kept free
 // of any renderer import so the Mapbox bundle never pulls in maplibre-gl.
 
-const clusteredFilterInputs = new WeakMap<
-  FeatureCollection,
-  { key: string; value: FeatureCollection }
->();
+/** Filtered cluster data per source collection and filter, oldest first. */
+const clusteredFilterInputs = new WeakMap<FeatureCollection, Map<string, FeatureCollection>>();
 
 /** Whether an expression reads `["zoom"]`, and so cannot be evaluated once. */
 export function expressionUsesZoom(node: unknown): boolean {
@@ -39,9 +37,11 @@ function sameFeatureList(left: Feature[], right: Feature[]): boolean {
  * Narrow a cluster renderer's source data by the layer's authored filters.
  * MapLibre clusters before evaluating style-layer filters, so applying the
  * expression only to the unclustered circle would leave hidden points in
- * cluster bubbles and counts. Only the current filter's result is cached per
- * source object, so ordinary sync ticks keep a stable data reference while
- * iterating on a filter does not retain a copy of the dataset per attempt.
+ * cluster bubbles and counts. Results are cached per source object, so ordinary
+ * sync ticks keep a stable data reference, also in a split view whose maps each
+ * filter the layer their own way. The oldest go once the cached lists together
+ * hold more than twice the source's features, so iterating on a filter does not
+ * retain a copy of the dataset per attempt.
  *
  * Unlike a style-layer filter, which MapLibre re-evaluates against the live
  * camera, this runs once per sync, so `zoom` is passed in and joined to the
@@ -56,8 +56,9 @@ export function authoredClusterInput(layer: GeoLibreLayer, zoom: number): Featur
 
   const source = JSON.stringify(filter);
   const filterKey = expressionUsesZoom(filter) ? `${source}@${zoom}` : source;
-  const cached = clusteredFilterInputs.get(geojson);
-  if (cached?.key === filterKey) return cached.value;
+  const cached = clusteredFilterInputs.get(geojson) ?? new Map<string, FeatureCollection>();
+  const known = cached.get(filterKey);
+  if (known) return known;
 
   const compiled = compileFeatureExpression(source, { expectedType: "boolean", zoom });
   if (!compiled.ok || !compiled.evaluate) return geojson;
@@ -71,9 +72,17 @@ export function authoredClusterInput(layer: GeoLibreLayer, zoom: number): Featur
   });
   // A zoom tick that changes nothing must not hand back a new object: the
   // inline path would call setData and MapLibre would re-cluster from scratch.
-  const reused = cached && sameFeatureList(cached.value.features, features);
-  const filtered = reused ? cached.value : { ...geojson, features };
-  clusteredFilterInputs.set(geojson, { key: filterKey, value: filtered });
+  const reused = [...cached.values()].find((entry) => sameFeatureList(entry.features, features));
+  const filtered = reused ?? { ...geojson, features };
+  cached.set(filterKey, filtered);
+  clusteredFilterInputs.set(geojson, cached);
+  let held = 0;
+  for (const entry of cached.values()) held += entry.features.length;
+  for (const [key, entry] of cached) {
+    if (held <= 2 * geojson.features.length) break;
+    cached.delete(key);
+    held -= entry.features.length;
+  }
   return filtered;
 }
 

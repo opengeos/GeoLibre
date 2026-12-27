@@ -1,5 +1,6 @@
 import type { GeoEditorSettings } from "../geo-editor-settings";
 import projectConstants from "../project-constants.json";
+import type { LayerQuickFilter } from "./layer";
 
 export interface MapViewState {
   center: [number, number];
@@ -33,6 +34,13 @@ export interface MapGridLayout {
    * may diverge independently.
    */
   syncLayers?: boolean;
+  /**
+   * Trailing cells that hold no map, for a number of maps that fills no grid
+   * (five maps in a 2 x 3 grid). Omitted when there are none, so a file that
+   * just lists fewer panes than its grid has cells still opens with the rest
+   * filled by copies of the primary map.
+   */
+  emptyCells?: number;
 }
 
 /**
@@ -99,6 +107,14 @@ export interface SecondaryMapView {
    * layer id. Absent entries inherit the primary layer's style.
    */
   layerStyles?: Record<string, SecondaryLayerStyleOverride>;
+  /**
+   * Quick filters applied in this pane only, keyed by layer id, on top of the
+   * layer's own filters. Small multiples are panes that each narrow the same
+   * layer to one category or year. Unlike the overrides above, they still apply
+   * while {@link MapGridLayout.syncLayers} locks the panes: that locks how a
+   * layer looks, not which of its features a pane shows.
+   */
+  layerFilters?: Record<string, LayerQuickFilter[]>;
 }
 
 /** What data the on-map overview / minimap displays alongside its basemap. */
@@ -163,6 +179,15 @@ export const DEFAULT_MAP_GRID_LAYOUT: MapGridLayout = {
 
 /** Maximum rows or columns in the map grid (so at most a 4x4 = 16-pane grid). */
 export const MAX_MAP_GRID_DIM = 4;
+
+/**
+ * Maximum maps in a small-multiples grid, counting the primary map: a year of
+ * months beside the map that shows them all. Chrome keeps at most 16 WebGL
+ * contexts alive per page and drops the oldest one, the primary map's, when a
+ * 17th is created, so this leaves room for the overview map and other canvases
+ * that need a context of their own.
+ */
+export const MAX_SMALL_MULTIPLES = 13;
 
 /**
  * Live multi-user collaboration (issue #307). These types describe the

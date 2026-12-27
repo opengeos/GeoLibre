@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type LayerStyle } from "@geolibre/core";
+import { authoredClusterInput } from "../packages/map/src/cluster-input";
 import { hasZoomDependentClusterFilter } from "../packages/map/src/layer-sync";
 
 function clusteredPointLayer(
@@ -87,5 +88,43 @@ describe("hasZoomDependentClusterFilter", () => {
 
   it("ignores a layer with no authored filter at all", () => {
     assert.equal(hasZoomDependentClusterFilter([clusteredPointLayer()]), false);
+  });
+});
+
+describe("authoredClusterInput", () => {
+  const layer = clusteredPointLayer({
+    geojson: {
+      type: "FeatureCollection",
+      features: Array.from({ length: 12 }, (_, i) => ({
+        type: "Feature",
+        properties: { n: i },
+        geometry: { type: "Point", coordinates: [i, 0] },
+      })),
+    },
+  });
+  const inputFor = (filterExpression: unknown[]) =>
+    authoredClusterInput({ ...layer, filterExpression } as GeoLibreLayer, 5);
+
+  it("gives every map of a split view its own points, and the same ones each time", () => {
+    // A new object for the same points would make the map cluster them again.
+    const maps = Array.from({ length: 12 }, (_, n) => ["==", ["get", "n"], n]);
+    const first = maps.map(inputFor);
+    assert.deepEqual(
+      first.map((input) => input?.features.map((feature) => feature.properties?.n)),
+      maps.map((_, n) => [n]),
+    );
+    assert.deepEqual(
+      maps.map((filter, n) => inputFor(filter) === first[n]),
+      maps.map(() => true),
+    );
+  });
+
+  it("lets go of old results while a filter is being tried out", () => {
+    const most = (n: number) => inputFor(["!=", ["get", "n"], n]);
+    const first = most(0);
+    assert.equal(most(0) === first, true);
+    most(1);
+    most(2);
+    assert.equal(most(0) === first, false);
   });
 });

@@ -3703,7 +3703,24 @@
     "fillColorForLayer": "Fill color for {{name}}",
     "strokeColor": "Stroke color",
     "strokeColorForLayer": "Stroke color for {{name}}",
-    "resetLayer": "Reset to primary"
+    "resetLayer": "Reset to primary",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Show all of {{name}} in this map"
+  },
+  "smallMultiples": {
+    "title": "Small multiples",
+    "description": "Split a layer into small maps that move together, one for each value of a field.",
+    "layer": "Layer",
+    "field": "Field",
+    "chooseField": "Choose a field",
+    "splitBy": "Split by",
+    "maps": "One map for each",
+    "mainMapHint": "The main map keeps showing every value.",
+    "limit": "Up to {{max}} of the {{total}} values fit beside it.",
+    "tooManyValues": "This field has too many different values. Choose one with fewer, such as a category or a year.",
+    "noLayers": "Add a vector layer first.",
+    "show_one": "Show {{count}} map",
+    "show_other": "Show {{count}} maps"
   },
   "overviewMap": {
     "title": "Overview",
@@ -5340,6 +5357,7 @@
       "resetPitch": "Reset pitch",
       "resetPitchBearing": "Reset pitch & bearing",
       "setView": "Set view",
+      "smallMultiples": "Small multiples",
       "viewComments": "View comments",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -5701,6 +5719,7 @@
       "splitViewGrid2x2": "2 × 2 grid",
       "splitViewGrid2x3": "2 × 3 grid",
       "splitViewGrid3x3": "3 × 3 grid",
+      "smallMultiples": "Small multiples…",
       "splitViewSync": "Sync views",
       "splitViewSyncLayers": "Lock layers across views",
       "splitViewMirrorLayers": "Mirror primary layers",

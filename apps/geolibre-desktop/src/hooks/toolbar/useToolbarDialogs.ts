@@ -52,6 +52,7 @@ export function useToolbarDialogs() {
   const [recordVideoOpen, setRecordVideoOpen] = useState(false);
   const [georeferencerOpen, setGeoreferencerOpen] = useState(false);
   const [setViewOpen, setSetViewOpen] = useState(false);
+  const [smallMultiplesOpen, setSmallMultiplesOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // AboutDialog runs one update check per increment, and only while open, so
@@ -93,6 +94,8 @@ export function useToolbarDialogs() {
     setGeoreferencerOpen,
     setViewOpen,
     setSetViewOpen,
+    smallMultiplesOpen,
+    setSmallMultiplesOpen,
     commandPaletteOpen,
     setCommandPaletteOpen,
     shortcutsOpen,
