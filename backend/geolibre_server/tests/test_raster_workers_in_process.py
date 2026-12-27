@@ -23,6 +23,8 @@ rasterio = pytest.importorskip("rasterio")
 from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
 
+# The alpha of an opaque cell. For the other types it is 255.
+OPAQUE = {"uint16": 65535, "int16": 32767}
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
 
 
@@ -781,6 +783,53 @@ def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
         assert (src.dataset_mask() > 0).tolist() == [[True, True, False]]
 
 
+@pytest.mark.parametrize("nodata", [None, 7])
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("types", "expected"),
+    [
+        (("uint8", "uint16"), "uint16"),
+        (("uint8", "int16"), "int16"),
+        (("uint16", "int32"), "int32"),
+        (("uint8", "float32"), "float32"),
+    ],
+)
+def test_mosaic_scales_the_alpha_to_its_type(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    types: tuple[str, str],
+    expected: str,
+    swap: bool,
+    nodata: int | None,
+) -> None:
+    paths = []
+    for i, dtype in enumerate(types):
+        # Opaque, and at a fifth of that.
+        alpha = OPAQUE.get(dtype, 255)
+        data = np.array([[[1, 200]], [[alpha, alpha // 5]]])
+        paths.append(
+            str(
+                _write_raster(
+                    tmp_path / f"{i}.tif", data, dtype=dtype, nodata=nodata, origin=(20.0 * i, 100)
+                )
+            )
+        )
+        with rasterio.open(paths[-1], "r+") as ds:
+            ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+    )
+    full = OPAQUE.get(expected, 255)
+    with rasterio.open(out) as src:
+        assert src.dtypes == (expected, expected)
+        assert src.colorinterp[1] == ColorInterp.alpha or nodata is not None
+        assert src.read(1).tolist() == [[1, 200, 1, 200]]
+        np.testing.assert_allclose(src.read(2), [[full, full / 5] * 2], atol=1)
+
+
 @pytest.mark.parametrize(
     ("types", "expected"),
     [
@@ -1166,11 +1215,12 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
     expected: str,
 ) -> None:
     """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
-    data = np.stack([np.zeros((2, 2)), np.full((2, 2), 255)])
-    paths = [
-        _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
-        for x, dtype in zip((0.0, 30.0), dtypes, strict=True)
-    ]
+    paths = []
+    for x, dtype in zip((0.0, 30.0), dtypes, strict=True):
+        data = np.stack([np.zeros((2, 2)), np.full((2, 2), OPAQUE.get(dtype, 255))])
+        paths.append(
+            _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
+        )
     for path in paths:
         with rasterio.open(path, "r+") as ds:
             ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
@@ -1183,7 +1233,8 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
     _result(capsys)
     with rasterio.open(out) as ds:
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
-        assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
+        full = OPAQUE.get(expected, 255)
+        assert ds.read(2).tolist() == [[full, full, 0, full, full]] * 2
         assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
         assert np.isnan(ds.read(1)[:, 2]).all() == (expected == "float32")
         assert ds.dtypes == (expected, expected)

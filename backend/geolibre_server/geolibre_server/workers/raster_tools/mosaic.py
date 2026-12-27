@@ -53,7 +53,12 @@ def _north_up(src, stack):
     return stack.enter_context(rasterio.open(path))
 
 
-def _copy_into(method, filled, alphas):
+def _opaque(dtype):
+    """Return the alpha of an opaque cell in a band of this type, as GDAL has it."""
+    return {"uint16": 65535, "int16": 32767}.get(str(dtype), 255)
+
+
+def _copy_into(method, filled, alphas, scales):
     """Return a ``merge`` method that records which cells it has written.
 
     When there is no nodata value, ``merge`` itself takes every 0 in its output for a
@@ -63,8 +68,10 @@ def _copy_into(method, filled, alphas):
         method: "first", "last", "min" or "max".
         filled: A boolean array in the shape of the output, set to True for each cell
             that gets a value.
-        alphas: The index of the alpha band of each input, or None for an input
-            without one.
+        alphas: The index of the alpha band of each input whose transparent cells are
+            empty, or None.
+        scales: The index of the alpha band of each input and the factor to the alpha of
+            the output, or None when it stays the same.
 
     Returns:
         A callable for the ``method`` argument of ``rasterio.merge.merge``.
@@ -81,6 +88,10 @@ def _copy_into(method, filled, alphas):
             # not for the alpha band itself.
             alpha = values[alphas[index]]
             take &= (alpha != 0) & ~np.isnan(alpha)
+        if scales[index] is not None:
+            band, factor = scales[index]
+            values = values.astype(merged.dtype)
+            values[band] = values[band] * factor
         if method == "first":
             take &= ~seen
         elif method == "min":
@@ -96,6 +107,7 @@ def _copy_into(method, filled, alphas):
 def main() -> None:
     import contextlib
     import json
+    import math
     import sys
 
     import numpy as np
@@ -158,7 +170,6 @@ def main() -> None:
             print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
             if dtype.kind in "fc" and {"int64", "uint64"} & set(dtypes):
                 print(f"Warning: {dtype} rounds whole numbers above 2**53.")
-        import math
 
         grids = [_north_up(s, copies) for s in sources]
         xres, yres = sources[0].res
@@ -172,14 +183,18 @@ def main() -> None:
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         filled = None
-        alphas = [None] * len(grids)
-        if base_nodata is None:
-            alphas = [
-                g.colorinterp.index(ColorInterp.alpha)
-                if ColorInterp.alpha in g.colorinterp
-                else None
-                for g in grids
-            ]
+        bands = [
+            g.colorinterp.index(ColorInterp.alpha) if ColorInterp.alpha in g.colorinterp else None
+            for g in grids
+        ]
+        # An opaque cell has the alpha 255 in an 8-bit raster, but 65535 in a 16-bit one.
+        scales = [
+            None
+            if band is None or _opaque(g.dtypes[band]) == _opaque(dtype)
+            else (band, _opaque(dtype) / _opaque(g.dtypes[band]))
+            for g, band in zip(grids, bands, strict=True)
+        ]
+        alphas = bands if base_nodata is None else [None] * len(grids)
         # For a float type, merge treats values close to the nodata value (np.isclose) as
         # empty, so it would drop such whole numbers of an integer raster.
         if base_nodata is None or len(dtypes) > 1:
@@ -189,7 +204,7 @@ def main() -> None:
             bounds=aligned_bounds,
             res=(xres, yres),
             dtype=dtype,
-            method=method if filled is None else _copy_into(method, filled, alphas),
+            method=method if filled is None else _copy_into(method, filled, alphas, scales),
         )
         if base_nodata is None and np.issubdtype(mosaic.dtype, np.floating):
             mosaic[~filled] = np.nan
@@ -211,6 +226,7 @@ def main() -> None:
         transform=out_transform,
         compress="deflate",
     )
+    # Rasters of one type keep it, also complex_int16, which rasterio reads as complex64.
     if len(dtypes) > 1:
         profile["dtype"] = dtype
     with rasterio.open(output_path, "w", **profile) as dst:
