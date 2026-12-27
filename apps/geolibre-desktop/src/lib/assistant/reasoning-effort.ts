@@ -18,29 +18,44 @@ export function supportsReasoningEffort(provider: AssistantProviderId): boolean 
   return provider !== "webgpu";
 }
 
-/**
- * The effort to send to a Claude model, or undefined to send none. Claude
- * models before 4.6 are treated as having no effort control, and `xhigh`
- * arrived with 4.7. Ids that carry no version (or a newer family name) are
- * passed through.
- */
-function claudeEffort(modelId: string, effort: ReasoningEffort): ReasoningEffort | undefined {
-  if (/claude-(?:v?[123](?!\d)|instant)/.test(modelId)) return undefined;
-  // The minor version is one or two digits; a longer run is a release date.
-  const match = /claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (!match || Number(match[1]) > 4) return effort;
-  const minor = Number(match[2] ?? 0);
-  if (Number(match[1]) < 4 || minor < 6) return undefined;
-  return minor < 7 && effort === "xhigh" ? "high" : effort;
+/** Lower Extra high to High, for models whose levels stop there. */
+function upToHigh(effort: ReasoningEffort): ReasoningEffort {
+  return effort === "xhigh" ? "high" : effort;
 }
 
 /**
- * The effort to send to a Gemini model, or undefined to send none. Gemini 2.x
- * takes a token budget instead of a level, and Gemini 3.x stops at `high`.
+ * The effort to send to a Claude model, or undefined to send none. Effort
+ * arrived with Opus 4.5 (not Sonnet or Haiku 4.5) and `xhigh` with 4.7; Mythos
+ * Preview lacks `xhigh` too. Ids that carry no version (or a newer family name)
+ * are passed through.
+ *
+ * @see https://platform.claude.com/docs/en/build-with-claude/effort
+ */
+function claudeEffort(modelId: string, effort: ReasoningEffort): ReasoningEffort | undefined {
+  if (/claude-(?:v?[123](?!\d)|instant)/.test(modelId)) return undefined;
+  if (modelId.includes("claude-mythos-preview")) return upToHigh(effort);
+  // The minor version is one or two digits; a longer run is a release date.
+  const match = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (!match || Number(match[2]) > 4) return effort;
+  const minor = Number(match[3] ?? 0);
+  const firstMinor = match[1] === "opus" ? 5 : 6;
+  if (Number(match[2]) < 4 || minor < firstMinor) return undefined;
+  return minor < 7 ? upToHigh(effort) : effort;
+}
+
+/**
+ * The effort to send to a Gemini model, or undefined to send none.
+ * `generateContent` rejects a level for models before Gemini 3. Gemini 3.x and
+ * Gemini 4 Carbon (which also serves the retired Argon id) stop at `high`, and
+ * so may whatever model a `-latest` alias points to.
+ *
+ * @see https://ai.google.dev/gemini-api/docs/thinking#thinking-levels
  */
 function geminiEffort(modelId: string, effort: ReasoningEffort): ReasoningEffort | undefined {
   if (/gemini-[12](?!\d)|gemma/.test(modelId)) return undefined;
-  return /gemini-3(?!\d)/.test(modelId) && effort === "xhigh" ? "high" : effort;
+  return /gemini-3(?!\d)|gemini-4-(?:carbon|argon)|-latest$/.test(modelId)
+    ? upToHigh(effort)
+    : effort;
 }
 
 /**

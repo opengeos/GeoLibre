@@ -108,10 +108,21 @@ describe("reasoningEffortParams model limits", () => {
     for (const id of ["claude-opus-5", "claude-haiku-5-5", "claude-opus-4-8", "claude-fable-5"]) {
       assert.deepEqual(effort(id, "xhigh"), xhigh, id);
     }
-    assert.deepEqual(effort("claude-sonnet-4-6", "xhigh"), high);
+    for (const id of [
+      "claude-sonnet-4-6",
+      "claude-opus-4-6",
+      "claude-opus-4-5",
+      "claude-opus-4-5-20251101",
+      "claude-mythos-preview",
+    ]) {
+      assert.deepEqual(effort(id, "xhigh"), high, id);
+      assert.deepEqual(effort(id, "low"), { output_config: { effort: "low" } }, id);
+    }
     for (const id of [
       "claude-haiku-4-5",
       "claude-haiku-4-5-20251001",
+      "claude-sonnet-4-5",
+      "claude-opus-4-1-20250805",
       "claude-sonnet-4-20250514",
       "claude-3-5-sonnet-20241022",
     ]) {
@@ -132,6 +143,11 @@ describe("reasoningEffortParams model limits", () => {
     assert.deepEqual(params("google", "gemini-3.6-flash", "low"), level("LOW"));
     assert.equal(params("google", "gemini-3.6-flash"), undefined);
     assert.deepEqual(params("google", "gemini-4-neon", "xhigh"), level("XHIGH"));
+    assert.deepEqual(params("google", "gemini-helium", "xhigh"), level("XHIGH"));
+    for (const id of ["gemini-4-carbon", "gemini-4-argon", "gemini-flash-latest"]) {
+      assert.deepEqual(params("google", id, "xhigh"), level("HIGH"), id);
+      assert.deepEqual(params("google", id, "medium"), level("MEDIUM"), id);
+    }
     assert.equal(params("google", "gemini-2.5-pro", "high"), undefined);
   });
 

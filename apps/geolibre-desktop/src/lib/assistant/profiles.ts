@@ -193,9 +193,9 @@ const KEY_SEPARATOR = "\u0000";
  * — conversation history included.
  *
  * Only the fields that feed {@link configForProfile} and `configForProvider`
- * are included, plus the reasoning effort. A profile's `name` is deliberately left out: renaming a profile
- * in Settings does not change how its agent is built, so it must not count as a
- * different selection.
+ * are included, plus the reasoning effort. A profile's `name` is deliberately
+ * left out: renaming a profile in Settings does not change how its agent is
+ * built, so it must not count as a different selection.
  *
  * @param selection A saved profile, a legacy provider/model pin, or null for
  *   auto-resolution from the runtime env.
