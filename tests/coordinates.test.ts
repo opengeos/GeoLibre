@@ -33,6 +33,53 @@ describe("parseLatLon — decimal degrees", () => {
     assertClose(parseLatLon("-97.514272, 35.475317"), 35.475317, -97.514272);
   });
 
+  it("keeps the sign of a pair in brackets", () => {
+    assertClose(parseLatLon("(-33.8688, 151.2093)"), -33.8688, 151.2093);
+    assertClose(parseLatLon("[-22.9068, -43.1729]"), -22.9068, -43.1729);
+  });
+
+  it("reads the typographic minus as a sign", () => {
+    assertClose(parseLatLon("\u221222.9068, \u221243.1729"), -22.9068, -43.1729);
+    assertClose(parseLatLon("\u221222\u00b054', \u221243\u00b010'"), -22.9, -43.1667);
+  });
+
+  it("reads a dash or another hyphen in the place of the minus as a sign", () => {
+    for (const dash of ["\u2010", "\u2011", "\u2012", "\u2013"]) {
+      assertClose(parseLatLon(`${dash}22.9068, ${dash}43.1729`), -22.9068, -43.1729);
+    }
+  });
+
+  it("takes a dash between two halves with hemisphere letters for a separator", () => {
+    for (const text of ["51.5\u00b0N \u2013 0.1\u00b0E", "51.5N\u20130.1E"]) {
+      assertClose(parseLatLon(text), 51.5, 0.1);
+    }
+    assertClose(parseLatLon("51.5N \u2013 0.1W"), 51.5, -0.1);
+    // The ASCII hyphen is the usual way to type a minus, so like U+2212 it stays a sign,
+    // and it contradicts the E.
+    assert.equal(parseLatLon("51.5N-0.1E"), null);
+    assert.equal(parseLatLon("51.5N\u22120.1E"), null);
+  });
+
+  it("takes a dash attached to the second number only for a sign", () => {
+    assert.equal(parseLatLon("33.8688S \u2013151.2093E"), null);
+    assertClose(parseLatLon("33.8688S \u2013151.2093W"), -33.8688, -151.2093);
+  });
+
+  it("does not take the hyphen inside a label for a sign", () => {
+    assertClose(parseLatLon("Pt-7 40.7"), 7, 40.7);
+  });
+
+  it("rejects a sign that contradicts the hemisphere", () => {
+    assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
+    assert.equal(parseLatLon("\u201333.8688N, 151.2093E"), null);
+    assert.equal(parseLatLon("33.8688S, \u2013151.2093E"), null);
+    assertClose(parseLatLon("33.8688S, \u2013151.2093W"), -33.8688, -151.2093);
+  });
+
+  it("does not take a hyphen between degrees, minutes and seconds for a sign", () => {
+    assertClose(parseLatLon("51-30-26N, 0-07-39W"), 51.5072, -0.1275);
+  });
+
   it("honors hemisphere letters on bare decimals regardless of order", () => {
     assertClose(parseLatLon("0.1278W, 51.5074N"), 51.5074, -0.1278);
   });
