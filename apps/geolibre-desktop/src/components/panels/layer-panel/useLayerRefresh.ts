@@ -338,7 +338,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         replaceFetched = false,
       ) => {
         const write = () => updateLayer(layer.id, patch);
-        if (userAsked || (patch.geojson && getLayerFeatureCount(before) > 0)) write();
+        // An ArcGIS layer that loads the area in view has already written its features itself.
+        const replacesFeatures =
+          patch.geojson && patch.geojson !== before.geojson && getLayerFeatureCount(before) > 0;
+        if (userAsked || replacesFeatures) write();
         else runQuietly(write, replaceFetched ? { replaceFetched: true } : undefined);
       };
       const snapshotSqlSources = (
@@ -695,6 +698,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           featureCount,
           metadata: refreshedMetadata,
         } = await refreshGeoJsonLayer(layer, {
+          automatic: !userAsked,
           signal: abortController.signal,
           canCommit: () => {
             const live = getCurrentRequestLayer();

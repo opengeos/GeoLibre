@@ -4,7 +4,9 @@ import {
   DEFAULT_LAYER_STYLE,
   type AttributeFormConfig,
   type GeoLibreLayer,
+  runQuietly,
   shouldZoomToNewLayers,
+  subscribeHistoryStep,
   useAppStore,
   ARCGIS_IMAGE_SERVICE_SOURCE_KIND,
 } from "@geolibre/core";
@@ -411,6 +413,8 @@ let arcgisStoreUnsubscribe: (() => void) | null = null;
 interface ArcGISRefreshGuard {
   signal?: AbortSignal;
   canCommit?: () => boolean;
+  /** Nobody asked for this refresh, so it is an undo step only if it replaces features. */
+  automatic?: boolean;
 }
 
 interface ArcGISViewportLoader {
@@ -425,6 +429,24 @@ interface ArcGISViewportLoader {
 
 const arcgisFeatureLoaders = new Map<string, ArcGISViewportLoader>();
 let arcgisFeatureLoaderUnsubscribe: (() => void) | null = null;
+let arcgisHistoryStepUnsubscribe: (() => void) | null = null;
+
+/** A load of the area in view. */
+interface ArcGISLoad {
+  /** The area it asked for. Empty until the last page is in. */
+  envelopes: ArcGISEnvelope[];
+  /** On a closer view, a new load shows more: finer shapes, or features past the limit. */
+  maxZoom: number;
+  /** Goes up with the undo step of a refresh and stays the same when the map moves. */
+  version: number;
+}
+
+/**
+ * The loads, by the edit baseline that the features came with. Every load and
+ * every save makes a new baseline and no edit replaces it, so it tells the loads
+ * apart in undo steps.
+ */
+const arcgisLoads = new WeakMap<FeatureCollection, ArcGISLoad>();
 
 export async function addArcGISLayer(
   app: GeoLibreAppAPI,
@@ -744,11 +766,7 @@ async function addArcGISFeatureLayerAsGeoJson(
     // lands, if the layer is still there.
     const viewAtAdd = viewportKey(map);
     void fetchProjectedArcGISFeatureLayerBounds(queryUrl, options).then((projected) => {
-      const layer = useAppStore.getState().layers.find((item) => item.id === id);
-      if (!projected || !layer || layer.metadata.bounds) return;
-      useAppStore.getState().updateLayer(id, {
-        metadata: { ...layer.metadata, bounds: projected },
-      });
+      if (!projected || !addArcGISLayerBounds(id, projected)) return;
       // A late fit must not pull the camera away from where the user went
       // while the request was out.
       // A map torn down meanwhile has no key, so it is never fitted.
@@ -775,6 +793,8 @@ function startArcGISViewportLoader(
 ): void {
   let abort: AbortController | null = null;
   let requestSequence = 0;
+  // Whether a refresh is under way whose undo step is still to come.
+  let stepIsDue = false;
   // The Add Data dialog's progress callback belongs to the initial download. It
   // is unmounted well before the first viewport query lands, so carrying it for
   // the layer's lifetime would keep that closure alive to no purpose.
@@ -803,7 +823,13 @@ function startArcGISViewportLoader(
     Boolean(useAppStore.getState().ui.attributeTableDrafts[layerId]) ||
     requestOptions?.canCommit?.() === false;
 
-  const load = async (requestOptions?: ArcGISRefreshGuard): Promise<FeatureCollection> => {
+  // Nobody asks for a load that follows the map, so it is no edit: it adds no
+  // undo step and leaves the project unchanged. If it cuts a refresh short, it
+  // takes the place of that refresh, so that undo can still take it back.
+  const load = async (
+    requestOptions?: ArcGISRefreshGuard,
+    followsMap = false,
+  ): Promise<FeatureCollection> => {
     if (requestOptions?.signal?.aborted || hasBlockingEdits(requestOptions)) {
       return currentArcGISLayerGeojson(layerId);
     }
@@ -818,6 +844,9 @@ function startArcGISViewportLoader(
     abort = controller;
     loader.abort = controller;
     const sequence = ++requestSequence;
+    const replacesFeatures = currentArcGISLayerGeojson(layerId).features.length > 0;
+    const isStep = stepIsDue || (!followsMap && (!requestOptions?.automatic || replacesFeatures));
+    stepIsDue = isStep;
     try {
       let layerInfo: ArcGISFeatureLayerInfo;
       try {
@@ -838,7 +867,8 @@ function startArcGISViewportLoader(
       const envelopes = arcgisViewportEnvelopes(map.getBounds());
       // Zoomed out, a pixel hides detail the full geometry would spend megabytes
       // on, so ask the service to generalize to the pixel grid instead.
-      const generalization = arcgisQuantizationParams(map.getZoom(), layerInfo);
+      const zoom = map.getZoom();
+      const generalization = arcgisQuantizationParams(zoom, layerInfo);
       // One bucket per envelope, so a viewport split across the antimeridian
       // publishes both halves together instead of each replacing the other.
       const pages: Feature[][] = envelopes.map(() => []);
@@ -852,7 +882,10 @@ function startArcGISViewportLoader(
           features: maxFeatures === null ? features : features.slice(0, maxFeatures),
         };
       };
+      // The record of the last page, or null if that page was held back.
+      let loaded = null as ArcGISLoad | null;
       const publish = (): void => {
+        loaded = null;
         if (
           sequence !== requestSequence ||
           controller.signal.aborted ||
@@ -866,22 +899,33 @@ function startArcGISViewportLoader(
         // Backfill the extent Zoom to layer reads for a layer restored from a
         // project saved before it was stored.
         const bounds = current.metadata.bounds ?? arcgisExtentToBounds(layerInfo.extent);
-        useAppStore.getState().updateLayer(layerId, {
-          geojson: data,
-          metadata: {
-            ...current.metadata,
-            ...(bounds ? { bounds } : {}),
-            arcgisEditBaseline: structuredClone(data),
-            // Generalized shapes must never be written back over the originals.
-            arcgisEditInfo: generalization
-              ? { ...layerInfo, geometryGeneralized: true }
-              : layerInfo,
-          },
-        });
-        // Clear as soon as the service answers at all, not when the whole walk
-        // finishes: a dense extent pages for tens of seconds, and leaving a stale
-        // "zoom in" on screen while its features stream in reads as a live error.
-        reportArcGISViewportError(layerId, null);
+        const baseline = structuredClone(data);
+        const isPartial = generalization !== null || data.features.length === maxFeatures;
+        const version = (arcGISLoad(current)?.version ?? 0) + (isStep ? 1 : 0);
+        loaded = { envelopes: [], maxZoom: isPartial ? zoom : Infinity, version };
+        arcgisLoads.set(baseline, loaded);
+        const write = () =>
+          useAppStore.getState().updateLayer(layerId, {
+            geojson: data,
+            metadata: {
+              ...current.metadata,
+              ...(bounds ? { bounds } : {}),
+              arcgisEditBaseline: baseline,
+              // Generalized shapes must never be written back over the originals.
+              arcgisEditInfo: generalization
+                ? { ...layerInfo, geometryGeneralized: true }
+                : layerInfo,
+            },
+            // Clear as soon as the service answers at all, not when the whole walk
+            // finishes: a dense extent pages for tens of seconds, and leaving a stale
+            // "zoom in" on screen while its features stream in reads as a live error.
+            ...(current.connection?.lastError
+              ? { connection: { ...current.connection, lastError: null } }
+              : {}),
+          });
+        stepIsDue = false;
+        if (isStep) write();
+        else runQuietly(write);
       };
       // `allSettled`, not `all`: a split viewport must not report a failure while
       // its surviving half is still running, or that half's later pages would
@@ -926,16 +970,18 @@ function startArcGISViewportLoader(
       // One half failing still leaves the other's features on the map; the error
       // says the view is incomplete rather than pretending it is whole.
       const failed = results.find((result) => result.status === "rejected");
+      if (!failed && loaded) loaded.envelopes = envelopes;
       if (failed && !hasBlockingEdits(requestOptions)) throw failed.reason;
       if (!hasBlockingEdits(requestOptions)) reportArcGISViewportError(layerId, null);
       return currentArcGISLayerGeojson(layerId);
     } finally {
+      if (sequence === requestSequence) stepIsDue = false;
       callerSignal?.removeEventListener("abort", onCallerAbort);
     }
   };
 
   const move = (): void => {
-    void load().catch((error: unknown) => {
+    void load(undefined, true).catch((error: unknown) => {
       // A timeout that survived its retry gets guidance the user can act on;
       // ArcGIS's own wording for it blames the query parameters, which are fine.
       if (isArcGISTransientQueryError(error)) {
@@ -1049,6 +1095,7 @@ export function restoreArcGISViewportLayers(app: GeoLibreAppAPI): void {
  * app, multiplied by however many such layers are open.
  */
 function ensureArcGISFeatureLoaderCleanup(): void {
+  arcgisHistoryStepUnsubscribe ??= subscribeHistoryStep(keepArcGISFeaturesInView);
   arcgisFeatureLoaderUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (arcgisFeatureLoaders.size === 0 && arcgisEditOptions.size === 0) return;
     // Another project replaced this one. It may hold a layer with the same
@@ -1069,6 +1116,91 @@ function ensureArcGISFeatureLoaderCleanup(): void {
       }
     }
   });
+}
+
+/**
+ * Keep the layers that load by viewport on the area in view when the user steps
+ * through the undo history.
+ *
+ * A step brings back the features a layer had when it was recorded, which may
+ * be older ones or those of an area the map has left since. The layer then goes
+ * back to what it showed before the step: the features, along with the baseline
+ * and the metadata that saving edits compares them with. The features that a
+ * step brings back stay in three cases:
+ *
+ * - They hold unsent edits, which were made on them. No load may replace them.
+ * - The step takes back unsent edits. If the features do not show everything in
+ *   view, the layer then loads it.
+ * - The step undoes or redoes a refresh, and they show everything in view.
+ *
+ * @param layersBefore - The layers as they were before the step.
+ */
+function keepArcGISFeaturesInView(layersBefore: readonly GeoLibreLayer[]): void {
+  for (const [layerId, { map, move }] of arcgisFeatureLoaders) {
+    const before = layersBefore.find((l) => l.id === layerId);
+    if (!before) continue;
+    // No step takes back the message of the last load, or an extent that came late.
+    reportArcGISViewportError(layerId, before.connection?.lastError ?? null);
+    addArcGISLayerBounds(layerId, before.metadata.bounds);
+    const layer = useAppStore.getState().layers.find((l) => l.id === layerId);
+    if (!layer) continue;
+    const { arcgisEditBaseline, arcgisEditInfo } = before.metadata;
+    const isSame =
+      layer.geojson === before.geojson && layer.metadata.arcgisEditBaseline === arcgisEditBaseline;
+    if (isSame || hasUnsentArcGISEdits(layer)) continue;
+    const hasMap = viewportKey(map) !== null;
+    const load = arcGISLoad(layer);
+    const inView = hasMap && coversArcGISView(load, map);
+    if (hasUnsentArcGISEdits(before)) {
+      // Those edits kept the layer from loading this view.
+      if (hasMap && !inView && !map.isMoving()) move();
+      continue;
+    }
+    const isRefresh = load?.version !== arcGISLoad(before)?.version;
+    if (!before.geojson || (isRefresh && inView)) continue;
+    runQuietly(() =>
+      useAppStore.getState().updateLayer(layerId, {
+        geojson: before.geojson,
+        metadata: { ...layer.metadata, arcgisEditBaseline, arcgisEditInfo },
+      }),
+    );
+  }
+}
+
+/** The load that a layer's features come from. */
+function arcGISLoad(layer: GeoLibreLayer): ArcGISLoad | undefined {
+  const baseline = arcGISBaseline(layer);
+  return baseline && arcgisLoads.get(baseline);
+}
+
+/** Whether a load shows as much of the map's view as a new one would. */
+function coversArcGISView(load: ArcGISLoad | undefined, map: maplibregl.Map): boolean {
+  if (!load || map.getZoom() > load.maxZoom) return false;
+  // engine-audit-allow: getMap-bounds: the caller holds the MapLibre map that
+  // the layer loads by, and the envelopes were read from it as well.
+  return arcgisViewportEnvelopes(map.getBounds()).every(([west, south, east, north]) => {
+    // When a panel makes the map lower, its sides move too: by a rounding error, and
+    // on an untilted globe by up to 1 % of the view at zoom 7, less on closer views.
+    const [dx, dy] = [(east - west) / 100, (north - south) / 100];
+    return load.envelopes.some(
+      ([w, s, e, n]) => w <= west + dx && s <= south + dy && e >= east - dx && n >= north - dy,
+    );
+  });
+}
+
+/**
+ * Give a layer the extent that Zoom to layer reads, unless it has one. That is
+ * no edit, so it adds no undo step.
+ *
+ * @returns Whether the layer is there and had none.
+ */
+function addArcGISLayerBounds(layerId: string, bounds: unknown): boolean {
+  const layer = useAppStore.getState().layers.find((l) => l.id === layerId);
+  if (!bounds || !layer || layer.metadata.bounds) return false;
+  runQuietly(() =>
+    useAppStore.getState().updateLayer(layerId, { metadata: { ...layer.metadata, bounds } }),
+  );
+  return true;
 }
 
 /** Cancel a layer's viewport loader and detach its `moveend` handler. */
@@ -1131,19 +1263,19 @@ function currentArcGISLayerGeojson(layerId: string): FeatureCollection {
  */
 function reportArcGISViewportError(layerId: string, message: string | null): void {
   const layer = useAppStore.getState().layers.find((l) => l.id === layerId);
-  // Only written when the state actually changes, so a successful pan over a
-  // healthy layer does not dirty the project on every `moveend`.
   if (!layer || (layer.connection?.lastError ?? null) === message) return;
-  useAppStore.getState().updateLayer(layerId, {
-    connection: {
-      interval: null,
-      lastSyncedAt: null,
-      onFailure: "keep-last",
-      ...layer.connection,
-      layerId,
-      lastError: message,
-    },
-  });
+  runQuietly(() =>
+    useAppStore.getState().updateLayer(layerId, {
+      connection: {
+        interval: null,
+        lastSyncedAt: null,
+        onFailure: "keep-last",
+        ...layer.connection,
+        layerId,
+        lastError: message,
+      },
+    }),
+  );
 }
 
 /** A `[west, south, east, north]` query envelope, in WGS84 degrees. */
@@ -3366,6 +3498,11 @@ export function arcGISLayerHasPendingEdits(layerId: string): boolean {
     getGeometryEditTargetLayerId() === layerId
   )
     return true;
+  return hasUnsentArcGISEdits(layer);
+}
+
+/** Whether a layer's features differ from the baseline they were loaded with. */
+function hasUnsentArcGISEdits(layer: GeoLibreLayer): boolean {
   const baseline = arcGISBaseline(layer);
   return Boolean(
     baseline &&
@@ -3551,6 +3688,16 @@ export async function saveArcGISLayerEdits(
     if (!latest?.geojson) return result;
     const field = info.objectIdField!;
     const nextBaseline = new Map(baseline.features.map((f) => [arcGISObjectId(f, field)!, f]));
+    const savedBaseline = (): FeatureCollection => {
+      const next = structuredClone<FeatureCollection>({
+        type: "FeatureCollection",
+        features: [...nextBaseline.values()],
+      });
+      // Saving does not change what is loaded.
+      const load = arcgisLoads.get(baseline);
+      if (load) arcgisLoads.set(next, load);
+      return next;
+    };
     let features = [...latest.geojson.features];
     const saved = new Map<number, Feature>();
     const failed = (entry: EditResult, operation: string, id: number): boolean => {
@@ -3591,10 +3738,7 @@ export async function saveArcGISLayerEdits(
       geojson: { ...latest.geojson, features },
       metadata: {
         ...latest.metadata,
-        arcgisEditBaseline: structuredClone({
-          type: "FeatureCollection",
-          features: [...nextBaseline.values()],
-        }),
+        arcgisEditBaseline: savedBaseline(),
         arcgisEditInfo: info,
         arcgisSaveUncertain: false,
       },
@@ -3643,10 +3787,7 @@ export async function saveArcGISLayerEdits(
             geojson: { ...now.geojson, features: reconciled },
             metadata: {
               ...now.metadata,
-              arcgisEditBaseline: structuredClone({
-                type: "FeatureCollection",
-                features: [...nextBaseline.values()],
-              }),
+              arcgisEditBaseline: savedBaseline(),
             },
           });
         }

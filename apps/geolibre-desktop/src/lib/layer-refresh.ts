@@ -614,7 +614,7 @@ export interface GeoJsonRefreshResult {
 
 export async function refreshGeoJsonLayer(
   layer: GeoLibreLayer,
-  options: { signal?: AbortSignal; canCommit?: () => boolean } = {},
+  options: { signal?: AbortSignal; canCommit?: () => boolean; automatic?: boolean } = {},
 ): Promise<GeoJsonRefreshResult> {
   const sourceUrl = refreshSourceUrl(layer);
   if (!sourceUrl) {
@@ -1176,7 +1176,7 @@ function isWfsLayer(layer: GeoLibreLayer): boolean {
  */
 async function refreshArcGISLayer(
   layer: GeoLibreLayer,
-  options: { signal?: AbortSignal; canCommit?: () => boolean } = {},
+  options: { signal?: AbortSignal; canCommit?: () => boolean; automatic?: boolean } = {},
 ): Promise<GeoJsonRefreshResult> {
   const source = layer.source as {
     arcgisQueryUrl?: unknown;

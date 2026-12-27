@@ -68,6 +68,7 @@ export {
   setHistoryDelegate,
   type HistoryDelegate,
   registerProjectRestoreHistory,
+  subscribeHistoryStep,
   subscribeProjectRestoreHistory,
   undo,
 } from "./store/undo-history";

@@ -29,12 +29,14 @@ import { needsRebuild } from "../packages/map/src/cesium-layer-rebuild";
 import { mapboxSourceNeedsRebuild } from "../packages/map/src/mapbox-engine";
 import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import { syncRasterTileLayer } from "../packages/map/src/layer-sync-tiles";
+import { restoreArcGISViewportLayers } from "../packages/plugins/src/plugins/arcgis-layer";
 import {
   ADOPTED_VECTOR_SOURCE_KIND,
   adoptVectorControlLayers,
   VECTOR_SOURCE_KIND,
   type VectorAdoptionControl,
 } from "../packages/plugins/src/plugins/vector-layer-sync";
+import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
@@ -84,6 +86,7 @@ const { restoreLocalFileLayers } =
 const { restoreRemoteGeoJsonLayers } =
   await import("../apps/geolibre-desktop/src/lib/restore-remote-geojson-layers");
 const { sqlQueryLayerMetadata } = await import("../apps/geolibre-desktop/src/lib/sql-query-layer");
+const { fetchStartupLayerData } = await import("../apps/geolibre-desktop/src/lib/startup-layers");
 const { parseCustomRefreshIntervalMs } =
   await import("../apps/geolibre-desktop/src/components/panels/layer-panel/layer-panel-utils");
 const { useLayerRefresh } =
@@ -1124,6 +1127,84 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       await act(() => api().handleRefreshLayer(useAppStore.getState().layers[0]!));
       assert.equal(useAppStore.temporal.getState().pastStates.length, 1);
       assert.equal(useAppStore.getState().isDirty, true);
+    });
+  }
+
+  for (const byHand of [false, true]) {
+    it(`${byHand ? "records" : "leaves out"} the first features of an ArcGIS layer that ${byHand ? "the user" : "the app"} loads`, async () => {
+      const intervals = createFakeIntervals();
+      intervals.install();
+      // One step for writes that follow each other. The undo below ends it.
+      setHistoryCoalesceMs(60_000);
+      let found: FeatureCollection["features"] = [];
+      let requests = 0;
+      globalThis.fetch = (async (input) => {
+        if (!String(input).includes("/query?")) {
+          return Response.json({ advancedQueryCapabilities: { supportsPagination: true } });
+        }
+        requests += 1;
+        return Response.json({ type: "FeatureCollection", features: found });
+      }) as typeof fetch;
+      const map = {
+        getBounds: () => ({
+          getWest: () => 9,
+          getSouth: () => 44,
+          getEast: () => 11,
+          getNorth: () => 46,
+        }),
+        getZoom: () => 14,
+        isMoving: () => false,
+        on() {},
+        off() {},
+      };
+      const shows = (count: number, steps: number) => {
+        const { layers, isDirty } = useAppStore.getState();
+        assert.equal(layers[0]?.geojson?.features.length, count);
+        assert.equal(useAppStore.temporal.getState().pastStates.length, steps);
+        assert.equal(isDirty, byHand && requests > opened);
+      };
+      let opened = Infinity;
+
+      try {
+        const layer = makeDynamicGeoJsonLayer({
+          source: {
+            type: "geojson",
+            url: "https://example.test/FeatureServer/0/query?where=1%3D1",
+            arcgisQueryUrl: "https://example.test/FeatureServer/0/query",
+          },
+          metadata: { sourceKind: "arcgis-feature-query", viewportLoading: true },
+          geojson: undefined,
+          connection: { ...neverSynced(), lastSyncedAt: new Date().toISOString() },
+        });
+        useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [layer] });
+        const { Host, api } = createHost(layer.id);
+        render(createElement(Host));
+        // The loader writes the features in view itself. For a layer from the startup file, the
+        // app asks it to.
+        await act(async () => {
+          restoreArcGISViewportLayers({ getMap: () => map } as unknown as GeoLibreAppAPI);
+          await fetchStartupLayerData(new Set([layer.id]));
+        });
+        shows(0, 0);
+        opened = requests;
+        for (const count of [0, 1]) {
+          if (count) found = makeCollection("first").features;
+          const before = requests;
+          await act(async () => {
+            if (byHand) await api().handleRefreshLayer(useAppStore.getState().layers[0]!);
+            else intervals.tickAll();
+          });
+          await waitFor(() => {
+            assert.ok(requests > before);
+            assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^success/);
+          });
+          shows(count, byHand ? 1 : 0);
+        }
+        act(() => undo());
+        shows(byHand ? 0 : 1, 0);
+      } finally {
+        intervals.restore();
+      }
     });
   }
 

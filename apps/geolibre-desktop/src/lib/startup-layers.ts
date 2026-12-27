@@ -254,6 +254,6 @@ function needsStartupFetch(layer: GeoLibreLayer): boolean {
 export function fetchStartupLayerData(layerIds: ReadonlySet<string>): Promise<void> {
   return fetchStartupLayerFeatures(
     (layer) => layerIds.has(layer.id) && needsStartupFetch(layer),
-    (layer) => refreshGeoJsonLayer(layer),
+    (layer) => refreshGeoJsonLayer(layer, { automatic: true }),
   );
 }
