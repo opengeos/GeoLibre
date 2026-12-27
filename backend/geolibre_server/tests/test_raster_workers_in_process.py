@@ -683,6 +683,54 @@ def test_mosaic_unions_footprints_and_warns_on_mixed_nodata(
     assert arr[0, 8] == 5.0
 
 
+@pytest.mark.parametrize("nodata", [None, 9.0])
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("types", "values", "expected"),
+    [
+        (("uint8", "int16"), ([1, 2], [300, -5]), "int16"),
+        (("uint16", "int16"), ([65535, 1], [-5, 7]), "int32"),
+        (("int16", "float32"), ([100, 200], [300.75, 40000]), "float32"),
+        (("int32", "float32"), ([16777217, 1], [0.5, 2]), "float64"),
+        (("float32", "float64"), ([1.5, 2.5], [1.23456789012345, 4]), "float64"),
+    ],
+)
+def test_mosaic_has_a_type_for_the_values_of_all_rasters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    types: tuple[str, str],
+    values: tuple[list, list],
+    expected: str,
+    swap: bool,
+    nodata: float | None,
+) -> None:
+    paths = [
+        str(
+            _write_raster(
+                tmp_path / f"{i}.tif",
+                np.array([cells], dtype=dtype),
+                dtype=dtype,
+                nodata=nodata,
+                origin=(20.0 * i, 100.0),
+            )
+        )
+        for i, (dtype, cells) in enumerate(zip(types, values, strict=True))
+    ]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+    )
+    assert f"different data types ({types[swap]}, {types[not swap]}); using {expected}." in (
+        capsys.readouterr().out
+    )
+    with rasterio.open(out) as src:
+        assert src.dtypes == (expected,)
+        assert src.read(1).tolist() == [values[0] + values[1]]
+
+
 def test_mosaic_rejects_bad_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a = _write_raster(tmp_path / "a.tif", np.ones((3, 3)))
     wgs = _write_raster(tmp_path / "wgs.tif", np.ones((3, 3)), crs="EPSG:4326")

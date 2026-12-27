@@ -149,6 +149,12 @@ def main() -> None:
                     f"Warning: inputs have different nodata values "
                     f"({base_nodata} vs {s.nodata}); output nodata will be {base_nodata}."
                 )
+        # The type of the first raster cannot hold all values of the others: 300 from a
+        # 16-bit raster would become 44 in an 8-bit mosaic.
+        dtypes = dict.fromkeys(s.dtypes[0] for s in sources)
+        dtype = np.result_type(*dtypes)
+        if len(dtypes) > 1:
+            print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
         import math
 
         grids = [_north_up(s, copies) for s in sources]
@@ -175,6 +181,7 @@ def main() -> None:
             grids,
             bounds=aligned_bounds,
             res=(xres, yres),
+            dtype=dtype,
             method=method if filled is None else _copy_into(method, filled, alphas),
         )
         if filled is not None and np.issubdtype(mosaic.dtype, np.floating):
@@ -194,6 +201,7 @@ def main() -> None:
     profile.update(
         height=mosaic.shape[1],
         width=mosaic.shape[2],
+        dtype=dtype,
         transform=out_transform,
         compress="deflate",
     )
