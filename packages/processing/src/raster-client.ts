@@ -445,7 +445,11 @@ const DEGREES_PER_ANGULAR_UNIT: Record<number, number> = {
   9104: 1 / 3600, // arc-second
 };
 
-/** Cell size on the ground for each row of a raster, from north to south. */
+/**
+ * Cell size on the ground for each row of a raster, from north to south. That
+ * is also the order for a south-up raster, because the terrain tools turn it
+ * north-up before they use the sizes.
+ */
 export interface CellSizeByRow {
   resX: Float64Array;
   resY: Float64Array;

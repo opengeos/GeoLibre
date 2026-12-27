@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { setActiveEllipsoidId } from "@geolibre/core";
+import { getActiveEllipsoid, setActiveEllipsoidId } from "@geolibre/core";
 import { writeArrayBuffer } from "geotiff";
 import {
   aspect,
@@ -190,7 +190,7 @@ describe("raster-client compute", () => {
     assert.ok(Math.abs(shade - hillshade(ground, {}).bands[0][4]) < 0.01);
   });
 
-  it("uses the latitude of each row in a tall raster", () => {
+  it("uses the latitude of each row in a tall raster", async () => {
     // 90 N to 50 S in 20 degree rows, rising 1000 km per 10 degrees eastwards.
     // More of it is north of the equator, so rows in the wrong order show.
     const lats = [80, 60, 40, 20, 0, -20, -40];
@@ -201,13 +201,25 @@ describe("raster-client compute", () => {
       "north-up": degrees,
       "south-up": { ...degrees, originY: -50, flipY: true },
     })) {
-      const out = slope(makeRaster([band], 3, 7, grid), { units: "percent" });
-      lats.forEach((lat, row) => {
-        // The outer rows have no complete window.
-        if (row === 0 || row === 6) return;
-        const actual = out.bands[0][row * 3 + 1];
-        assert.ok(Math.abs(actual - grade(lat)) < 1e-3, `${name}, ${lat}: ${actual}`);
-      });
+      const raster = makeRaster([band], 3, 7, grid);
+      const parameters = { units: "percent" as const };
+      // The dispatcher works out the cell sizes before the tool turns the
+      // raster north-up.
+      const { bytes } = runRasterToolClient(
+        "slope",
+        raster,
+        parameters,
+        undefined,
+        getActiveEllipsoid(),
+      );
+      for (const out of [slope(raster, parameters), await readRasterData(bytes)]) {
+        lats.forEach((lat, row) => {
+          // The outer rows have no complete window.
+          if (row === 0 || row === 6) return;
+          const actual = out.bands[0][row * 3 + 1];
+          assert.ok(Math.abs(actual - grade(lat)) < 1e-3, `${name}, ${lat}: ${actual}`);
+        });
+      }
     }
 
     // The same in Web Mercator: 100 km rows, rising half a map metre per metre
