@@ -21,6 +21,7 @@ import { isTauri } from "./is-tauri";
 import type { NativeMediaPlatform } from "./local-media-url";
 import {
   isS3ConnectionComplete,
+  isS3ConnectionPublicUrl,
   matchS3Connection,
   s3ConnectionPublicUrl,
   needsDesktopResolution,
@@ -489,6 +490,7 @@ export function createS3Signer(
       : {}),
     covers: (bucket) => matchS3Connection(getConnections(), bucket) !== null,
     publicUrl: (location) => s3ConnectionPublicUrl(getConnections(), location),
+    isPublicUrl: (url, bucket) => isS3ConnectionPublicUrl(getConnections(), url, bucket),
     connections: () =>
       getConnections().map(({ id, name, buckets }) => ({ id, name, buckets: [...buckets] })),
     fetchText,

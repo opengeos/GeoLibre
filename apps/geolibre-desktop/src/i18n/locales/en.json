@@ -4155,6 +4155,7 @@
       "publicUrlBase": "Public URL base (optional)",
       "publicUrlBaseHelp": "The web address the bucket is publicly served from. The S3 Browser then adds layers by public URL, so shared projects load without this connection. Files that are not public at this address, or a server that does not allow this app's origin (CORS), will fail to load. The web app needs an https address. Use {bucket} for the bucket name when the connection covers several buckets.",
       "publicUrlBaseInvalid": "Enter an http(s) URL without a user name, password, query, or fragment. {bucket} is the only placeholder allowed.",
+      "publicUrlBaseInsecure": "The browser blocks http addresses from this page. Use an https address, or the desktop app.",
       "publicUrlBaseAmbiguous": "Name exactly one bucket above, or include {bucket} in the URL. Until then this base is not used.",
       "allowAmbientCustomEndpoint": "Allow ambient AWS credentials for this custom endpoint",
       "allowAmbientCustomEndpointHelp": "Only enable this for endpoints you trust. GeoLibre will send your AWS profile, environment, or instance credentials (including session tokens) to this host.",

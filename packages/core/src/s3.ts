@@ -411,6 +411,11 @@ export interface S3UrlSigner {
    * public URL base that applies to that bucket; null otherwise.
    */
   publicUrl?(location: S3ObjectLocation): string | null;
+  /**
+   * Whether `url`, an HTTPS object URL in `bucket`, lies under the public URL
+   * base of the connection covering that bucket.
+   */
+  isPublicUrl?(url: string, bucket: string): boolean;
   /** Calls `listener` whenever the connections change; returns an unsubscribe. */
   onConnectionsChange?(listener: () => void): () => void;
   /** The configured connections, for pickers. */
@@ -452,14 +457,12 @@ export function registerS3UrlSigner(signer: S3UrlSigner | null): void {
 }
 
 /**
- * Whether `url` is the public URL its connection publishes the object at. An
+ * Whether `url` is under the address its connection publishes objects at. An
  * AWS-hosted public base parses as an S3 URL, but is read unsigned so that the
  * author sees what the people they share with will see.
  */
 function isPublishedUrl(url: string, location: S3ObjectLocation): boolean {
-  if (isS3Uri(url)) return false;
-  const publicUrl = activeSigner?.publicUrl?.(location);
-  return Boolean(publicUrl) && new URL(url.trim()).href === publicUrl;
+  return !isS3Uri(url) && activeSigner?.isPublicUrl?.(url, location.bucket) === true;
 }
 
 /**

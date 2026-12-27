@@ -338,6 +338,33 @@ export function s3ConnectionPublicUrl(
   return s3PublicObjectUrl(location, connection.publicUrlBase);
 }
 
+/**
+ * Whether `url` lies under the public URL base of the connection that covers
+ * `bucket`. The base is matched as a prefix, not by rebuilding the URL from its
+ * parsed key: a base with a path (`https://b.s3.amazonaws.com/public`) makes
+ * that path part of the key.
+ */
+export function isS3ConnectionPublicUrl(
+  connections: readonly S3Connection[],
+  url: string,
+  bucket: string,
+): boolean {
+  const connection = matchS3Connection(connections, bucket);
+  if (!connection?.publicUrlBase || s3PublicUrlBaseProblem(connection)) return false;
+  const marker = "geolibre-any-bucket";
+  const base = s3PublicObjectUrl({ bucket: marker, key: "" }, connection.publicUrlBase);
+  if (!base) return false;
+  const pattern = base
+    .split(marker)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[A-Za-z0-9._-]+");
+  try {
+    return new RegExp(`^${pattern}`).test(new URL(url.trim()).href);
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a connection has what it needs to sign, without resolving anything. */
 export function isS3ConnectionComplete(connection: S3Connection): boolean {
   if (connection.roleArn && !/^arn:aws[a-z-]*:iam::\d{12}:role\/.+/.test(connection.roleArn)) {

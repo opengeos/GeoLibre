@@ -191,7 +191,14 @@ export function CloudStorageSection({
         const expanded = expandedId === connection.id;
         const test = tests[connection.id] ?? { status: "idle" };
         const profile = profiles.find((item) => item.name === (connection.profile || "default"));
-        const publicUrlProblem = s3PublicUrlBaseProblem(connection);
+        const publicUrlProblem =
+          s3PublicUrlBaseProblem(connection) ??
+          // Browsers block http reads from an https page (mixed content).
+          (!desktop &&
+          window.location.protocol === "https:" &&
+          /^http:/i.test(connection.publicUrlBase)
+            ? "insecure"
+            : null);
         const unavailable = !desktop && needsDesktopResolution(connection);
         const fieldId = (name: string) => `s3-${connection.id}-${name}`;
         return (
@@ -472,7 +479,9 @@ export function CloudStorageSection({
                       ? t("settings.cloudStorage.publicUrlBaseInvalid")
                       : publicUrlProblem === "ambiguous"
                         ? t("settings.cloudStorage.publicUrlBaseAmbiguous")
-                        : t("settings.cloudStorage.publicUrlBaseHelp")}
+                        : publicUrlProblem === "insecure"
+                          ? t("settings.cloudStorage.publicUrlBaseInsecure")
+                          : t("settings.cloudStorage.publicUrlBaseHelp")}
                   </p>
                 </div>
 

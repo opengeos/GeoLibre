@@ -626,7 +626,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     let publicCopy: HTMLButtonElement | null = null;
     const syncPublicCopy = (): void => {
       const publicUrl = publicUrlOf(object, location.bucket);
-      if (publicCopy?.title === publicUrl) return;
+      if ((publicCopy?.title ?? null) === publicUrl) return;
       publicCopy?.remove();
       publicCopy = publicUrl ? copyButton(labels.copyPublicUrl, publicUrl) : null;
       if (publicCopy) actions.append(publicCopy);

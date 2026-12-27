@@ -149,6 +149,24 @@ describe("S3 public URL base", () => {
       assert.equal(isCredentialedS3Url("s3://maps/a b.tif"), true);
       assert.match(await resolveReadableUrl("s3://maps/a b.tif"), /X-Amz-Signature=/);
 
+      // A base with a path: that path is part of the parsed key.
+      const prefixed = { ...keyed, publicUrlBase: `${keyed.publicUrlBase}/public` };
+      registerS3UrlSigner(createS3Signer(() => [prefixed]));
+      const inside = `${prefixed.publicUrlBase}/a%20b.tif`;
+      assert.equal(await resolveReadableUrl(inside), inside);
+      // Outside the base, or in another connection's bucket, still signed.
+      for (const url of [publicUrl, `${prefixed.publicUrlBase}-not/a.tif`]) {
+        assert.match(await resolveReadableUrl(url), /X-Amz-Signature=/);
+      }
+      const template = { ...keyed, publicUrlBase: "https://{bucket}.s3.us-west-2.amazonaws.com" };
+      const other = { ...keyed, id: "other", buckets: ["private"], publicUrlBase: "" };
+      registerS3UrlSigner(createS3Signer(() => [template, other]));
+      assert.equal(await resolveReadableUrl(publicUrl), publicUrl);
+      assert.match(
+        await resolveReadableUrl("https://private.s3.us-west-2.amazonaws.com/a.tif"),
+        /X-Amz-Signature=/,
+      );
+
       registerS3UrlSigner(createS3Signer(() => [{ ...keyed, publicUrlBase: "" }]));
       assert.equal(isCredentialedS3Url(publicUrl), true);
       assert.match(await resolveReadableUrl(publicUrl), /X-Amz-Signature=/);
