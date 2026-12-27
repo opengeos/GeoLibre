@@ -243,6 +243,16 @@ describe("local Moran's I (LISA)", () => {
     assert.equal(middle?.properties?.["v_lisa_cluster"], "Not significant");
   });
 
+  it("does not flag a value that differs from the mean only by rounding", () => {
+    // The mean of these is 0.7, but adding them up gives 0.7000000000000001.
+    const values = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1];
+    const mean = values.reduce((a, b) => a + b, 0) / values.length;
+    assert.notEqual(mean, 0.7);
+    const { results } = run(localMoransITool, gradientLine(values), { k: 2, permutations: 99 });
+    const middle = results[0].geojson.features.find((f) => f.properties?.["v"] === 0.7);
+    assert.equal(middle?.properties?.["v_lisa_p"], 1);
+  });
+
   it("counts permutations that differ from the observed I by rounding as ties", () => {
     // Every feature neighbors all the others, so each permutation adds up the
     // same values in another order.

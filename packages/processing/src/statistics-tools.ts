@@ -597,13 +597,15 @@ function readWeightsParams(ctx: ProcessingContext): {
 /**
  * How far rounding may push a permuted Moran's I from the observed one it equals.
  * I has no unit, since the values are divided by their variance, so one number
- * fits every field. Rounding stays orders of magnitude below it.
+ * fits every field. Rounding stays orders of magnitude below it. A value this
+ * close to the mean equals it too: the mean is no more exact than that, and the
+ * sign of what is left would decide between a high and a low value.
  */
 const PERMUTATION_TIE_TOLERANCE = 1e-9;
 
 /**
- * Pseudo p value of an observed statistic: the share of permutations at least as
- * extreme, on the side the statistic lies.
+ * Pseudo p value of an observed statistic: the share of permutations that are at
+ * least as large, or at least as small, whichever are fewer.
  *
  * A permutation that gives the observed value again counts on both sides. With
  * counts or 0/1 data most of them do, and leaving them out of the lower tail
