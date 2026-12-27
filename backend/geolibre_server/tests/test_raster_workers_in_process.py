@@ -750,6 +750,53 @@ def test_mosaic_of_rasters_with_a_gap_and_different_types(
         assert src.dataset_mask().tolist() == [[255, 255, 0, 255]]
 
 
+def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """np.isclose, which merge uses for float types, takes 1000001 for 1000000."""
+    a = _write_raster(tmp_path / "a.tif", [[1000001, 1000000]], dtype="int32", nodata=1000000)
+    b = _write_raster(tmp_path / "b.tif", [[2, 0.5, 1000000]], nodata=1000000)
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.read(1).tolist() == [[1000001, 0.5, 1000000]]
+        assert src.nodata == 1000000
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_mosaic_of_complex_rasters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
+) -> None:
+    paths = []
+    for i, dtype in enumerate(("complex64", "complex_int16")):
+        paths.append(str(tmp_path / f"{dtype}.tif"))
+        with rasterio.open(
+            paths[-1],
+            "w",
+            driver="GTiff",
+            height=1,
+            width=1,
+            count=1,
+            dtype=dtype,
+            crs="EPSG:3857",
+            transform=from_origin(10 * i, 100, 10, 10),
+        ) as ds:
+            ds.write(np.array([[[3 - 4j]]], dtype="complex64"))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.dtypes == ("complex64",)
+        assert src.read(1).tolist() == [[3 - 4j, 3 - 4j]]
+
+
 @pytest.mark.parametrize(
     ("types", "warns"), [(("uint64", "int64"), True), (("int32", "float32"), False)]
 )

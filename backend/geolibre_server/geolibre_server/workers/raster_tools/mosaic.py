@@ -152,7 +152,8 @@ def main() -> None:
         # The type of the first raster cannot hold all values of the others: 300 from a
         # 16-bit raster would become 44 in an 8-bit mosaic.
         dtypes = list(dict.fromkeys(dtype for s in sources for dtype in s.dtypes))
-        dtype = np.result_type(*dtypes)
+        # NumPy has no complex type of 16-bit whole numbers; rasterio reads complex64 then.
+        dtype = np.result_type(*("complex64" if d == "complex_int16" else d for d in dtypes))
         if len(dtypes) > 1:
             print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
             if dtype.kind == "f" and {"int64", "uint64"} & set(dtypes):
@@ -171,14 +172,18 @@ def main() -> None:
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         filled = None
+        alphas = [None] * len(grids)
         if base_nodata is None:
-            filled = np.zeros((base_count, rows, cols), dtype=bool)
             alphas = [
                 g.colorinterp.index(ColorInterp.alpha)
                 if ColorInterp.alpha in g.colorinterp
                 else None
                 for g in grids
             ]
+        # With a float type, merge also takes whole numbers close to the nodata value for
+        # empty cells.
+        if base_nodata is None or len(dtypes) > 1:
+            filled = np.zeros((base_count, rows, cols), dtype=bool)
         mosaic, out_transform = merge(
             grids,
             bounds=aligned_bounds,
@@ -186,7 +191,7 @@ def main() -> None:
             dtype=dtype,
             method=method if filled is None else _copy_into(method, filled, alphas),
         )
-        if filled is not None and np.issubdtype(mosaic.dtype, np.floating):
+        if base_nodata is None and np.issubdtype(mosaic.dtype, np.floating):
             mosaic[~filled] = np.nan
             if alphas[0] is not None:
                 # NaN is not a transparency; 0 is.
@@ -208,7 +213,7 @@ def main() -> None:
         compress="deflate",
     )
     with rasterio.open(output_path, "w", **profile) as dst:
-        if filled is not None and alphas[0] is not None:
+        if alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
             # for an 8-bit RGBA raster.
             dst.colorinterp = colorinterp
@@ -217,7 +222,7 @@ def main() -> None:
         # from an 8-bit or 16-bit unsigned alpha band. The mask is shared by all bands, so
         # a cell with data in any band stays valid.
         if (
-            filled is not None
+            base_nodata is None
             and not (alphas[0] is not None and dtype in ("uint8", "uint16"))
             and not filled.all()
         ):
