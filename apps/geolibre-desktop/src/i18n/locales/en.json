@@ -4674,6 +4674,15 @@
       "osEnvField": "Read from your system environment variable {{name}}.",
       "osEnvPlaceholder": "Set in your system environment",
       "refreshModels": "Refresh model list",
+      "reasoningEffort": {
+        "label": "Reasoning effort",
+        "default": "Default",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra high",
+        "hint": "Higher levels can help with complex tasks but take longer and use more tokens. Available levels vary by model, and a model without this control may ignore the setting or return an error. Choose Default to use the model's own setting."
+      },
       "ollamaModelHint": "Type any model installed in Ollama, tag included (for example qwen3:8b), or pick a suggestion. Refresh the list to see the installed models.",
       "modelsFailedToLoad": "Could not load models: {{message}}",
       "modelsLoading": "Loading model catalog…",

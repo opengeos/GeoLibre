@@ -46,6 +46,11 @@ import {
 } from "../../lib/credential-store";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
 import { ProviderModelPicker } from "../ProviderModelPicker";
+import { ReasoningEffortField } from "../ReasoningEffortField";
+import {
+  supportsReasoningEffort,
+  type ReasoningEffort,
+} from "../../lib/assistant/reasoning-effort";
 import { ChatGptAccount } from "../ChatGptAccount";
 import { isChatGptSignInAvailable } from "../../lib/assistant/chatgpt";
 import { isDesktopRuntime } from "../../lib/is-mobile";
@@ -331,6 +336,7 @@ export function AiSectionContent({
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileProvider, setNewProfileProvider] = useState<AssistantProviderId>("google");
   const [newProfileModel, setNewProfileModel] = useState(() => defaultModelFor("google"));
+  const [newProfileEffort, setNewProfileEffort] = useState<ReasoningEffort | undefined>();
   /** Draft field values keyed by env var name for the new profile. */
   const [newProfileFieldValues, setNewProfileFieldValues] = useState<Record<string, string>>({});
   const ollamaDiscovery = useOllamaModels();
@@ -384,6 +390,7 @@ export function AiSectionContent({
     setNewProfileName("");
     setNewProfileProvider("google");
     setNewProfileModel(defaultModelFor("google"));
+    setNewProfileEffort(undefined);
     setNewProfileFieldValues(initialFieldValues("google"));
     ollamaDiscovery.reset();
     setIsCreatingProfile(true);
@@ -431,6 +438,9 @@ export function AiSectionContent({
         (newProfileProvider === "ollama"
           ? blankOllamaModel(modelEnv)
           : defaultModelFor(newProfileProvider, modelEnv)),
+      ...(newProfileEffort && supportsReasoningEffort(newProfileProvider)
+        ? { reasoningEffort: newProfileEffort }
+        : {}),
       fieldValues: { ...newProfileFieldValues },
     };
     setDraftDesktopSettings((current) => ({
@@ -581,6 +591,14 @@ export function AiSectionContent({
                 </Select>
               )}
             </div>
+          ) : null}
+
+          {supportsReasoningEffort(newProfileProvider) ? (
+            <ReasoningEffortField
+              id="new-profile-reasoning-effort"
+              value={newProfileEffort}
+              onChange={setNewProfileEffort}
+            />
           ) : null}
 
           {/* ChatGPT sign-in instead of a key; otherwise the secrets note */}
@@ -834,6 +852,15 @@ function ProfileEditor({
     }));
   };
 
+  const updateReasoningEffort = (reasoningEffort: ReasoningEffort | undefined) => {
+    setDraftDesktopSettings((current) => ({
+      ...current,
+      aiProfiles: current.aiProfiles.map((p) =>
+        p.id === profile.id ? { ...p, reasoningEffort } : p,
+      ),
+    }));
+  };
+
   const providerFields = PROVIDER_FIELDS[profile.provider];
   const hasOsEnvNote = providerFields.some((field) => osFieldEnvName(field) !== null);
   const models = PROVIDER_MODELS[profile.provider];
@@ -948,6 +975,14 @@ function ProfileEditor({
             </Select>
           )}
         </div>
+      ) : null}
+
+      {supportsReasoningEffort(profile.provider) ? (
+        <ReasoningEffortField
+          id="settings-ai-reasoning-effort"
+          value={profile.reasoningEffort}
+          onChange={updateReasoningEffort}
+        />
       ) : null}
 
       {/* ChatGPT sign-in instead of a key; otherwise the secrets note */}

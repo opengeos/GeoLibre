@@ -1,6 +1,7 @@
-import type { Model } from "@strands-agents/sdk";
+import type { JSONValue, Model } from "@strands-agents/sdk";
 import { getDeploymentPolicy, readDeploymentEnv } from "../deployment-env";
 import { isChatGptReady } from "./chatgpt";
+import { reasoningEffortParams, type ReasoningEffort } from "./reasoning-effort";
 import { WEBGPU_LOCAL_MODELS } from "./webgpu-local";
 
 /**
@@ -67,6 +68,8 @@ export interface AssistantProfile {
   provider: AssistantProviderId;
   /** The model id to use (e.g. "gemini-3.5-flash"). */
   modelId: string;
+  /** Reasoning effort to request; absent means the model's own default. */
+  reasoningEffort?: ReasoningEffort;
   /**
    * Credential values keyed by env-var name, matching {@link PROVIDER_FIELDS}.
    * E.g. for google: `{ GEMINI_API_KEY: "AIza..." }`
@@ -86,6 +89,8 @@ export interface AssistantProfile {
 export interface AssistantProviderConfig {
   provider: AssistantProviderId;
   modelId: string;
+  /** Reasoning effort to request; absent means the model's own default. */
+  reasoningEffort?: ReasoningEffort;
   /** API key for key-based providers (a placeholder for ollama/custom). */
   apiKey?: string;
   /** OpenAI-compatible base URL (ollama, custom). */
@@ -733,12 +738,15 @@ export function openAiCompatibleHeaders(
  * @returns A ready-to-use Strands model instance.
  */
 export async function createModel(config: AssistantProviderConfig): Promise<Model> {
+  const effortParams = reasoningEffortParams(config);
+  const params = effortParams ? { params: effortParams } : {};
   switch (config.provider) {
     case "google": {
       const { GoogleModel } = await import("@strands-agents/sdk/models/google");
       return new GoogleModel({
         apiKey: config.apiKey,
         modelId: config.modelId,
+        ...params,
       }) as unknown as Model;
     }
     case "anthropic": {
@@ -746,6 +754,7 @@ export async function createModel(config: AssistantProviderConfig): Promise<Mode
       return new AnthropicModel({
         apiKey: config.apiKey,
         modelId: config.modelId,
+        ...params,
         clientConfig: { dangerouslyAllowBrowser: true },
       }) as unknown as Model;
     }
@@ -754,6 +763,7 @@ export async function createModel(config: AssistantProviderConfig): Promise<Mode
       return new OpenAIModel({
         apiKey: config.apiKey,
         modelId: config.modelId,
+        ...params,
         clientConfig: { dangerouslyAllowBrowser: true },
       }) as unknown as Model;
     }
@@ -770,6 +780,7 @@ export async function createModel(config: AssistantProviderConfig): Promise<Mode
         api: "responses",
         apiKey: chatgpt.CHATGPT_KEY_PLACEHOLDER,
         modelId: config.modelId,
+        ...params,
         clientConfig: {
           baseURL: chatgpt.CHATGPT_API_BASE,
           fetch: chatgpt.chatGptFetch,
@@ -791,6 +802,7 @@ export async function createModel(config: AssistantProviderConfig): Promise<Mode
         api: "chat",
         apiKey: config.apiKey ?? "not-needed",
         modelId: config.modelId,
+        ...params,
         clientConfig: {
           baseURL: config.baseURL,
           defaultHeaders: openAiCompatibleHeaders(Boolean(config.suppressAuthorizationHeader)),
@@ -807,6 +819,7 @@ export async function createModel(config: AssistantProviderConfig): Promise<Mode
       return new BedrockModel({
         modelId: config.modelId,
         region: config.region,
+        ...(effortParams ? { additionalRequestFields: effortParams as JSONValue } : {}),
         clientConfig: {
           region: config.region,
           credentials: config.credentials,

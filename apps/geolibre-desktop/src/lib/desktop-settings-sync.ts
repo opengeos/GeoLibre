@@ -171,6 +171,10 @@ export function mergeEditedAiProfile(
     ...baseRest,
     ...(nextProfile.name !== prevProfile.name ? { name: nextProfile.name } : {}),
     ...(nextProfile.modelId !== prevProfile.modelId ? { modelId: nextProfile.modelId } : {}),
+    // Undefined (back to the model default) is dropped when settings are saved.
+    ...(nextProfile.reasoningEffort !== prevProfile.reasoningEffort
+      ? { reasoningEffort: nextProfile.reasoningEffort }
+      : {}),
     fieldValues: mergedFieldValues,
     ...(sortedSecretKeys.length > 0 ? { configuredSecretKeys: sortedSecretKeys } : {}),
   };
