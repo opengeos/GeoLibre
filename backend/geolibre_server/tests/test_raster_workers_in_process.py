@@ -713,7 +713,8 @@ def test_the_color_table_is_kept(
 
 
 @pytest.mark.parametrize(
-    ("resampling", "warns"), [("nearest", False), ("mode", False), ("bilinear", True)]
+    ("resampling", "warns"),
+    [("nearest", False), ("mode", False), ("max", False), ("bilinear", True), ("average", True)],
 )
 @pytest.mark.parametrize(
     ("tool", "params"), [("reproject", {"dst_crs": "EPSG:32631"}), ("resample", {"resolution": 5})]
@@ -743,6 +744,27 @@ def test_a_method_that_mixes_classes_gives_a_warning(
         assert ("its values are classes" in capsys.readouterr().out) == expected
 
 
+def test_a_palette_band_without_a_color_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GDAL stores the mark of the band, but no color table for a GeoTIFF with 3 bands."""
+    path = _write_raster(tmp_path / "in.tif", np.ones((3, 8, 8)), dtype="uint8", nodata=None)
+    with rasterio.open(path, "r+") as ds:
+        ds.write_colormap(1, CLASS_COLORS)
+    with rasterio.open(path) as ds:
+        assert ds.colorinterp[0] == ColorInterp.palette
+        with pytest.raises(ValueError):
+            ds.colormap(1)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {"input_path": str(path), "output_path": str(out), "resolution": 5},
+    )
+    with rasterio.open(out) as ds:
+        assert (ds.read() == 1).all()
+
+
 @pytest.mark.parametrize("second", ["other colors", "no colors"])
 def test_mosaic_of_rasters_with_different_color_tables_has_none(
     tmp_path: Path,
@@ -764,7 +786,7 @@ def test_mosaic_of_rasters_with_different_color_tables_has_none(
     )
     assert "different color tables" in capsys.readouterr().out
     with rasterio.open(out) as ds:
-        assert rasterio.enums.ColorInterp.palette not in ds.colorinterp
+        assert ColorInterp.palette not in ds.colorinterp
 
 
 # --- mosaic ---------------------------------------------------------------------

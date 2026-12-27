@@ -189,7 +189,8 @@ def main() -> None:
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
         table = read_color_table(sources[0])
-        # Without the alpha, which GDAL sets to 0 for the nodata value of a raster.
+        # Compare the colors without their alpha: GDAL sets the alpha of the nodata value
+        # to 0, so it can differ between rasters with the same table.
         colors = [
             {value: color[:3] for value, color in (read_color_table(s) or {}).items()}
             for s in sources

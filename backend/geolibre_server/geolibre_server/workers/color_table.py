@@ -17,7 +17,12 @@ def read_color_table(src: Any) -> dict[int, tuple[int, int, int, int]] | None:
     """
     from rasterio.enums import ColorInterp
 
-    return src.colormap(1) if src.colorinterp[0] == ColorInterp.palette else None
+    if src.colorinterp[0] != ColorInterp.palette:
+        return None
+    try:
+        return src.colormap(1)
+    except ValueError:  # The band is marked as a palette, but the file has no colors.
+        return None
 
 
 def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | None) -> None:
@@ -35,13 +40,13 @@ def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | No
 
 
 def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:
-    """Print a warning when a method calculates new values for a raster with classes.
+    """Print a warning when a method averages the values of a raster with classes.
 
     Args:
         table: What ``read_color_table`` returned for the source.
         resampling: The name of the resampling method.
     """
-    if table is not None and resampling not in ("nearest", "mode"):
+    if table is not None and resampling not in ("nearest", "mode", "min", "max"):
         print(
             f"Warning: the raster has a color table, so its values are classes, and "
             f"'{resampling}' mixes them into others. Use 'nearest' or 'mode' for classes."
