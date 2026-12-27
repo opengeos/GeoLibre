@@ -20,6 +20,7 @@ from geolibre_server.workers import RESULT_MARKER
 np = pytest.importorskip("numpy")
 rasterio = pytest.importorskip("rasterio")
 
+from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
 
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
@@ -766,6 +767,172 @@ def test_mosaic_keeps_64_bit_integers_and_masks_of_a_south_up_raster(
         expected[cell] = [min(pair) for pair in zip(first[cell], second[cell], strict=True)]
     assert len(expected) > 10
     assert results == [expected, expected]
+
+
+@pytest.mark.parametrize("empty", [None, "mask", "nan"])
+@pytest.mark.parametrize("method", ["first", "last", "min", "max"])
+def test_mosaic_without_nodata_keeps_zeros_and_marks_empty_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: str,
+    empty: str | None,
+) -> None:
+    # Values from -2 to 2, so the overlap has zeros next to higher and lower values.
+    values = (np.arange(2 * 8 * 6).reshape(2, 8, 6) % 5 - 2).astype("float32")
+    a = _write_raster(tmp_path / "a.tif", values, nodata=None)
+    # Overlaps the first raster by three cols and four rows, and leaves two corners empty.
+    # The bands are in reverse order, so the values differ between the rasters.
+    b = _write_raster(tmp_path / "b.tif", values[::-1], origin=(30.0, 60.0), nodata=None)
+    hidden = np.arange(48).reshape(8, 6) % 7 == 0
+    for path in (a, b):
+        with rasterio.open(path, "r+") as ds:
+            if empty == "mask":
+                ds.write_mask(~hidden)
+            elif empty == "nan":
+                ds.write(np.where(hidden, np.nan, ds.read()))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {
+            "input_path": str(a),
+            "raster_2": str(b),
+            "output_path": str(out),
+            "method": method,
+        },
+    )
+    _result(capsys)
+    first, second = (
+        {cell: value for cell, value in _cells(path).items() if not np.isnan(value).any()}
+        for path in (a, b)
+    )
+    expected = second | first if method == "first" else first | second
+    overlap = first.keys() & second.keys()
+    if method in ("min", "max"):
+        pick = {"min": min, "max": max}[method]
+        for cell in overlap:
+            expected[cell] = [pick(p) for p in zip(first[cell], second[cell], strict=True)]
+    assert len(overlap) > 5
+    assert _cells(out) == expected
+    with rasterio.open(out) as ds:
+        # A reader that ignores the mask does not see the empty cells as zeros either.
+        assert np.isnan(ds.read()).all(axis=0).sum() == ds.width * ds.height - len(expected)
+
+
+def test_mosaic_keeps_a_cell_with_data_in_one_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", np.ones((2, 2, 2)), nodata=None)
+    values = np.array([[[3, -1], [-1, 3]], [[4, 4], [-1, -1]]])
+    b = _write_raster(tmp_path / "b.tif", values, origin=(20.0, 100.0), nodata=-1)
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.dataset_mask()[:, 2:].tolist() == [[255, 255], [0, 255]]
+        assert ds.read()[:, 0, 2].tolist() == [3, 4]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "transparent"),
+    [("uint8", 0), ("int16", 0), ("float32", 0), ("float32", np.nan)],
+)
+def test_mosaic_shows_the_next_raster_through_transparent_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dtype: str,
+    transparent: float,
+) -> None:
+    alpha = np.full((4, 4), 255.0)
+    alpha[0] = transparent
+    a = _write_raster(
+        tmp_path / "a.tif",
+        np.stack([np.full((4, 4), 9), np.zeros((4, 4)), np.full((4, 4), 8), alpha]),
+        nodata=None,
+        dtype=dtype,
+    )
+    b = _write_raster(
+        tmp_path / "b.tif",
+        np.stack([np.full((4, 4), value) for value in (5, 6, 7, 255)]),
+        origin=(20.0, 100.0),
+        nodata=None,
+        dtype=dtype,
+    )
+    for path in (a, b):
+        with rasterio.open(path, "r+") as ds:
+            ds.colorinterp = [ColorInterp[name] for name in ("red", "green", "blue", "alpha")]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        # Empty color cells are NaN in a floating-point raster.
+        assert ds.read(4)[0, 0] == 0
+        assert np.isnan(ds.read([1, 2, 3])[:, 0, 0]).all() == (dtype == "float32")
+        merged = np.nan_to_num(ds.read())
+    assert merged[:, 0, 0].tolist() == [0, 0, 0, 0]
+    assert merged[:, 0, 2].tolist() == [5, 6, 7, 255]
+    assert merged[:, 1, 2].tolist() == [9, 0, 8, 255]
+    assert merged[:, 1, 5].tolist() == [5, 6, 7, 255]
+
+
+def test_mosaic_respects_a_mask_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An opaque cell that the mask of the raster hides stays transparent."""
+    data = np.full((4, 2, 2), 255)
+    a = _write_raster(tmp_path / "a.tif", data, nodata=None, dtype="uint8")
+    b = _write_raster(tmp_path / "b.tif", data, origin=(20.0, 100.0), nodata=None, dtype="uint8")
+    with rasterio.open(a, "r+") as ds:
+        ds.write_mask(np.array([[False, True], [True, True]]))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp[3] == ColorInterp.alpha
+        assert ds.read()[:, 0].tolist() == [[0, 255, 255, 255]] * 4
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16", "float32"])
+def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], dtype: str
+) -> None:
+    """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
+    data = np.stack([np.zeros((2, 2)), np.full((2, 2), 255)])
+    paths = [
+        _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
+        for x in (0.0, 30.0)
+    ]
+    for path in paths:
+        with rasterio.open(path, "r+") as ds:
+            ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(paths[0]), "raster_2": str(paths[1]), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
+        assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
+        assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
+        assert np.isnan(ds.read(1)[:, 2]).all() == (dtype == "float32")
+        if dtype != "float32":  # GDAL makes no mask from a floating-point alpha band.
+            assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
 
 
 # --- contour --------------------------------------------------------------------
