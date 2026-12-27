@@ -592,7 +592,7 @@ function readWeightsParams(ctx: ProcessingContext): {
   return { type, k, threshold, permutations };
 }
 
-// -- Global Moran's I --------------------------------------------------------
+// -- permutation tests -------------------------------------------------------
 
 /**
  * Largest gap between two permuted Moran's I values that still counts as equal.
@@ -611,7 +611,7 @@ const PERMUTATION_TIE_TOLERANCE = 1e-9;
  * counts or 0/1 data most of them do, and leaving them out of the lower tail
  * would give the most ordinary value the smallest p there is.
  */
-function permutationP(observed: number, permutations: number, permuted: () => number): number {
+function permutationPValue(observed: number, permutations: number, permuted: () => number): number {
   let atLeast = 0;
   let atMost = 0;
   for (let p = 0; p < permutations; p++) {
@@ -621,6 +621,8 @@ function permutationP(observed: number, permutations: number, permuted: () => nu
   }
   return (Math.min(atLeast, atMost) + 1) / (permutations + 1);
 }
+
+// -- Global Moran's I --------------------------------------------------------
 
 export const globalMoransITool: ProcessingAlgorithm = {
   id: "global-morans-i",
@@ -699,7 +701,7 @@ export const globalMoransITool: ProcessingAlgorithm = {
     // recompute I. (The conditional variant — holding z_i fixed — is used for
     // the per-feature local statistic below.)
     const permValues = z.slice();
-    const pSim = permutationP(observed, permutations, () => {
+    const pSim = permutationPValue(observed, permutations, () => {
       shuffle(permValues);
       return moran(permValues);
     });
@@ -800,7 +802,7 @@ export const localMoransITool: ProcessingAlgorithm = {
       pool.length = 0;
       for (let j = 0; j < n; j++) if (j !== i) pool.push(j);
       const deg = nb.length;
-      const pSim = permutationP(localI, permutations, () => {
+      const pSim = permutationPValue(localI, permutations, () => {
         // Partial Fisher-Yates: draw `deg` indices from the pool.
         let permLagSum = 0;
         for (let s = 0; s < deg; s++) {
