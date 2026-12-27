@@ -21,7 +21,11 @@ def main() -> None:
         raise SystemExit("Extent must satisfy minx < maxx and miny < maxy")
 
     with rasterio.open(input_path) as src:
-        raw_window = from_bounds(minx, miny, maxx, maxy, src.transform)
+        # from_bounds wants the edges in the order of the raster's own rows and
+        # cols, which start in the south when it is south-up.
+        left, right = (maxx, minx) if src.transform.a < 0 else (minx, maxx)
+        bottom, top = (maxy, miny) if src.transform.e > 0 else (miny, maxy)
+        raw_window = from_bounds(left, bottom, right, top, src.transform)
         # Intersect before rounding so sub-pixel extents inside a single pixel
         # do not collapse to width/height 0 under round_lengths().
         try:

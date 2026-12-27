@@ -1,6 +1,37 @@
 """Raster processing worker for 'mosaic'."""
 
 
+def _north_up(src):
+    """Return ``src``, or a view of it whose rows run south and cols run east.
+
+    ``merge`` reads no other layout. The view has the same grid, so no value is
+    interpolated.
+
+    Args:
+        src: The open rasterio dataset.
+
+    Returns:
+        ``src`` itself, or a ``WarpedVRT`` to close before it. A validity mask
+        of ``src`` is an extra alpha band there.
+    """
+    from rasterio.enums import ColorInterp
+    from rasterio.transform import from_origin
+    from rasterio.vrt import WarpedVRT
+
+    a, b, _, d, e, _ = src.transform[:6]
+    if b != 0 or d != 0 or (a > 0 and e < 0):
+        return src
+    left, top = min(src.bounds.left, src.bounds.right), max(src.bounds.bottom, src.bounds.top)
+    return WarpedVRT(
+        src,
+        crs=src.crs,
+        transform=from_origin(left, top, *src.res),
+        width=src.width,
+        height=src.height,
+        add_alpha=src.nodata is None and ColorInterp.alpha not in src.colorinterp,
+    )
+
+
 def main() -> None:
     import json
     import sys
@@ -27,6 +58,7 @@ def main() -> None:
     # Open inside the try so a failure on a later path still closes the handles
     # opened before it (a list comprehension would raise before ``finally`` is set).
     sources = []
+    grids = []
     try:
         for p in paths:
             sources.append(rasterio.open(p))
@@ -55,22 +87,28 @@ def main() -> None:
                 )
         import math
 
+        for s in sources:
+            grids.append(_north_up(s))
         xres, yres = sources[0].res
-        min_x = min(s.bounds.left for s in sources)
-        min_y = min(s.bounds.bottom for s in sources)
-        max_x = max(s.bounds.right for s in sources)
-        max_y = max(s.bounds.top for s in sources)
+        min_x = min(g.bounds.left for g in grids)
+        min_y = min(g.bounds.bottom for g in grids)
+        max_x = max(g.bounds.right for g in grids)
+        max_y = max(g.bounds.top for g in grids)
         # Align outer edges outward to whole pixels so the union footprint is
         # never truncated when total span is not an exact multiple of pixel size.
         cols = max(1, int(math.ceil((max_x - min_x) / xres - 1e-9)))
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         mosaic, out_transform = merge(
-            sources, bounds=aligned_bounds, res=(xres, yres), method=method
+            grids,
+            bounds=aligned_bounds,
+            res=(xres, yres),
+            method=method,
+            indexes=list(range(1, base_count + 1)),
         )
         profile = sources[0].profile.copy()
     finally:
-        for s in sources:
+        for s in (*grids, *sources):
             s.close()
 
     profile.update(
