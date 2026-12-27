@@ -29,7 +29,7 @@ def read_color_table(src: Any) -> dict[int, tuple[int, int, int, int]] | None:
 
 
 def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | None) -> None:
-    """Give a new GeoTIFF the color table of its source.
+    """Give a new raster the color table of its source.
 
     A GeoTIFF can only have one for 8-bit or 16-bit unsigned values. For other data types
     this prints a warning.
@@ -40,10 +40,10 @@ def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | No
     """
     if table is None:
         return
-    if dst.dtypes[0] in ("uint8", "uint16"):
-        dst.write_colormap(1, table)
-    else:
+    if dst.driver == "GTiff" and dst.dtypes[0] not in ("uint8", "uint16"):
         print(f"Warning: a GeoTIFF of type {dst.dtypes[0]} cannot have a color table.")
+        return
+    dst.write_colormap(1, table)
 
 
 def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:

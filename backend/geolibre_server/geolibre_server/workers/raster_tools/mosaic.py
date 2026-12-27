@@ -188,14 +188,12 @@ def main() -> None:
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
-        table = read_color_table(sources[0])
+        tables = [read_color_table(s) for s in sources]
+        table = tables[0]
         # Compare the colors without their alpha. A GeoTIFF does not store it: GDAL reads 0
         # for the nodata value and 255 for the others, so rasters with the same table can
         # differ in it.
-        colors = [
-            {value: color[:3] for value, color in (read_color_table(s) or {}).items()}
-            for s in sources
-        ]
+        colors = [{value: color[:3] for value, color in (t or {}).items()} for t in tables]
         if any(c != colors[0] for c in colors):
             print("Warning: the rasters do not all have the same color table; the output has none.")
             table = None
