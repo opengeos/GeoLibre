@@ -7013,6 +7013,15 @@
       "needsWebAddress": "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "This catalog has no search to ask, so its search cannot be written as a script.",
+      "credential": "The catalog address carries a password, token or key. A script would share it, so none is written.",
+      "directionControl": "The search holds a text-direction control character, which would make the script read differently from what it does.",
+      "tooLarge": "The search is too large to write as a script. Use a smaller search area.",
+      "unsupportedField": "The search has \"{{field}}\", which the Python script cannot carry. Remove it from the additional parameters, or write a bash script instead."
+    }
+  },
   "stacPlugin": {
     "title": "STAC catalogs",
     "footprintLayerName": "STAC search footprints",
@@ -7092,6 +7101,14 @@
     "pointCloudsGroup": "STAC point clouds ({{count}})",
     "pointCloudsVpc": "Save as .vpc",
     "pointCloudsVpcHint": "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
+    "exportScript": "Export script…",
+    "exportScriptHint": "Save this search as a script that makes the same request to the catalog without GeoLibre",
+    "exportScriptPython": "Python (pystac-client)",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Saved the search as {{fileName}}.",
     "pointCloudsVpcSaved_one": "Saved a virtual point cloud of {{count}} tile.",
     "pointCloudsVpcSaved_other": "Saved a virtual point cloud of {{count}} tiles.",
     "pointCloudsVpcLeftOut_one": "{{count}} result could not be listed: it is not a COPC or EPT file, or has no footprint or shareable web address.",

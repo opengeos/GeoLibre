@@ -793,12 +793,12 @@ export function withinCloudCover(items: StacItem[], max: number | undefined): St
   });
 }
 
-export async function searchStacApi(
-  connection: StacConnection,
-  options: StacSearchOptions,
-  fetcher: FetchLike = fetch,
-): Promise<StacSearchResult> {
-  if (!connection.searchUrl) throw new Error("This catalog does not advertise STAC Item Search");
+/**
+ * The members of an Item Search request that the panel's controls decide: the extra parameters
+ * typed into the panel, then the limit, area, dates and collections. Shared by the search and by
+ * the exported scripts, so a script asks for what the panel asked for.
+ */
+function searchBodyOf(options: StacSearchOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
     ...options.additional,
     limit: Math.max(1, Math.min(options.limit ?? 20, 100)),
@@ -814,6 +814,27 @@ export async function searchStacApi(
   }
   if (options.datetime) body.datetime = options.datetime;
   if (options.collections?.length) body.collections = options.collections;
+  return body;
+}
+
+/**
+ * The body the panel posts to a catalog's search endpoint for these options, as the first form it
+ * tries: with the cloud filter and the sort, before any fallback for a server that refuses them.
+ *
+ * @param options - The search the panel describes.
+ * @returns The JSON body of the first page's request.
+ */
+export function stacSearchRequest(options: StacSearchOptions): Record<string, unknown> {
+  return searchBodies(searchBodyOf(options), options)[0];
+}
+
+export async function searchStacApi(
+  connection: StacConnection,
+  options: StacSearchOptions,
+  fetcher: FetchLike = fetch,
+): Promise<StacSearchResult> {
+  if (!connection.searchUrl) throw new Error("This catalog does not advertise STAC Item Search");
+  const body = searchBodyOf(options);
   const page = options.next;
   const href = page?.href ?? connection.searchUrl;
   const method = page?.method ?? "POST";

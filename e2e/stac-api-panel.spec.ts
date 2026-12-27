@@ -611,6 +611,39 @@ test("COPC results load as one tile set layer, or save as a .vpc", async ({ page
   ).toBeVisible();
 });
 
+test("Export script saves the search the panel describes", async ({ page }) => {
+  // Without the save picker the app downloads the file, which the test can read.
+  await page.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const searches: string[] = [];
+  await serveApi(page, searches);
+  await waitForMap(page);
+  await connect(page, API);
+
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("checkbox", { name: /Max cloud/ }).check();
+  const menu = page.getByLabel(/Save this search as a script/);
+  // The menu is in the results' bar: a search is exported once it has been seen to work.
+  await expect(menu).toBeHidden();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(menu).toBeVisible();
+  const python = page.waitForEvent("download");
+  await menu.selectOption("python");
+  const script = await python;
+  expect(script.suggestedFilename()).toBe("stac-search.py");
+  const text = await readFile((await script.path()) ?? "", "utf8");
+  expect(text).toContain("from pystac_client import Client");
+  expect(text).toContain('CATALOG_URL = "https://api.stac.test/v1"');
+  expect(text).toContain("max_items=");
+  expect(text).toContain('filter_lang="cql2-json"');
+  await expect(page.getByText("Saved the search as stac-search.py.")).toBeVisible();
+
+  const bash = page.waitForEvent("download");
+  await menu.selectOption("bash");
+  expect((await bash).suggestedFilename()).toBe("stac-search.sh");
+});
+
 test("the buffer and cloud cover limits are checkboxes that unlock a number", async ({ page }) => {
   const searches: string[] = [];
   await serveApi(page, searches);
