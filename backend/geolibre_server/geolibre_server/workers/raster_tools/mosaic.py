@@ -10,13 +10,16 @@ def _north_up(src, stack):
 
     Args:
         src: The open rasterio dataset.
-        stack: The ``contextlib.ExitStack`` that closes the copy.
+        stack: The ``contextlib.ExitStack`` that closes and deletes the copy.
 
     Returns:
-        ``src`` itself, or an in-memory dataset with the same bands and mask.
+        ``src`` itself, or a temporary dataset with the same bands and mask.
     """
+    import tempfile
+    from pathlib import Path
+
+    import rasterio
     from rasterio.enums import ColorInterp
-    from rasterio.io import MemoryFile
     from rasterio.transform import from_origin
 
     a, b, _, d, e, _ = src.transform[:6]
@@ -25,8 +28,11 @@ def _north_up(src, stack):
     left, top = min(src.bounds.left, src.bounds.right), max(src.bounds.bottom, src.bounds.top)
     rows = slice(None, None, -1 if e > 0 else 1)
     cols = slice(None, None, -1 if a < 0 else 1)
-    memfile = stack.enter_context(MemoryFile())
-    with memfile.open(
+    # On disk, since merge needs the memory for its output.
+    path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "north_up.tif"
+    with rasterio.open(
+        path,
+        "w",
         driver="GTiff",
         width=src.width,
         height=src.height,
@@ -42,7 +48,7 @@ def _north_up(src, stack):
             copy.write(src.read(band)[rows, cols], band)
         if src.nodata is None and ColorInterp.alpha not in src.colorinterp:
             copy.write_mask(src.dataset_mask()[rows, cols])
-    return stack.enter_context(memfile.open())
+    return stack.enter_context(rasterio.open(path))
 
 
 def main() -> None:

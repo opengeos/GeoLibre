@@ -752,8 +752,12 @@ def test_mosaic_keeps_64_bit_integers_of_a_south_up_raster(
         )
         _result(capsys)
         results.append(_cells(out))
-    assert len(results[0]) > 10
-    assert results[1] == results[0]
+    first, second = _cells(a), _cells(b)
+    expected = first | second
+    for cell in first.keys() & second.keys():
+        expected[cell] = [min(pair) for pair in zip(first[cell], second[cell], strict=True)]
+    assert len(expected) > 10
+    assert results == [expected, expected]
 
 
 # --- contour --------------------------------------------------------------------
