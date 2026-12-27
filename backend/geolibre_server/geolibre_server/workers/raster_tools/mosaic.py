@@ -77,12 +77,10 @@ def _copy_into(method, filled, alphas):
         values = np.ma.getdata(new)
         take = ~(new_mask | np.isnan(values))
         if alphas[index] is not None:
-            # The alpha band itself has no mask, and GDAL only derives one for the color
-            # bands from an unsigned 8-bit or 16-bit alpha band.
+            # GDAL only derives a mask from an unsigned 8-bit or 16-bit alpha band, and
+            # not for the alpha band itself.
             alpha = values[alphas[index]]
-            opaque = (alpha != 0) & ~np.isnan(alpha)
-            take &= opaque
-            take[alphas[index]] = opaque
+            take &= (alpha != 0) & ~np.isnan(alpha)
         if method == "first":
             take &= ~seen
         elif method == "min":
@@ -204,6 +202,7 @@ def main() -> None:
             dst.colorinterp = colorinterp
         dst.write(mosaic)
         # Without a nodata value or an alpha band, only a mask can mark the empty cells.
+        # It is shared by all bands, so a cell with data in any band stays valid.
         if filled is not None and alphas[0] is None and not filled.all():
             dst.write_mask(filled.any(axis=0).astype("uint8") * np.uint8(255))
     print(f"Merged {len(paths)} rasters (method={method}) -> {output_path}")

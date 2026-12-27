@@ -877,11 +877,33 @@ def test_mosaic_shows_the_next_raster_through_transparent_cells(
     with rasterio.open(out) as ds:
         # Empty color cells are NaN in a floating-point raster.
         assert ds.read(4)[0, 0] == 0
+        assert np.isnan(ds.read([1, 2, 3])[:, 0, 0]).all() == (dtype == "float32")
         merged = np.nan_to_num(ds.read())
     assert merged[:, 0, 0].tolist() == [0, 0, 0, 0]
     assert merged[:, 0, 2].tolist() == [5, 6, 7, 255]
     assert merged[:, 1, 2].tolist() == [9, 0, 8, 255]
     assert merged[:, 1, 5].tolist() == [5, 6, 7, 255]
+
+
+def test_mosaic_respects_a_mask_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An opaque cell that the mask of the raster hides stays transparent."""
+    data = np.full((4, 2, 2), 255)
+    a = _write_raster(tmp_path / "a.tif", data, nodata=None, dtype="uint8")
+    b = _write_raster(tmp_path / "b.tif", data, origin=(20.0, 100.0), nodata=None, dtype="uint8")
+    with rasterio.open(a, "r+") as ds:
+        ds.write_mask(np.array([[False, True], [True, True]]))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp[3] == ColorInterp.alpha
+        assert ds.read()[:, 0].tolist() == [[0, 255, 255, 255]] * 4
 
 
 @pytest.mark.parametrize("dtype", ["uint8", "uint16", "float32"])
@@ -908,6 +930,7 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
         assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
         assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
+        assert np.isnan(ds.read(1)[:, 2]).all() == (dtype == "float32")
         if dtype != "float32":  # GDAL makes no mask from a floating-point alpha band.
             assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
 
