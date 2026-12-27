@@ -10,6 +10,9 @@ def main() -> None:
     from rasterio.errors import WindowError
     from rasterio.windows import Window, from_bounds
 
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
+    from geolibre_server.workers.empty_cells import keep_alpha_band
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -46,10 +49,14 @@ def main() -> None:
         has_explicit_mask = src.nodata is None and bool((dataset_mask == 0).any())
         transform = src.window_transform(window)
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(
             height=data.shape[1], width=data.shape[2], transform=transform, compress="deflate"
         )
         with rasterio.open(output_path, "w", **profile) as dst:
+            write_color_table(dst, read_color_table(src))
+            keep_alpha_band(src, dst)
             dst.write(data)
             if has_explicit_mask:
                 dst.write_mask(dataset_mask)

@@ -16,11 +16,14 @@ from worker_test_helpers import run_worker as _run_worker
 from worker_test_helpers import worker_result as _result
 
 from geolibre_server.workers import RESULT_MARKER
+from geolibre_server.workers.color_table import read_color_table, write_color_table
 
 np = pytest.importorskip("numpy")
 rasterio = pytest.importorskip("rasterio")
 
+from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
+from rasterio.warp import transform as warp_transform  # noqa: E402
 
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
 
@@ -572,6 +575,493 @@ def test_clip_mask_rejects_bad_inputs(
             )
 
 
+# --- rasters stored as YCbCr or CMYK ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bands", "storage"),
+    [(3, {"photometric": "ycbcr", "compress": "jpeg"}), (4, {"photometric": "cmyk"})],
+    ids=["ycbcr", "cmyk"],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("aspect", {}),
+        ("clip_extent", {"minx": 50, "miny": 30, "maxx": 200, "maxy": 190}),
+        ("clip_mask", {"mask_path": "mask.geojson"}),
+        ("focal", {}),
+        ("hillshade", {}),
+        ("mosaic", {"raster_2": "in.tif"}),
+        ("raster_calc", {"expression": "A1 + A2"}),
+        ("reclassify", {"table": "0:100:1,100:256:2"}),
+        ("reproject", {"dst_crs": "EPSG:4326"}),
+        ("resample", {"resolution": 20}),
+        ("slope", {}),
+    ],
+)
+def test_the_color_storage_does_not_matter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    params: dict,
+    bands: int,
+    storage: dict,
+) -> None:
+    def run(name: str, pixels: np.ndarray, options: dict) -> tuple[np.ndarray, tuple]:
+        folder = tmp_path / name
+        folder.mkdir()
+        _write_geojson(
+            folder / "mask.geojson", {**_box(50, 30, 200, 190), "crs": _crs_member("EPSG:3857")}
+        )
+        with rasterio.open(
+            folder / "in.tif",
+            "w",
+            driver="GTiff",
+            width=32,
+            height=32,
+            count=bands,
+            dtype="uint8",
+            crs="EPSG:3857",
+            transform=from_origin(0, 320, 10, 10),
+            **options,
+        ) as dst:
+            dst.write(pixels)
+        with rasterio.open(folder / "in.tif") as src:
+            decoded = src.read()
+        files = {k: str(folder / params[k]) for k in ("mask_path", "raster_2") if k in params}
+        _run_worker(
+            monkeypatch,
+            f"raster_tools.{tool}",
+            {
+                **params,
+                **files,
+                "input_path": str(folder / "in.tif"),
+                "output_path": str(folder / "out.tif"),
+            },
+        )
+        with rasterio.open(folder / "out.tif") as out:
+            return decoded, (out.read(), out.dataset_mask(), out.colorinterp, out.transform)
+
+    rows, cols = np.mgrid[0:32, 0:32]
+    pixels = np.stack([rows * 8, cols * 8, 255 - rows * 8, rows + cols]).astype("uint8")[:bands]
+    decoded, stored = run("stored", pixels, storage)
+    # The same picture in a plain RGB raster: the values that GDAL reads from the first one.
+    _, plain = run("plain", decoded, {})
+    np.testing.assert_array_equal(stored[0], plain[0])
+    np.testing.assert_array_equal(stored[1], plain[1])
+    assert stored[2:] == plain[2:]
+
+
+# --- cells without data -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
+@pytest.mark.parametrize(
+    ("bands", "dtype", "marked_by"),
+    [
+        (1, "uint8", "nothing"),
+        (2, "float32", "nothing"),
+        (1, "int16", "nodata"),
+        (3, "uint8", "mask"),
+        (2, "uint8", "alpha"),
+        (4, "uint8", "alpha"),
+        (4, "uint16", "alpha"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("reproject", {"dst_crs": "EPSG:3857"}),
+        ("resample", {"resolution": 700}),
+        ("clip_extent", {"minx": 300000, "miny": 5480000, "maxx": 320000, "maxy": 5500000}),
+        ("clip_mask", {}),
+    ],
+)
+def test_cells_without_data_stay_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    bands: int,
+    dtype: str,
+    marked_by: str,
+    resampling: str,
+) -> None:
+    """The cells outside of the source, which lies at an angle, and those it has no data for."""
+    data = np.full((bands, 20, 20), 100)
+    empty = np.zeros((20, 20), dtype=bool)
+    if marked_by == "alpha":
+        data[-1] = np.iinfo(dtype).max
+    if marked_by != "nothing":
+        empty[:5, :5] = True
+        data[:, empty] = 0
+    path = _write_raster(
+        tmp_path / "in.tif",
+        data,
+        crs="EPSG:32633",
+        nodata=0 if marked_by == "nodata" else None,
+        origin=(300000.0, 5500000.0),
+        res=1000,
+        dtype=dtype,
+    )
+    with rasterio.open(path, "r+") as ds:
+        if marked_by == "mask":
+            ds.write_mask(~empty)
+        if marked_by == "alpha":
+            colors = {2: ["gray"], 4: ["red", "green", "blue"]}[bands] + ["alpha"]
+            ds.colorinterp = [ColorInterp[name] for name in colors]
+        colorinterp = ds.colorinterp
+    if tool == "clip_mask":
+        box = {**_box(300000, 5480000, 320000, 5500000), "crs": _crs_member("EPSG:32633")}
+        params = {"mask_path": str(_write_geojson(tmp_path / "mask.geojson", box))}
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), "resampling": resampling, **params},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        valid = ds.dataset_mask() > 0
+        values = ds.read(1)
+        assert ds.colorinterp == colorinterp
+        centers = np.array([ds.xy(row, col) for row, col in np.ndindex(ds.shape)]).T
+        xs, ys = warp_transform(ds.crs, "EPSG:32633", *centers)
+    # The values of the empty cells do not mix into the others.
+    assert set(values[valid]) == {100}
+    cols = np.reshape((np.array(xs) - 300000) / 1000, values.shape)
+    rows = np.reshape((5500000 - np.array(ys)) / 1000, values.shape)
+    inside = (cols >= 0) & (cols < 20) & (rows >= 0) & (rows < 20)
+    if marked_by != "nothing":
+        inside &= (cols >= 5) | (rows >= 5)
+    # GDAL approximates the positions, so a cell can only differ next to one across the edge.
+    around = np.pad(inside, 1, mode="edge")
+    neighbors = [around[:-2, 1:-1], around[2:, 1:-1], around[1:-1, :-2], around[1:-1, 2:]]
+    at_edge = np.any([n != inside for n in neighbors], axis=0)
+    assert not ((valid != inside) & ~at_edge).any()
+    # The output has empty cells exactly when the source does or the grid is turned.
+    assert (~valid).any() == (tool == "reproject" or marked_by != "nothing")
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+@pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [("reproject", {"dst_crs": "EPSG:32633"}), ("resample", {"resolution": 1000})],
+)
+def test_a_mask_next_to_an_alpha_band_keeps_its_cells_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    params: dict,
+    resampling: str,
+    dtype: str,
+) -> None:
+    """The cells hidden by a mask stay empty where the alpha band says they are opaque."""
+    data = np.full((4, 20, 20), 100)
+    data[-1] = np.iinfo(dtype).max
+    empty = np.zeros((20, 20), dtype=bool)
+    empty[5:10, 5:10] = True
+    data[:3, empty] = 30
+    path = _write_raster(
+        tmp_path / "in.tif",
+        data,
+        crs="EPSG:32633",
+        nodata=None,
+        origin=(300000.0, 5500000.0),
+        res=1000,
+        dtype=dtype,
+    )
+    with rasterio.open(path, "r+") as ds:
+        ds.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+        ds.write_mask(~empty)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), "resampling": resampling, **params},
+    )
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp[-1] == ColorInterp.alpha
+        np.testing.assert_array_equal(ds.dataset_mask() == 0, empty)
+        assert set(ds.read(1)[~empty]) == {100}
+
+
+# --- color tables ---------------------------------------------------------------
+
+
+def _write_classes(path: Path, colors: dict, dtype: str = "uint8", bands: int = 1, **kw) -> str:
+    """Write a raster of the classes 1 to 4 with a color table, and return its path."""
+    classes = np.arange(64).reshape(8, 8) % 4 + 1
+    kw.setdefault("nodata", None)
+    _write_raster(path, np.stack([classes, np.full((8, 8), 255)][:bands]), dtype=dtype, **kw)
+    with rasterio.open(path, "r+") as ds:
+        ds.write_colormap(1, colors)
+    return str(path)
+
+
+CLASS_COLORS = {value: (value * 40, 255 - value * 40, value, 255) for value in range(1, 5)}
+
+
+@pytest.mark.parametrize("nodata", [None, 0.0])
+@pytest.mark.parametrize(("dtype", "bands"), [("uint8", 1), ("uint16", 1), ("uint8", 2)])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("clip_extent", {"minx": 5, "miny": 45, "maxx": 55, "maxy": 95}),
+        ("clip_mask", {}),
+        ("mosaic", {}),
+        ("reproject", {"dst_crs": "EPSG:32631"}),
+        ("resample", {"resolution": 5, "resampling": "nearest"}),
+    ],
+)
+def test_the_color_table_is_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    dtype: str,
+    bands: int,
+    nodata: float | None,
+) -> None:
+    path = _write_classes(tmp_path / "in.tif", CLASS_COLORS, dtype, bands, nodata=nodata)
+    if tool == "mosaic":
+        # The alpha of a color depends on the nodata value.
+        params = {
+            "raster_2": _write_classes(
+                tmp_path / "b.tif", CLASS_COLORS, dtype, bands, nodata=None, origin=(80.0, 100.0)
+            )
+        }
+    elif tool == "clip_mask":
+        box = {**_box(5, 45, 55, 95), "crs": _crs_member("EPSG:3857")}
+        params = {"mask_path": str(_write_geojson(tmp_path / "mask.geojson", box))}
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": path, "output_path": str(out), **params},
+    )
+    assert "color table" not in capsys.readouterr().out
+    with rasterio.open(out) as ds:
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+        assert set(np.unique(ds.read(1))) - {0} == set(CLASS_COLORS)
+
+
+@pytest.mark.parametrize(
+    ("resampling", "warns"),
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"), [("reproject", {"dst_crs": "EPSG:32631"}), ("resample", {"resolution": 5})]
+)
+def test_a_method_that_mixes_classes_gives_a_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    resampling: str,
+    warns: bool,
+) -> None:
+    classes = _write_classes(tmp_path / "in.tif", CLASS_COLORS)
+    plain = str(_write_raster(tmp_path / "plain.tif", np.ones((8, 8))))
+    for path, expected in ((classes, warns), (plain, False)):
+        _run_worker(
+            monkeypatch,
+            f"raster_tools.{tool}",
+            {
+                "input_path": path,
+                "output_path": str(tmp_path / "out.tif"),
+                "resampling": resampling,
+                **params,
+            },
+        )
+        assert ("If its values are classes" in capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize(
+    ("resampling", "mixes"),
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
+)
+def test_a_method_without_the_warning_only_gives_values_of_the_raster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resampling: str, mixes: bool
+) -> None:
+    """Each output cell covers four cells, so the median lies between two of them."""
+    values = np.tile([[1, 40], [200, 90]], (4, 4))
+    path = _write_raster(tmp_path / "in.tif", values, dtype="uint8", nodata=None)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {
+            "input_path": str(path),
+            "output_path": str(out),
+            "resolution": 20,
+            "resampling": resampling,
+        },
+    )
+    with rasterio.open(out) as ds:
+        assert ds.shape == (4, 4)
+        assert (set(np.unique(ds.read(1))) <= {1, 40, 90, 200}) != mixes
+
+
+@pytest.mark.parametrize(("driver", "keeps"), [("HFA", True), ("GTiff", False)])
+def test_a_geotiff_of_signed_values_cannot_have_a_color_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], driver: str, keeps: bool
+) -> None:
+    path = tmp_path / "out"
+    with rasterio.open(
+        path,
+        "w",
+        driver=driver,
+        height=8,
+        width=8,
+        count=1,
+        dtype="int16",
+        crs="EPSG:3857",
+        transform=from_origin(0, 100, 10, 10),
+    ) as ds:
+        write_color_table(ds, CLASS_COLORS)
+        ds.write(np.ones((1, 8, 8), dtype="int16"))
+    warned = "a GeoTIFF of type int16 cannot have a color table" in capsys.readouterr().out
+    assert warned != keeps
+    with rasterio.open(path) as ds:
+        table = read_color_table(ds)
+    assert (table is not None and table[3] == CLASS_COLORS[3]) == keeps
+
+
+def test_a_palette_band_without_a_color_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GDAL can mark a band as a palette and store no color table, as here with 3 bands."""
+    path = _write_raster(tmp_path / "in.tif", np.ones((3, 8, 8)), dtype="uint8", nodata=None)
+    with rasterio.open(path, "r+") as ds:
+        ds.write_colormap(1, CLASS_COLORS)
+    with rasterio.open(path) as ds:
+        if ds.colorinterp[0] != ColorInterp.palette:
+            pytest.skip("this GDAL version does not mark the band")
+        with pytest.raises(ValueError):
+            ds.colormap(1)
+        assert read_color_table(ds) is None
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {"input_path": str(path), "output_path": str(out), "resolution": 5},
+    )
+    with rasterio.open(out) as ds:
+        assert (ds.read() == 1).all()
+
+
+@pytest.mark.parametrize("has_table", [True, False])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("clip_extent", {"minx": 5, "miny": 45, "maxx": 55, "maxy": 95}),
+        ("reproject", {"dst_crs": "EPSG:32631", "resampling": "nearest"}),
+        ("resample", {"resolution": 5, "resampling": "nearest"}),
+    ],
+)
+def test_a_palette_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, params: dict, has_table: bool
+) -> None:
+    """A band that is marked as a palette but has no color table becomes a gray one."""
+    path = tmp_path / "in.tif"
+    if has_table:
+        _write_classes(path, CLASS_COLORS, bands=2)
+    else:
+        _write_raster(path, np.full((2, 8, 8), 255), dtype="uint8", nodata=None)
+    with rasterio.open(path, "r+") as ds:
+        ds.colorinterp = [ColorInterp.palette, ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), **params},
+    )
+    with rasterio.open(out) as ds:
+        first = ColorInterp.palette if has_table else ColorInterp.gray
+        assert ds.colorinterp == (first, ColorInterp.alpha)
+        assert (read_color_table(ds) is not None) == has_table
+
+
+def test_mosaic_keeps_a_color_table_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = []
+    for x in (0.0, 80.0):
+        paths.append(_write_classes(tmp_path / f"{x}.tif", CLASS_COLORS, bands=2, origin=(x, 100)))
+        with rasterio.open(paths[-1], "r+") as ds:
+            ds.colorinterp = [ColorInterp.palette, ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[0], "raster_2": paths[1], "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.palette, ColorInterp.alpha)
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
+@pytest.mark.parametrize("dtypes", [("uint8", "uint16"), ("uint16", "uint8")])
+def test_mosaic_keeps_the_same_colors_of_8_bit_and_16_bit_rasters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtypes: tuple[str, str]
+) -> None:
+    """GDAL fills the color table up to 256 or 65536 colors, depending on the type."""
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, dtypes[0])
+    b = _write_classes(tmp_path / "b.tif", CLASS_COLORS, dtypes[1], origin=(80.0, 100.0))
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": b, "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
+@pytest.mark.parametrize("bands", [1, 2])
+@pytest.mark.parametrize("second", ["other colors", "no colors"])
+def test_mosaic_of_rasters_with_different_color_tables_has_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second: str,
+    bands: int,
+) -> None:
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, bands=bands)
+    b = tmp_path / "b.tif"
+    if second == "no colors":
+        _write_raster(b, np.ones((bands, 8, 8)), dtype="uint8", nodata=None)
+    else:
+        _write_classes(b, {**CLASS_COLORS, 3: (9, 9, 9, 255)}, bands=bands)
+    if bands == 2:
+        for path in (a, b):
+            with rasterio.open(path, "r+") as ds:
+                ds.colorinterp = [ds.colorinterp[0], ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": str(b), "output_path": str(out)},
+    )
+    assert "do not all have the same color table" in capsys.readouterr().out
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)[:bands]
+
+
 # --- mosaic ---------------------------------------------------------------------
 
 
@@ -768,6 +1258,172 @@ def test_mosaic_keeps_64_bit_integers_and_masks_of_a_south_up_raster(
     assert results == [expected, expected]
 
 
+@pytest.mark.parametrize("empty", [None, "mask", "nan"])
+@pytest.mark.parametrize("method", ["first", "last", "min", "max"])
+def test_mosaic_without_nodata_keeps_zeros_and_marks_empty_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: str,
+    empty: str | None,
+) -> None:
+    # Values from -2 to 2, so the overlap has zeros next to higher and lower values.
+    values = (np.arange(2 * 8 * 6).reshape(2, 8, 6) % 5 - 2).astype("float32")
+    a = _write_raster(tmp_path / "a.tif", values, nodata=None)
+    # Overlaps the first raster by three cols and four rows, and leaves two corners empty.
+    # The bands are in reverse order, so the values differ between the rasters.
+    b = _write_raster(tmp_path / "b.tif", values[::-1], origin=(30.0, 60.0), nodata=None)
+    hidden = np.arange(48).reshape(8, 6) % 7 == 0
+    for path in (a, b):
+        with rasterio.open(path, "r+") as ds:
+            if empty == "mask":
+                ds.write_mask(~hidden)
+            elif empty == "nan":
+                ds.write(np.where(hidden, np.nan, ds.read()))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {
+            "input_path": str(a),
+            "raster_2": str(b),
+            "output_path": str(out),
+            "method": method,
+        },
+    )
+    _result(capsys)
+    first, second = (
+        {cell: value for cell, value in _cells(path).items() if not np.isnan(value).any()}
+        for path in (a, b)
+    )
+    expected = second | first if method == "first" else first | second
+    overlap = first.keys() & second.keys()
+    if method in ("min", "max"):
+        pick = {"min": min, "max": max}[method]
+        for cell in overlap:
+            expected[cell] = [pick(p) for p in zip(first[cell], second[cell], strict=True)]
+    assert len(overlap) > 5
+    assert _cells(out) == expected
+    with rasterio.open(out) as ds:
+        # A reader that ignores the mask does not see the empty cells as zeros either.
+        assert np.isnan(ds.read()).all(axis=0).sum() == ds.width * ds.height - len(expected)
+
+
+def test_mosaic_keeps_a_cell_with_data_in_one_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", np.ones((2, 2, 2)), nodata=None)
+    values = np.array([[[3, -1], [-1, 3]], [[4, 4], [-1, -1]]])
+    b = _write_raster(tmp_path / "b.tif", values, origin=(20.0, 100.0), nodata=-1)
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.dataset_mask()[:, 2:].tolist() == [[255, 255], [0, 255]]
+        assert ds.read()[:, 0, 2].tolist() == [3, 4]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "transparent"),
+    [("uint8", 0), ("int16", 0), ("float32", 0), ("float32", np.nan)],
+)
+def test_mosaic_shows_the_next_raster_through_transparent_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dtype: str,
+    transparent: float,
+) -> None:
+    alpha = np.full((4, 4), 255.0)
+    alpha[0] = transparent
+    a = _write_raster(
+        tmp_path / "a.tif",
+        np.stack([np.full((4, 4), 9), np.zeros((4, 4)), np.full((4, 4), 8), alpha]),
+        nodata=None,
+        dtype=dtype,
+    )
+    b = _write_raster(
+        tmp_path / "b.tif",
+        np.stack([np.full((4, 4), value) for value in (5, 6, 7, 255)]),
+        origin=(20.0, 100.0),
+        nodata=None,
+        dtype=dtype,
+    )
+    for path in (a, b):
+        with rasterio.open(path, "r+") as ds:
+            ds.colorinterp = [ColorInterp[name] for name in ("red", "green", "blue", "alpha")]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        # Empty color cells are NaN in a floating-point raster.
+        assert ds.read(4)[0, 0] == 0
+        assert np.isnan(ds.read([1, 2, 3])[:, 0, 0]).all() == (dtype == "float32")
+        merged = np.nan_to_num(ds.read())
+    assert merged[:, 0, 0].tolist() == [0, 0, 0, 0]
+    assert merged[:, 0, 2].tolist() == [5, 6, 7, 255]
+    assert merged[:, 1, 2].tolist() == [9, 0, 8, 255]
+    assert merged[:, 1, 5].tolist() == [5, 6, 7, 255]
+
+
+def test_mosaic_respects_a_mask_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An opaque cell that the mask of the raster hides stays transparent."""
+    data = np.full((4, 2, 2), 255)
+    a = _write_raster(tmp_path / "a.tif", data, nodata=None, dtype="uint8")
+    b = _write_raster(tmp_path / "b.tif", data, origin=(20.0, 100.0), nodata=None, dtype="uint8")
+    with rasterio.open(a, "r+") as ds:
+        ds.write_mask(np.array([[False, True], [True, True]]))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp[3] == ColorInterp.alpha
+        assert ds.read()[:, 0].tolist() == [[0, 255, 255, 255]] * 4
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16", "float32"])
+def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], dtype: str
+) -> None:
+    """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
+    data = np.stack([np.zeros((2, 2)), np.full((2, 2), 255)])
+    paths = [
+        _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
+        for x in (0.0, 30.0)
+    ]
+    for path in paths:
+        with rasterio.open(path, "r+") as ds:
+            ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(paths[0]), "raster_2": str(paths[1]), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
+        assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
+        assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
+        assert np.isnan(ds.read(1)[:, 2]).all() == (dtype == "float32")
+        if dtype != "float32":  # GDAL makes no mask from a floating-point alpha band.
+            assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
+
+
 # --- contour --------------------------------------------------------------------
 
 
@@ -860,7 +1516,7 @@ def test_polygonize_integer_classes_largest_first(
         {"input_path": str(src), "output_path": str(out), "field": "cls", "connectivity": 8},
     )
     captured = capsys.readouterr().out
-    assert "floor-truncates" not in captured
+    assert "within float rounding" not in captured
     fc = json.loads(out.read_text())
     assert fc["crs"]["properties"]["name"] == "urn:ogc:def:crs:EPSG::3857"
     assert [f["properties"]["cls"] for f in fc["features"]] == [1, 2]
@@ -883,10 +1539,67 @@ def test_polygonize_float_band_with_nan_nodata(
     _run_worker(
         monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
     )
-    assert "floor-truncates" in capsys.readouterr().out
+    assert "within float rounding" in capsys.readouterr().out
     fc = json.loads(out.read_text())
     assert [f["properties"]["value"] for f in fc["features"]] == [4.0]
     assert ("crs" in fc) is has_wkt
+
+
+@pytest.mark.parametrize(
+    ("nodata", "expected"),
+    [
+        (None, [-9999, 1.25, 1.75]),
+        (-9999.0, [1.25, 1.75]),
+        (float("nan"), [-9999, 1.25, 1.75]),
+    ],
+)
+def test_polygonize_leaves_out_non_finite_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    nodata: float | None,
+    expected: list[float],
+) -> None:
+    grid = [[1.25, 1.25, np.nan], [1.75, np.inf, np.nan], [1.75, -9999, -np.inf]]
+    src = _write_raster(tmp_path / "float.tif", grid, nodata=nodata)
+    out = tmp_path / "polys.geojson"
+    _run_worker(
+        monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
+    )
+
+    def refuse(constant: str) -> None:
+        raise AssertionError(f"{constant} is not valid JSON")
+
+    fc = json.loads(out.read_text(), parse_constant=refuse)
+    assert sorted(f["properties"]["value"] for f in fc["features"]) == expected
+
+
+def test_polygonize_leaves_out_values_that_overflow_the_polygonizer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A finite cell that rasterio hands back as infinity must not reach the JSON.
+
+    Args:
+        tmp_path: Directory for the input raster and the output file.
+        monkeypatch: Fixture that replaces the rasterio call.
+        capsys: Fixture that captures the worker's log.
+    """
+    import rasterio.features
+
+    square = {"type": "Polygon", "coordinates": [[[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]]}
+
+    # What GDAL before 3.12.1 yields for this float64 band. Later versions keep the
+    # value, so whether the real call covers this depends on the installed one.
+    monkeypatch.setattr(
+        rasterio.features, "shapes", lambda *_, **__: [(square, -np.inf), (square, 2.0)]
+    )
+    src = _write_raster(tmp_path / "double.tif", [[-1.7e308, 2.0]], dtype="float64")
+    out = tmp_path / "polys.geojson"
+    _run_worker(
+        monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
+    )
+    fc = json.loads(out.read_text())
+    assert [f["properties"]["value"] for f in fc["features"]] == [2.0]
+    assert "left out 1 polygon(s)" in capsys.readouterr().out
 
 
 # --- terrain (geographic CRS) ---------------------------------------------------
@@ -1086,6 +1799,85 @@ def test_slope_uses_the_latitude_of_each_row(
     assert actual == pytest.approx(np.repeat(expected[:, None], 4, axis=1), rel=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("crs", "res", "size_on_mars"),
+    [
+        # Mars is a sphere with its mean radius for degrees, as in the browser.
+        ("EPSG:4326", 0.01, 0.01 * 111320.0 * 3389526.0 / 6371008.8),
+        # The equatorial radius of Mars over the one of Web Mercator.
+        ("EPSG:3857", 1000.0, 1000.0 * 3396190.0 / 6378137.0),
+        # A projected metre is a metre on any body.
+        ("EPSG:32633", 1000.0, 1000.0),
+    ],
+)
+def test_slope_on_another_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    crs: str,
+    res: float,
+    size_on_mars: float,
+) -> None:
+    dem = np.repeat(np.arange(5, dtype="float32")[:, None] * 100.0, 5, axis=1)
+    src = _write_raster(tmp_path / "dem.tif", dem, crs=crs, origin=(0.0, 2.5 * res), res=res)
+    out = tmp_path / "slope.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "units": "percent",
+            "body_semi_major_axis_m": 3396190,
+            "body_mean_radius_m": 3389526.0,
+        },
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(100.0 / size_on_mars * 100, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "radius", [0, -1.0, float("nan"), float("inf"), None, "Mars", "3396190", True]
+)
+@pytest.mark.parametrize(
+    ("crs", "name"),
+    [("EPSG:3857", "body_semi_major_axis_m"), ("EPSG:4326", "body_mean_radius_m")],
+)
+def test_terrain_metres_per_unit_rejects_a_body_without_a_radius(
+    tmp_path: Path, crs: str, name: str, radius: object
+) -> None:
+    from geolibre_server.workers.terrain_helpers import terrain_metres_per_unit
+
+    dem = np.zeros((3, 3), dtype="float32")
+    path = _write_raster(tmp_path / "dem.tif", dem, crs=crs)
+    with rasterio.open(path) as src, pytest.raises(ValueError, match=f"{name} must be a positive"):
+        terrain_metres_per_unit(src, {name: radius})
+
+
+@pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
+def test_terrain_tools_read_the_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    # A refused radius shows this for aspect too, whose result has no scale.
+    src = _write_raster(tmp_path / "dem.tif", np.zeros((3, 3), dtype="float32"), crs="EPSG:3857")
+    params = {
+        "input_path": str(src),
+        "output_path": str(tmp_path / "out.tif"),
+        "body_semi_major_axis_m": 0,
+    }
+    with pytest.raises(ValueError, match="body_semi_major_axis_m must be a positive"):
+        _run_worker(monkeypatch, f"raster_tools.{tool}", params)
+
+
+def test_earth_mean_radius_is_that_of_the_browser() -> None:
+    from geolibre_server.workers.terrain_helpers import EARTH_MEAN_RADIUS
+
+    # EARTH_MEAN_RADIUS_METERS in packages/core/src/ellipsoids.ts.
+    assert EARTH_MEAN_RADIUS == pytest.approx(6371008.7714, abs=1e-3)
+
+
 @pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
 @pytest.mark.parametrize(
     ("crs", "transform"),
@@ -1219,4 +2011,4 @@ def test_terrain_metres_per_unit_rejects_invalid_angular_unit() -> None:
         crs=SimpleNamespace(is_geographic=True, units_factor=("unknown", 0.0)),
     )
     with pytest.raises(ValueError, match="Unsupported geographic angular unit"):
-        terrain_metres_per_unit(fake_src)
+        terrain_metres_per_unit(fake_src, {})

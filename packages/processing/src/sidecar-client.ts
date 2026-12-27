@@ -1,5 +1,10 @@
 import type { FeatureCollection } from "geojson";
 import type { LayerCapabilityFlags } from "@geolibre/core";
+import {
+  DEFAULT_ELLIPSOID_ID,
+  getActiveEllipsoid,
+  getActiveMeanRadiusMeters,
+} from "@geolibre/core/geodesic";
 
 /**
  * Loopback origin of the desktop/dev sidecar. Exported so the desktop shell can
@@ -677,6 +682,19 @@ export async function fetchRasterStatus(baseUrl = DEFAULT_SIDECAR_URL): Promise<
 }
 
 /**
+ * The radii of the project's body, which the sidecar needs to turn degrees and
+ * Web Mercator units into metres on the ground. Nothing on Earth, its default.
+ */
+function bodyParameters(): Record<string, number> {
+  const ellipsoid = getActiveEllipsoid();
+  if (ellipsoid.id === DEFAULT_ELLIPSOID_ID) return {};
+  return {
+    body_semi_major_axis_m: ellipsoid.semiMajorAxisMeters,
+    body_mean_radius_m: getActiveMeanRadiusMeters(),
+  };
+}
+
+/**
  * Start a raster processing job. Raster jobs share the conversion job store,
  * so callers poll the result with `fetchConversionJob`.
  */
@@ -684,7 +702,8 @@ export async function runRasterTool(
   request: RasterToolRequest,
   baseUrl = DEFAULT_SIDECAR_URL,
 ): Promise<ConversionJob> {
-  return startConversion(`${baseUrl}/raster/run`, request, baseUrl);
+  const parameters = { ...request.parameters, ...bodyParameters() };
+  return startConversion(`${baseUrl}/raster/run`, { ...request, parameters }, baseUrl);
 }
 
 export interface PointCloudStatus {

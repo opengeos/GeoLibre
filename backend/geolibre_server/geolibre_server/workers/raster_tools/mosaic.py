@@ -53,13 +53,57 @@ def _north_up(src, stack):
     return stack.enter_context(rasterio.open(path))
 
 
+def _copy_into(method, filled, alphas):
+    """Return a ``merge`` method that records which cells it has written.
+
+    When there is no nodata value, ``merge`` itself takes every 0 in its output for a
+    cell that no raster has written yet. NaN counts as no data here.
+
+    Args:
+        method: "first", "last", "min" or "max".
+        filled: A boolean array in the shape of the output, set to True for each cell
+            that gets a value.
+        alphas: The index of the alpha band of each input, or None for an input
+            without one.
+
+    Returns:
+        A callable for the ``method`` argument of ``rasterio.merge.merge``.
+    """
+    import numpy as np
+
+    def copy(merged, new, _merged_mask, new_mask, index, roff, coff, **_):
+        rows, cols = merged.shape[-2:]
+        seen = filled[:, roff : roff + rows, coff : coff + cols]
+        values = np.ma.getdata(new)
+        take = ~(new_mask | np.isnan(values))
+        if alphas[index] is not None:
+            # GDAL only derives a mask from an unsigned 8-bit or 16-bit alpha band, and
+            # not for the alpha band itself.
+            alpha = values[alphas[index]]
+            take &= (alpha != 0) & ~np.isnan(alpha)
+        if method == "first":
+            take &= ~seen
+        elif method == "min":
+            take &= ~seen | (values < merged)
+        elif method == "max":
+            take &= ~seen | (values > merged)
+        np.copyto(merged, values, where=take, casting="unsafe")
+        seen |= take
+
+    return copy
+
+
 def main() -> None:
     import contextlib
     import json
     import sys
 
+    import numpy as np
     import rasterio
+    from rasterio.enums import ColorInterp
     from rasterio.merge import merge
+
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -120,13 +164,40 @@ def main() -> None:
         cols = max(1, int(math.ceil((max_x - min_x) / xres - 1e-9)))
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
+        filled = None
+        if base_nodata is None:
+            filled = np.zeros((base_count, rows, cols), dtype=bool)
+            alphas = [
+                g.colorinterp.index(ColorInterp.alpha)
+                if ColorInterp.alpha in g.colorinterp
+                else None
+                for g in grids
+            ]
         mosaic, out_transform = merge(
             grids,
             bounds=aligned_bounds,
             res=(xres, yres),
-            method=method,
+            method=method if filled is None else _copy_into(method, filled, alphas),
         )
+        if filled is not None and np.issubdtype(mosaic.dtype, np.floating):
+            mosaic[~filled] = np.nan
+            if alphas[0] is not None:
+                # NaN is not a transparency; 0 is.
+                mosaic[alphas[0]][~filled[alphas[0]]] = 0
         profile = sources[0].profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
+        colorinterp = sources[0].colorinterp
+        tables = [read_color_table(s) for s in sources]
+        table = tables[0]
+        # Compare the colors without their alpha. A GeoTIFF does not store it: GDAL reads 0
+        # for the nodata value and 255 for the others, so rasters with the same table can
+        # differ in it. Skip black, which GDAL adds for the unused values: a table has 256
+        # colors in an 8-bit GeoTIFF and 65536 in a 16-bit one.
+        colors = [{v: c[:3] for v, c in (t or {}).items() if any(c[:3])} for t in tables]
+        if any(c != colors[0] for c in colors):
+            print("Warning: the rasters do not all have the same color table; the output has none.")
+            table = None
     finally:
         copies.close()
         for s in sources:
@@ -139,7 +210,19 @@ def main() -> None:
         compress="deflate",
     )
     with rasterio.open(output_path, "w", **profile) as dst:
+        write_color_table(dst, table)
+        if filled is not None and alphas[0] is not None:
+            # The profile does not say which band is alpha, and GDAL only assumes one
+            # for an 8-bit RGBA raster. A band without a color table is not a palette.
+            dst.colorinterp = [
+                ColorInterp.gray if table is None and c == ColorInterp.palette else c
+                for c in colorinterp
+            ]
         dst.write(mosaic)
+        # Without a nodata value or an alpha band, only a mask can mark the empty cells.
+        # It is shared by all bands, so a cell with data in any band stays valid.
+        if filled is not None and alphas[0] is None and not filled.all():
+            dst.write_mask(filled.any(axis=0).astype("uint8") * np.uint8(255))
     print(f"Merged {len(paths)} rasters (method={method}) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))
 

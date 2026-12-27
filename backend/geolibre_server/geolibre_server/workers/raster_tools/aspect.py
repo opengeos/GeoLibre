@@ -18,7 +18,7 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         transform = src.transform
-        metres_per_unit = terrain_metres_per_unit(src)
+        metres_per_unit = terrain_metres_per_unit(src, params)
         profile = src.profile.copy()
 
     # Aspect is a direction, so a z_factor would cancel inside arctan2; it is
@@ -38,6 +38,7 @@ def main() -> None:
     aspect = np.where(input_invalid | flat | np.isnan(aspect), nodata, aspect).astype("float32")
 
     profile.update(dtype="float32", count=1, nodata=nodata, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(aspect, 1)
     print(f"Wrote aspect to {output_path}")

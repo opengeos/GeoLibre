@@ -22,7 +22,7 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         transform = src.transform
-        metres_per_unit = terrain_metres_per_unit(src)
+        metres_per_unit = terrain_metres_per_unit(src, params)
         profile = src.profile.copy()
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))
@@ -36,6 +36,7 @@ def main() -> None:
     out = np.where(input_invalid | np.isnan(out), nodata, out).astype("float32")
 
     profile.update(dtype="float32", count=1, nodata=nodata, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(out, 1)
     print(f"Wrote slope ({units}) to {output_path}")

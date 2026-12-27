@@ -22,7 +22,7 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         transform = src.transform
-        metres_per_unit = terrain_metres_per_unit(src)
+        metres_per_unit = terrain_metres_per_unit(src, params)
         profile = src.profile.copy()
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))
@@ -45,6 +45,7 @@ def main() -> None:
     # Use an explicit validity mask rather than nodata=0 so valid shadow pixels
     # with illumination 0 remain valid data.
     profile.update(dtype="uint8", count=1, nodata=None, compress="deflate")
+    profile.pop("photometric", None)
     with rasterio.open(output_path, "w", **profile) as dst:
         dst.write(shaded, 1)
         dst.write_mask(np.where(invalid, 0, 255).astype("uint8"))

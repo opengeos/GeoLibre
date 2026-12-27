@@ -6,7 +6,14 @@ def main() -> None:
     import sys
 
     import rasterio
-    from rasterio.warp import Resampling, calculate_default_transform, reproject
+    from rasterio.warp import Resampling, calculate_default_transform
+
+    from geolibre_server.workers.color_table import (
+        read_color_table,
+        warn_about_mixed_classes,
+        write_color_table,
+    )
+    from geolibre_server.workers.empty_cells import write_warped
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -24,20 +31,16 @@ def main() -> None:
             src.crs, dst_crs, src.width, src.height, *src.bounds
         )
         profile = src.profile.copy()
+        # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
+        profile.pop("photometric", None)
         profile.update(
             crs=dst_crs, transform=transform, width=width, height=height, compress="deflate"
         )
+        table = read_color_table(src)
+        warn_about_mixed_classes(table, resampling_name)
         with rasterio.open(output_path, "w", **profile) as dst:
-            for i in range(1, src.count + 1):
-                reproject(
-                    source=rasterio.band(src, i),
-                    destination=rasterio.band(dst, i),
-                    src_transform=src.transform,
-                    src_crs=src.crs,
-                    dst_transform=transform,
-                    dst_crs=dst_crs,
-                    resampling=method,
-                )
+            write_color_table(dst, table)
+            write_warped(src, dst, method)
     print(f"Reprojected to {dst_crs} -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))
 
