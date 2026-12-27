@@ -1104,7 +1104,7 @@ def test_polygonize_integer_classes_largest_first(
         {"input_path": str(src), "output_path": str(out), "field": "cls", "connectivity": 8},
     )
     captured = capsys.readouterr().out
-    assert "floor-truncates" not in captured
+    assert "within float rounding" not in captured
     fc = json.loads(out.read_text())
     assert fc["crs"]["properties"]["name"] == "urn:ogc:def:crs:EPSG::3857"
     assert [f["properties"]["cls"] for f in fc["features"]] == [1, 2]
@@ -1127,10 +1127,67 @@ def test_polygonize_float_band_with_nan_nodata(
     _run_worker(
         monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
     )
-    assert "floor-truncates" in capsys.readouterr().out
+    assert "within float rounding" in capsys.readouterr().out
     fc = json.loads(out.read_text())
     assert [f["properties"]["value"] for f in fc["features"]] == [4.0]
     assert ("crs" in fc) is has_wkt
+
+
+@pytest.mark.parametrize(
+    ("nodata", "expected"),
+    [
+        (None, [-9999, 1.25, 1.75]),
+        (-9999.0, [1.25, 1.75]),
+        (float("nan"), [-9999, 1.25, 1.75]),
+    ],
+)
+def test_polygonize_leaves_out_non_finite_cells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    nodata: float | None,
+    expected: list[float],
+) -> None:
+    grid = [[1.25, 1.25, np.nan], [1.75, np.inf, np.nan], [1.75, -9999, -np.inf]]
+    src = _write_raster(tmp_path / "float.tif", grid, nodata=nodata)
+    out = tmp_path / "polys.geojson"
+    _run_worker(
+        monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
+    )
+
+    def refuse(constant: str) -> None:
+        raise AssertionError(f"{constant} is not valid JSON")
+
+    fc = json.loads(out.read_text(), parse_constant=refuse)
+    assert sorted(f["properties"]["value"] for f in fc["features"]) == expected
+
+
+def test_polygonize_leaves_out_values_that_overflow_the_polygonizer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A finite cell that rasterio hands back as infinity must not reach the JSON.
+
+    Args:
+        tmp_path: Directory for the input raster and the output file.
+        monkeypatch: Fixture that replaces the rasterio call.
+        capsys: Fixture that captures the worker's log.
+    """
+    import rasterio.features
+
+    square = {"type": "Polygon", "coordinates": [[[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]]}
+
+    # What GDAL before 3.12.1 yields for this float64 band. Later versions keep the
+    # value, so whether the real call covers this depends on the installed one.
+    monkeypatch.setattr(
+        rasterio.features, "shapes", lambda *_, **__: [(square, -np.inf), (square, 2.0)]
+    )
+    src = _write_raster(tmp_path / "double.tif", [[-1.7e308, 2.0]], dtype="float64")
+    out = tmp_path / "polys.geojson"
+    _run_worker(
+        monkeypatch, "raster_tools.polygonize", {"input_path": str(src), "output_path": str(out)}
+    )
+    fc = json.loads(out.read_text())
+    assert [f["properties"]["value"] for f in fc["features"]] == [2.0]
+    assert "left out 1 polygon(s)" in capsys.readouterr().out
 
 
 # --- terrain (geographic CRS) ---------------------------------------------------
