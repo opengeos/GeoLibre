@@ -10,6 +10,8 @@ def main() -> None:
     from rasterio.errors import WindowError
     from rasterio.windows import Window, from_bounds
 
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -52,6 +54,7 @@ def main() -> None:
             height=data.shape[1], width=data.shape[2], transform=transform, compress="deflate"
         )
         with rasterio.open(output_path, "w", **profile) as dst:
+            write_color_table(dst, read_color_table(src))
             dst.write(data)
             if has_explicit_mask:
                 dst.write_mask(dataset_mask)

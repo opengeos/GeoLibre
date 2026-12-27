@@ -58,7 +58,7 @@ def _opaque(dtype):
     return {"uint16": 65535, "int16": 32767}.get(str(dtype), 255)
 
 
-def _copy_into(method, filled, alphas, scales):
+def _copy_into(method, filled, alphas, nodata):
     """Return a ``merge`` method that records which cells it has written.
 
     Without a nodata value, ``merge`` itself takes every 0 in its output for a cell that
@@ -69,10 +69,9 @@ def _copy_into(method, filled, alphas, scales):
         method: "first", "last", "min" or "max".
         filled: A boolean array in the shape of the output, set to True for each cell
             that gets a value.
-        alphas: The index of the alpha band of each input whose transparent cells are
-            empty, or None.
-        scales: For each input a tuple of the index of its alpha band and the factor to
-            the alpha of the output, or None when the alpha stays the same.
+        alphas: The index of the alpha band of each input, or None.
+        nodata: The nodata value of the output. Without one, the transparent cells of an
+            alpha band are empty.
 
     Returns:
         A callable for the ``method`` argument of ``rasterio.merge.merge``.
@@ -84,13 +83,14 @@ def _copy_into(method, filled, alphas, scales):
         seen = filled[:, roff : roff + rows, coff : coff + cols]
         values = np.ma.getdata(new)
         take = ~(new_mask | np.isnan(values))
-        if alphas[index] is not None:
+        band = alphas[index]
+        if band is not None and nodata is None:
             # GDAL only derives a mask from an unsigned 8-bit or 16-bit alpha band, and
             # not for the alpha band itself.
-            alpha = values[alphas[index]]
-            take &= (alpha != 0) & ~np.isnan(alpha)
-        if scales[index] is not None:
-            band, factor = scales[index]
+            take &= (values[band] != 0) & ~np.isnan(values[band])
+        # An opaque cell has the alpha 255 in an 8-bit raster, but 65535 in a 16-bit one.
+        if band is not None and _opaque(merged.dtype) != _opaque(new.dtype):
+            factor = _opaque(merged.dtype) / _opaque(new.dtype)
             values = values.astype(merged.dtype)
             values[band] = np.rint(values[band] * factor)
         if method == "first":
@@ -115,6 +115,8 @@ def main() -> None:
     import rasterio
     from rasterio.enums import ColorInterp
     from rasterio.merge import merge
+
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -184,28 +186,20 @@ def main() -> None:
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         filled = None
-        bands = [
+        alphas = [
             g.colorinterp.index(ColorInterp.alpha) if ColorInterp.alpha in g.colorinterp else None
             for g in grids
         ]
-        # An opaque cell has the alpha 255 in an 8-bit raster, but 65535 in a 16-bit one.
-        scales = [
-            None
-            if band is None or _opaque(g.dtypes[band]) == _opaque(dtype)
-            else (band, _opaque(dtype) / _opaque(g.dtypes[band]))
-            for g, band in zip(grids, bands, strict=True)
-        ]
-        alphas = bands if base_nodata is None else [None] * len(grids)
         # For a float type, merge treats values close to the nodata value (np.isclose) as
-        # empty, so it would drop such whole numbers of an integer raster.
-        if base_nodata is None or len(dtypes) > 1:
+        # empty, so it would drop such cells of an input.
+        if base_nodata is None or len(dtypes) > 1 or dtype.kind in "fc":
             filled = np.zeros((base_count, rows, cols), dtype=bool)
         mosaic, out_transform = merge(
             grids,
             bounds=aligned_bounds,
             res=(xres, yres),
             dtype=dtype,
-            method=method if filled is None else _copy_into(method, filled, alphas, scales),
+            method=method if filled is None else _copy_into(method, filled, alphas, base_nodata),
         )
         if base_nodata is None and np.issubdtype(mosaic.dtype, np.floating):
             mosaic[~filled] = np.nan
@@ -216,6 +210,16 @@ def main() -> None:
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
+        tables = [read_color_table(s) for s in sources]
+        table = tables[0]
+        # Compare the colors without their alpha. A GeoTIFF does not store it: GDAL reads 0
+        # for the nodata value and 255 for the others, so rasters with the same table can
+        # differ in it. Skip black, which GDAL adds for the unused values: a table has 256
+        # colors in an 8-bit GeoTIFF and 65536 in a 16-bit one.
+        colors = [{v: c[:3] for v, c in (t or {}).items() if any(c[:3])} for t in tables]
+        if any(c != colors[0] for c in colors):
+            print("Warning: the rasters do not all have the same color table; the output has none.")
+            table = None
     finally:
         copies.close()
         for s in sources:
@@ -231,10 +235,14 @@ def main() -> None:
     if len(dtypes) > 1:
         profile["dtype"] = dtype
     with rasterio.open(output_path, "w", **profile) as dst:
-        if alphas[0] is not None:
+        write_color_table(dst, table)
+        if base_nodata is None and alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
-            # for an 8-bit RGBA raster.
-            dst.colorinterp = colorinterp
+            # for an 8-bit RGBA raster. A band without a color table is not a palette.
+            dst.colorinterp = [
+                ColorInterp.gray if table is None and c == ColorInterp.palette else c
+                for c in colorinterp
+            ]
         dst.write(mosaic)
         # Without a nodata value, only a mask can mark the empty cells. GDAL derives one
         # from an 8-bit or 16-bit unsigned alpha band. The mask is shared by all bands, so

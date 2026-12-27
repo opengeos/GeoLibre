@@ -8,6 +8,12 @@ def main() -> None:
     import rasterio
     from rasterio.warp import Resampling, calculate_default_transform, reproject
 
+    from geolibre_server.workers.color_table import (
+        read_color_table,
+        warn_about_mixed_classes,
+        write_color_table,
+    )
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -29,7 +35,10 @@ def main() -> None:
         profile.update(
             crs=dst_crs, transform=transform, width=width, height=height, compress="deflate"
         )
+        table = read_color_table(src)
+        warn_about_mixed_classes(table, resampling_name)
         with rasterio.open(output_path, "w", **profile) as dst:
+            write_color_table(dst, table)
             for i in range(1, src.count + 1):
                 reproject(
                     source=rasterio.band(src, i),

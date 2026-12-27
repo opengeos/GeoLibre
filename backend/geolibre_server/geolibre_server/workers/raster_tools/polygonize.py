@@ -19,18 +19,18 @@ def main() -> None:
 
     with rasterio.open(input_path) as src:
         arr = src.read(band)
-        mask = src.read_masks(band)
-        valid = (mask > 0).astype("uint8")
-        if src.nodata is not None and isinstance(src.nodata, float) and math.isnan(src.nodata):
-            valid = (valid & (~np.isnan(arr)).astype("uint8")).astype("uint8")
+        # A raster can hold NaN or infinity without declaring it as nodata. JSON has
+        # neither, so such a polygon would make the whole file unreadable.
+        valid = (src.read_masks(band) > 0) & np.isfinite(arr)
         transform = src.transform
         crs = src.crs
 
     if np.issubdtype(arr.dtype, np.floating):
         print(
-            "Warning: rasterio.features.shapes floor-truncates float bands to int32, "
-            "so sub-integer values are merged. Polygonize is best suited to "
-            "categorical (integer) rasters."
+            "Warning: only neighboring cells with the same value (within float "
+            "rounding) are merged, so a float band can give one polygon per cell. "
+            "Polygonize is best suited to categorical rasters; reclassify a continuous "
+            "one first."
         )
 
     def _outer_ring_area(geom):
@@ -46,7 +46,13 @@ def main() -> None:
         return abs(total) / 2.0
 
     features = []
+    overflowed = 0
     for geom, value in rio_shapes(arr, mask=valid, connectivity=connectivity, transform=transform):
+        # GDAL before 3.12.1 polygonizes float64 in a float32 buffer, where a very large
+        # value (an undeclared -1.7e308 nodata, say) turns into infinity.
+        if not math.isfinite(value):
+            overflowed += 1
+            continue
         features.append({"type": "Feature", "properties": {field: value}, "geometry": geom})
     # GDAL emits a region once the scan finishes it, so a large polygon lands after
     # the small islands in its holes. Map renderers (MapLibre included) draw an
@@ -66,6 +72,11 @@ def main() -> None:
             fc["crs"] = {"type": "name", "properties": {"name": crs.to_wkt()}}
     with open(output_path, "w") as f:
         json.dump(fc, f)
+    if overflowed:
+        print(
+            f"Warning: left out {overflowed} polygon(s) whose value is too large for the "
+            "32-bit floats of the installed GDAL."
+        )
     print(f"Polygonized into {len(features)} feature(s) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))
 
