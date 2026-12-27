@@ -180,8 +180,8 @@ def main() -> None:
                 else None
                 for g in grids
             ]
-        # When the type is a float type, merge takes values close to the nodata value for
-        # empty cells, and so would lose whole numbers of an integer raster.
+        # For a float type, merge treats values close to the nodata value (np.isclose) as
+        # empty, so it would drop such whole numbers of an integer raster.
         if base_nodata is None or len(dtypes) > 1:
             filled = np.zeros((base_count, rows, cols), dtype=bool)
         mosaic, out_transform = merge(
@@ -208,10 +208,11 @@ def main() -> None:
     profile.update(
         height=mosaic.shape[1],
         width=mosaic.shape[2],
-        dtype=dtype,
         transform=out_transform,
         compress="deflate",
     )
+    if len(dtypes) > 1:
+        profile["dtype"] = dtype
     with rasterio.open(output_path, "w", **profile) as dst:
         if alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one

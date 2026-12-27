@@ -731,13 +731,26 @@ def test_mosaic_has_a_type_for_the_values_of_all_rasters(
         assert src.read(1).tolist() == [values[0] + values[1]]
 
 
-@pytest.mark.parametrize(("dtype", "value", "empty"), [("float32", 0.5, np.nan), ("int16", -7, 0)])
+@pytest.mark.parametrize(
+    ("dtype", "value", "nodata", "empty"),
+    [
+        ("float32", 0.5, None, np.nan),
+        ("int16", -7, None, 0),
+        ("float32", 0.5, 200, 200),
+        ("int16", -7, 200, 200),
+    ],
+)
 def test_mosaic_of_rasters_with_a_gap_and_different_types(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: str, value: float, empty: float
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: str,
+    value: float,
+    nodata: float | None,
+    empty: float,
 ) -> None:
-    a = _write_raster(tmp_path / "a.tif", np.array([[1, 2]]), dtype="uint8", nodata=None)
+    a = _write_raster(tmp_path / "a.tif", np.array([[1, 2]]), dtype="uint8", nodata=nodata)
     b = _write_raster(
-        tmp_path / "b.tif", np.array([[value]]), dtype=dtype, nodata=None, origin=(30.0, 100.0)
+        tmp_path / "b.tif", np.array([[value]]), dtype=dtype, nodata=nodata, origin=(30.0, 100.0)
     )
     out = tmp_path / "mosaic.tif"
     _run_worker(
@@ -768,13 +781,20 @@ def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
         assert (src.dataset_mask() > 0).tolist() == [[True, True, False]]
 
 
-@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("types", "expected"),
+    [
+        (("complex64", "complex_int16"), "complex64"),
+        (("complex_int16", "complex64"), "complex64"),
+        (("complex_int16", "complex_int16"), "complex_int16"),
+    ],
+)
 def test_mosaic_of_complex_rasters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, types: tuple[str, str], expected: str
 ) -> None:
     paths = []
-    for i, dtype in enumerate(("complex64", "complex_int16")):
-        paths.append(str(tmp_path / f"{dtype}.tif"))
+    for i, dtype in enumerate(types):
+        paths.append(str(tmp_path / f"{i}.tif"))
         with rasterio.open(
             paths[-1],
             "w",
@@ -791,10 +811,10 @@ def test_mosaic_of_complex_rasters(
     _run_worker(
         monkeypatch,
         "raster_tools.mosaic",
-        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+        {"input_path": paths[0], "raster_2": paths[1], "output_path": str(out)},
     )
     with rasterio.open(out) as src:
-        assert src.dtypes == ("complex64",)
+        assert src.dtypes == (expected,)
         assert src.read(1).tolist() == [[3 - 4j, 3 - 4j]]
 
 
