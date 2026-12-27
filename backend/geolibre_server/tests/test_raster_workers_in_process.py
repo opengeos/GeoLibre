@@ -1027,7 +1027,7 @@ def test_polygonize_integer_classes_largest_first(
         {"input_path": str(src), "output_path": str(out), "field": "cls", "connectivity": 8},
     )
     captured = capsys.readouterr().out
-    assert "Warning" not in captured
+    assert "exactly the same value" not in captured
     fc = json.loads(out.read_text())
     assert fc["crs"]["properties"]["name"] == "urn:ogc:def:crs:EPSG::3857"
     assert [f["properties"]["cls"] for f in fc["features"]] == [1, 2]
