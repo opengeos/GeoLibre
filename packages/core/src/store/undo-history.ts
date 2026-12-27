@@ -827,7 +827,14 @@ export function createHistoryOptions(): ZundoOptions<AppState, HistoryState> {
  */
 function finishHistoryStep(before: AppState): void {
   // First, so that the selection is checked against the features that stay.
-  historyStepListeners.forEach((listener) => listener(before.layers));
+  historyStepListeners.forEach((listener) => {
+    try {
+      listener(before.layers);
+    } catch (error) {
+      // The step is applied already, so what follows must run in any case.
+      console.error("Could not follow a step of the undo history.", error);
+    }
+  });
   const s = boundStore().getState();
   const layerIds = new Set(s.layers.map((layer) => layer.id));
   const danglingPaneIds = new Set<string>();

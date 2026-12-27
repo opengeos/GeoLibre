@@ -579,6 +579,26 @@ describe("subscribeHistoryStep", () => {
     assert.equal(useAppStore.getState().isDirty, true, "the step itself is a change");
   });
 
+  it("finishes the step, and tells the others, if a listener fails", (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    let told = 0;
+    const others = [
+      subscribeHistoryStep(() => {
+        throw new Error("listener failed");
+      }),
+      subscribeHistoryStep(() => (told += 1)),
+    ];
+    unsubscribe = () => others.forEach((stop) => stop());
+    useAppStore.getState().selectLayer(id);
+    useAppStore.setState({ isDirty: false });
+    undo();
+    assert.equal(useAppStore.getState().layers.length, 0);
+    assert.equal(useAppStore.getState().selectedLayerId, null);
+    assert.equal(useAppStore.getState().isDirty, true);
+    assert.equal(told, 1);
+    assert.equal(logged.mock.callCount(), 1);
+  });
+
   it("says nothing if there is no step, or if it is not the store's own", () => {
     let told = 0;
     unsubscribe = subscribeHistoryStep(() => (told += 1));

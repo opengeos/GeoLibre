@@ -425,11 +425,12 @@ interface ArcGISViewportLoader {
   map: maplibregl.Map;
   /** The `moveend` handler, kept so it can be detached on removal. */
   move: () => void;
+  /** Whether a refresh is under way whose undo step is still to come. */
+  stepIsDue: boolean;
 }
 
 const arcgisFeatureLoaders = new Map<string, ArcGISViewportLoader>();
 let arcgisFeatureLoaderUnsubscribe: (() => void) | null = null;
-let arcgisHistoryStepUnsubscribe: (() => void) | null = null;
 
 /** A load of the area in view. */
 interface ArcGISLoad {
@@ -805,8 +806,6 @@ function startArcGISViewportLoader(
 ): void {
   let abort: AbortController | null = null;
   let requestSequence = 0;
-  // Whether a refresh is under way whose undo step is still to come.
-  let stepIsDue = false;
   // The Add Data dialog's progress callback belongs to the initial download. It
   // is unmounted well before the first viewport query lands, so carrying it for
   // the layer's lifetime would keep that closure alive to no purpose.
@@ -814,6 +813,7 @@ function startArcGISViewportLoader(
   const maxFeatures = positiveInteger(options.maxFeatures);
   const loader: ArcGISViewportLoader = {
     abort: null,
+    stepIsDue: false,
     load: () => Promise.resolve({ type: "FeatureCollection", features: [] }),
     map,
     move: () => undefined,
@@ -848,7 +848,11 @@ function startArcGISViewportLoader(
     abort?.abort();
     const controller = new AbortController();
     const callerSignal = requestOptions?.signal;
-    const onCallerAbort = () => controller.abort();
+    const onCallerAbort = () => {
+      controller.abort();
+      // A refresh that was called off has no step to pass on to the next load.
+      if (abort === controller) loader.stepIsDue = false;
+    };
     if (callerSignal) {
       if (callerSignal.aborted) controller.abort();
       else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
@@ -857,8 +861,7 @@ function startArcGISViewportLoader(
     loader.abort = controller;
     const sequence = ++requestSequence;
     const replacesFeatures = currentArcGISLayerGeojson(layerId).features.length > 0;
-    const isStep = stepIsDue || (!followsMap && (!requestOptions?.automatic || replacesFeatures));
-    stepIsDue = isStep;
+    loader.stepIsDue ||= !followsMap && (!requestOptions?.automatic || replacesFeatures);
     try {
       let layerInfo: ArcGISFeatureLayerInfo;
       try {
@@ -914,6 +917,8 @@ function startArcGISViewportLoader(
         // project saved before it was stored.
         const bounds = current.metadata.bounds ?? arcgisExtentToBounds(layerInfo.extent);
         const baseline = structuredClone(data);
+        // Only the first page is a step, so that one undo takes back the whole refresh.
+        const isStep = loader.stepIsDue;
         const isPartial = generalization !== null || data.features.length === maxFeatures;
         const version = (arcGISLoad(current)?.version ?? 0) + (isStep ? 1 : 0);
         loaded = { envelopes: [], maxZoom: isPartial ? zoom : Infinity, version };
@@ -937,7 +942,7 @@ function startArcGISViewportLoader(
               ? { connection: { ...current.connection, lastError: null } }
               : {}),
           });
-        stepIsDue = false;
+        loader.stepIsDue = false;
         if (isStep) write();
         else runQuietly(write);
       };
@@ -995,7 +1000,7 @@ function startArcGISViewportLoader(
       if (!hasBlockingEdits(requestOptions)) reportArcGISViewportError(layerId, null);
       return currentArcGISLayerGeojson(layerId);
     } finally {
-      if (sequence === requestSequence) stepIsDue = false;
+      if (sequence === requestSequence) loader.stepIsDue = false;
       callerSignal?.removeEventListener("abort", onCallerAbort);
     }
   };
@@ -1115,7 +1120,8 @@ export function restoreArcGISViewportLayers(app: GeoLibreAppAPI): void {
  * app, multiplied by however many such layers are open.
  */
 function ensureArcGISFeatureLoaderCleanup(): void {
-  arcgisHistoryStepUnsubscribe ??= subscribeHistoryStep(keepArcGISFeaturesInView);
+  // Adding the same listener again has no effect.
+  subscribeHistoryStep(keepArcGISFeaturesInView);
   arcgisFeatureLoaderUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (arcgisFeatureLoaders.size === 0 && arcgisEditOptions.size === 0) return;
     // Another project replaced this one. It may hold a layer with the same
@@ -1156,7 +1162,8 @@ function ensureArcGISFeatureLoaderCleanup(): void {
  * @param layersBefore - The layers as they were before the step.
  */
 function keepArcGISFeaturesInView(layersBefore: readonly GeoLibreLayer[]): void {
-  for (const [layerId, { map, move }] of arcgisFeatureLoaders) {
+  for (const [layerId, loader] of arcgisFeatureLoaders) {
+    const { map, move } = loader;
     const before = layersBefore.find((l) => l.id === layerId);
     if (!before) continue;
     // No step takes back the message of the last load, or an extent that came late.
@@ -1164,7 +1171,8 @@ function keepArcGISFeaturesInView(layersBefore: readonly GeoLibreLayer[]): void 
     addArcGISLayerBounds(layerId, before.metadata.bounds);
     const layer = useAppStore.getState().layers.find((l) => l.id === layerId);
     if (!layer) continue;
-    const { arcgisEditBaseline, arcgisEditInfo } = before.metadata;
+    const { arcgisEditInfo } = before.metadata;
+    let arcgisEditBaseline = before.metadata.arcgisEditBaseline;
     const isSame =
       layer.geojson === before.geojson && layer.metadata.arcgisEditBaseline === arcgisEditBaseline;
     if (isSame || hasUnsentArcGISEdits(layer)) continue;
@@ -1176,8 +1184,23 @@ function keepArcGISFeaturesInView(layersBefore: readonly GeoLibreLayer[]): void 
       if (hasMap && !inView && !map.isMoving()) move();
       continue;
     }
-    const isRefresh = load?.version !== arcGISLoad(before)?.version;
-    if (!before.geojson || (isRefresh && inView)) continue;
+    const shown = arcGISLoad(before);
+    const isRefresh = load?.version !== shown?.version;
+    if (!before.geojson) continue;
+    if (isRefresh && inView) {
+      // A load under way would replace them again, such as the later pages of the refresh that
+      // was undone. A new refresh, which has written nothing yet, goes on.
+      if (!loader.stepIsDue) loader.abort?.abort();
+      continue;
+    }
+    if (isRefresh && shown) {
+      // The features stay, but the refresh is stepped over. Were they to keep its version,
+      // the next step would pass for a refresh too. The history still holds the old
+      // baseline, so a new one takes the new version.
+      const baseline = { ...arcGISBaseline(before)! };
+      arcgisLoads.set(baseline, { ...shown, version: load?.version ?? 0 });
+      arcgisEditBaseline = baseline;
+    }
     runQuietly(() =>
       useAppStore.getState().updateLayer(layerId, {
         geojson: before.geojson,
@@ -2273,6 +2296,8 @@ export async function refreshArcGISFeatureLayer(params: {
         });
       if (params.automatic && !layer.geojson?.features.length) runQuietly(write);
       else write();
+      // With the joined columns, which the store adds.
+      return currentArcGISLayerGeojson(layer.id);
     }
   }
   return data;

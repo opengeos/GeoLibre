@@ -2045,6 +2045,74 @@ describe("loads of the visible area and the undo history", () => {
     });
   }
 
+  it("are one step with a refresh whose pages come in slowly", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    for (const city of cities) city.properties!.NAME += " (new)";
+    const refreshed = refresh();
+    await settle();
+    shows(["Ansa (new)"]);
+    await release();
+    await refreshed;
+    shows(["Ansa (new)", "Arlo (new)"]);
+    assert.equal(steps(), 1);
+    undo();
+    shows(["Ansa", "Arlo"]);
+    redo();
+    shows(["Ansa (new)", "Arlo (new)"]);
+  });
+
+  it("do not bring back a refresh that is undone between two of its pages", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    const refreshed = refreshNewName();
+    await settle();
+    shows(["New name"]);
+    undo();
+    await release();
+    await refreshed;
+    shows(["Ansa", "Arlo"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+    await pan(MIDDLE);
+    shows(["Bree", "Bolt"]);
+  });
+
+  it("go on with a refresh when an edit made between two of its pages is undone", async () => {
+    pageSize = 1;
+    await open(WEST);
+    const release = holdLaterPages();
+    const refreshed = refreshNewName();
+    await settle();
+    fade();
+    undo();
+    await release();
+    await refreshed;
+    shows(["New name", "Arlo"]);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+    undo();
+    shows(["Ansa", "Arlo"]);
+  });
+
+  it("do not take the place of a refresh that its caller called off", async () => {
+    await open(WEST);
+    rename("Ansa", "Renamed");
+    await pan(MIDDLE);
+    undo();
+    await settle();
+    shows(["Bree", "Bolt"]);
+    const caller = new AbortController();
+    const refreshed = reloadArcGISViewportLayer(id, { signal: caller.signal });
+    caller.abort();
+    await pan(EAST);
+    await refreshed;
+    shows(["Cove", "Crag"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+  });
+
   it("add no step after a refresh that failed", async () => {
     await open(WEST);
     fails = true;
@@ -2141,6 +2209,29 @@ describe("loads of the visible area and the undo history", () => {
     shows(["Middle name"]);
     redo();
     shows(["New name"]);
+  });
+
+  it("stay when an edit from before a refresh of another area is undone and redone", async () => {
+    await open(WEST);
+    fade();
+    await pan(MIDDLE);
+    setHistoryCoalesceMs(ONE_BURST);
+    await refresh();
+    cities[0].properties!.NAME = "New name";
+    await pan(WEST);
+    assert.equal(steps(), 2);
+    for (const [step, opacity] of [
+      [undo, 0.5],
+      [undo, 1],
+      [redo, 0.5],
+      [redo, 0.5],
+      [undo, 0.5],
+      [undo, 1],
+    ] as const) {
+      step();
+      assert.equal(layer().opacity, opacity);
+      shows(["New name", "Arlo"]);
+    }
   });
 
   it("stay when a refresh from before them is undone", async () => {

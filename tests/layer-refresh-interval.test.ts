@@ -1140,7 +1140,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
     it(`${byHand ? "records" : "leaves out"} the first features of an ArcGIS layer that ${byHand ? "the user" : "the app"} loads ${viewportLoading ? "by viewport" : "as a whole"}`, async () => {
       const intervals = createFakeIntervals();
       intervals.install();
-      // One step for writes that follow each other. The undo below ends it.
+      // One step for writes that follow each other. The quiet ones after a refresh end it.
       setHistoryCoalesceMs(60_000);
       let found: FeatureCollection["features"] = [];
       let requests = 0;
@@ -1204,10 +1204,10 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
             assert.ok(requests > before);
             assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^success/);
           });
-          shows(count, byHand ? 1 : 0);
+          shows(count, byHand ? count + 1 : 0);
         }
         act(() => undo());
-        shows(byHand ? 0 : 1, 0);
+        shows(byHand ? 0 : 1, byHand ? 1 : 0);
       } finally {
         intervals.restore();
       }
