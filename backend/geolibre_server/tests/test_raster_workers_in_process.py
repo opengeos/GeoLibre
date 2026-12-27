@@ -654,7 +654,7 @@ def _relay(path: Path, out: Path, south_up: bool, east_to_west: bool) -> Path:
         flip = np.s_[:: -1 if south_up else 1, :: -1 if east_to_west else 1]
         with rasterio.open(out, "w", **{**src.profile, "transform": transform}) as dst:
             dst.write(src.read()[(slice(None), *flip)])
-            if src.nodata is None:
+            if rasterio.enums.MaskFlags.per_dataset in src.mask_flag_enums[0]:
                 dst.write_mask(src.dataset_mask()[flip])
     return out
 
@@ -726,8 +726,12 @@ def test_the_order_of_rows_and_cols_does_not_matter(
         assert actual[cell] == pytest.approx(value)
 
 
-def test_mosaic_keeps_64_bit_integers_of_a_south_up_raster(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("masked", [False, True])
+def test_mosaic_keeps_64_bit_integers_and_masks_of_a_south_up_raster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    masked: bool,
 ) -> None:
     # Doubles cannot tell these values apart, and 0 is nodata.
     values = np.arange(48, dtype="int64").reshape(8, 6) + 2**60
@@ -736,6 +740,10 @@ def test_mosaic_keeps_64_bit_integers_of_a_south_up_raster(
     b = _write_raster(
         tmp_path / "b.tif", values + 100, origin=(40.0, 60.0), nodata=0, dtype="int64"
     )
+    if masked:
+        # The mask hides more cells of the overlap than the nodata value does.
+        with rasterio.open(a, "r+") as ds:
+            ds.write_mask((values != 0) & (values % 5 != 0))
     relaid = _relay(a, tmp_path / "relaid.tif", south_up=True, east_to_west=False)
     results = []
     for path in (a, relaid):

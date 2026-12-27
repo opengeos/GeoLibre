@@ -19,7 +19,7 @@ def _north_up(src, stack):
     from pathlib import Path
 
     import rasterio
-    from rasterio.enums import ColorInterp
+    from rasterio.enums import MaskFlags
     from rasterio.transform import from_origin
 
     a, b, _, d, e, _ = src.transform[:6]
@@ -46,7 +46,9 @@ def _north_up(src, stack):
         copy.colorinterp = src.colorinterp
         for band in src.indexes:
             copy.write(src.read(band)[rows, cols], band)
-        if src.nodata is None and ColorInterp.alpha not in src.colorinterp:
+        # A mask can come with a nodata value, and then rasterio reads the mask.
+        flags = src.mask_flag_enums[0]
+        if MaskFlags.per_dataset in flags and MaskFlags.alpha not in flags:
             copy.write_mask(src.dataset_mask()[rows, cols])
     return stack.enter_context(rasterio.open(path))
 
