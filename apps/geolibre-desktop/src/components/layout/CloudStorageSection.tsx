@@ -14,6 +14,7 @@ import {
   normalizeS3DefaultLocation,
   normalizeS3EndpointOrigin,
   parseBucketPatterns,
+  s3PublicUrlBaseProblem,
   S3_CREDENTIAL_SOURCES,
   type S3Connection,
   type S3CredentialSource,
@@ -190,6 +191,7 @@ export function CloudStorageSection({
         const expanded = expandedId === connection.id;
         const test = tests[connection.id] ?? { status: "idle" };
         const profile = profiles.find((item) => item.name === (connection.profile || "default"));
+        const publicUrlProblem = s3PublicUrlBaseProblem(connection);
         const unavailable = !desktop && needsDesktopResolution(connection);
         const fieldId = (name: string) => `s3-${connection.id}-${name}`;
         return (
@@ -446,6 +448,33 @@ export function CloudStorageSection({
                   />
                   {t("settings.cloudStorage.pathStyle")}
                 </label>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor={fieldId("public-url")}>
+                    {t("settings.cloudStorage.publicUrlBase")}
+                  </Label>
+                  <Input
+                    id={fieldId("public-url")}
+                    value={connection.publicUrlBase}
+                    spellCheck={false}
+                    placeholder="https://pub-xxxxxxxx.r2.dev"
+                    aria-invalid={publicUrlProblem !== null}
+                    aria-describedby={fieldId("public-url-help")}
+                    onChange={(event) =>
+                      update(connection.id, { publicUrlBase: event.target.value.trim() })
+                    }
+                  />
+                  <p
+                    id={fieldId("public-url-help")}
+                    className={`text-xs ${publicUrlProblem ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {publicUrlProblem === "invalid"
+                      ? t("settings.cloudStorage.publicUrlBaseInvalid")
+                      : publicUrlProblem === "ambiguous"
+                        ? t("settings.cloudStorage.publicUrlBaseAmbiguous")
+                        : t("settings.cloudStorage.publicUrlBaseHelp")}
+                  </p>
+                </div>
 
                 {desktop &&
                 isAmbientS3Source(connection.source) &&

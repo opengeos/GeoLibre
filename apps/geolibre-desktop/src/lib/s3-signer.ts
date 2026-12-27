@@ -22,6 +22,7 @@ import type { NativeMediaPlatform } from "./local-media-url";
 import {
   isS3ConnectionComplete,
   matchS3Connection,
+  s3ConnectionPublicUrl,
   needsDesktopResolution,
   presignLifetimeSeconds,
   type S3Connection,
@@ -487,6 +488,7 @@ export function createS3Signer(
         }
       : {}),
     covers: (bucket) => matchS3Connection(getConnections(), bucket) !== null,
+    publicUrl: (location) => s3ConnectionPublicUrl(getConnections(), location),
     connections: () =>
       getConnections().map(({ id, name, buckets }) => ({ id, name, buckets: [...buckets] })),
     fetchText,

@@ -342,6 +342,36 @@ export async function presignS3Url(options: PresignS3Options): Promise<string> {
 // Signer registry
 // ---------------------------------------------------------------------------
 
+/** Stands for the bucket name in a connection's public URL base. */
+export const S3_PUBLIC_BUCKET_PLACEHOLDER = "{bucket}";
+
+/**
+ * Builds the public (unsigned) URL of an object from the base URL its bucket is
+ * published at, e.g. an R2 `r2.dev` address or a CDN.
+ *
+ * The base must be a plain HTTP(S) URL: a user name, password, query, or
+ * fragment is refused, since the result is saved in projects and shared.
+ *
+ * @param location The bucket and key.
+ * @param base The public base URL; `{bucket}` in it stands for the bucket name.
+ * @returns The object URL, or null when the base or key cannot form one.
+ */
+export function s3PublicObjectUrl(location: S3ObjectLocation, base: string): string | null {
+  const { bucket, key } = location;
+  if (!isSafeBucketName(bucket) || /^\.+$/.test(bucket)) return null;
+  // URL parsers drop these segments, so the URL would name another object.
+  if (key.split("/").some((segment) => segment === "." || segment === "..")) return null;
+  const text = base.trim().split(S3_PUBLIC_BUCKET_PLACEHOLDER).join(bucket);
+  if (!/^https?:\/\//i.test(text) || /[?#\\{}]/.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    if (parsed.username || parsed.password) return null;
+    return `${parsed.origin}${endpointPathPrefix(parsed)}/${encodeS3Key(key)}`;
+  } catch {
+    return null;
+  }
+}
+
 /** One signed S3 GET: an object read, or a bucket-level call such as ListObjectsV2. */
 export interface S3PresignRequest {
   bucket: string;
@@ -376,6 +406,11 @@ export interface S3UrlSigner {
   covers(bucket: string): boolean;
   /** Presigns a GET; rejects when the connection's credentials cannot be resolved. */
   presign(request: S3PresignRequest, signal?: AbortSignal): Promise<S3SignedUrl | null>;
+  /**
+   * The public URL of an object, when the connection covering its bucket has a
+   * public URL base that applies to that bucket; null otherwise.
+   */
+  publicUrl?(location: S3ObjectLocation): string | null;
   /** The configured connections, for pickers. */
   connections(): S3ConnectionSummary[];
   /**

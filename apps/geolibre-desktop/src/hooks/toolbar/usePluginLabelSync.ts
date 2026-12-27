@@ -419,6 +419,7 @@ export function usePluginLabelSync(): void {
           added: t("s3Browser.added"),
           adding: t("s3Browser.adding"),
           copyUri: t("s3Browser.copyUri"),
+          copyPublicUrl: t("s3Browser.copyPublicUrl"),
           copied: t("s3Browser.copied"),
           tooLarge: t("s3Browser.tooLarge"),
           notAddable: t("s3Browser.notAddable"),

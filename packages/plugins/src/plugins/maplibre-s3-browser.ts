@@ -15,6 +15,8 @@ import { defineBuiltInPlugin } from "../builtin-plugin-metadata";
  * `addPMTilesLayerFromUrl`), so an S3 file lands in the Layers panel, styles,
  * and persists exactly like one added through Add Data. Layers keep the
  * `s3://` URI (or the object URL), never a signature: each load signs again.
+ * When the bucket's connection has a public URL base, layers use the public URL
+ * instead, so a shared project loads without the connection.
  */
 
 import { explainS3ReadError, getS3UrlSigner, s3ObjectHttpsUrl, useAppStore } from "@geolibre/core";
@@ -54,6 +56,7 @@ export interface S3BrowserLabels {
   added: string;
   adding: string;
   copyUri: string;
+  copyPublicUrl: string;
   copied: string;
   tooLarge: string;
   notAddable: string;
@@ -91,6 +94,7 @@ export const DEFAULT_S3_BROWSER_LABELS: S3BrowserLabels = {
   added: "Added",
   adding: "Adding…",
   copyUri: "Copy URI",
+  copyPublicUrl: "Copy public URL",
   copied: "Copied",
   tooLarge: "Too large to open in the browser.",
   notAddable: "No map renderer for this file type.",
@@ -212,10 +216,15 @@ function writeLastLocation(value: string): void {
   }
 }
 
+/** The object's public URL, when its connection has a base for the bucket. */
+function publicUrlOf(object: S3BrowserObject, bucket: string): string | null {
+  return getS3UrlSigner()?.publicUrl?.({ bucket, key: object.key }) ?? null;
+}
+
 /**
- * Whether a store layer reads this object. Layers keep the `s3://` URI
- * (rasters, point clouds), the object URL (vector files), or a `pmtiles://`
- * URL wrapping the URI (PMTiles source layers). Read from the store each time,
+ * Whether a store layer reads this object. Layers keep the public URL, the
+ * `s3://` URI (rasters, point clouds), the object URL (vector files), or a
+ * `pmtiles://` URL wrapping one of them (PMTiles source layers). Read from the store each time,
  * so removing the layer re-enables Add.
  */
 function isOnMap(object: S3BrowserObject, bucket: string): boolean {
@@ -235,6 +244,8 @@ function isOnMap(object: S3BrowserObject, bucket: string): boolean {
     `pmtiles://${object.uri}`,
     `pmtiles://${encodedUri}`,
   ]);
+  const publicUrl = publicUrlOf(object, bucket);
+  if (publicUrl) sources.add(publicUrl).add(`pmtiles://${publicUrl}`);
   return useAppStore
     .getState()
     .layers.some(
@@ -253,25 +264,27 @@ function canAdd(object: S3BrowserObject): boolean {
  * Puts one object on the map through the control that owns its format.
  * Vector files go by object URL because the vector panel's URL loader is where
  * GeoLibre signs downloads; rasters, PMTiles, and point clouds take the
- * `s3://` URI.
+ * `s3://` URI. An object with a public URL goes by that URL in every format.
  */
 async function addObjectToMap(
   app: GeoLibreAppAPI,
   location: S3BrowseLocation,
   object: S3BrowserObject,
 ): Promise<boolean> {
-  if (object.pointCloud) return (await addLidarLayerFromUrl(app, object.uri)) !== null;
+  const publicUrl = publicUrlOf(object, location.bucket);
+  const url = publicUrl ?? object.uri;
+  if (object.pointCloud) return (await addLidarLayerFromUrl(app, url)) !== null;
   switch (object.format) {
     case "cog":
-      await addRasterToMap(app, object.uri, { name: object.name });
+      await addRasterToMap(app, url, { name: object.name });
       return true;
     case "pmtiles":
-      return addPMTilesLayerFromUrl(app, object.uri);
+      return addPMTilesLayerFromUrl(app, url);
     default:
       if (!usesDuckDB(object.format)) return false;
       return addVectorLayerFromUrl(
         app,
-        s3ObjectHttpsUrl({ bucket: location.bucket, key: object.key }),
+        publicUrl ?? s3ObjectHttpsUrl({ bucket: location.bucket, key: object.key }),
         { name: object.name },
       );
   }
@@ -508,6 +521,17 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     return node;
   }
 
+  function copyButton(text: string, value: string): HTMLButtonElement {
+    const copy = button(text, CSS.action);
+    copy.title = value;
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(value).then(() => {
+        copy.textContent = labels.copied;
+      });
+    });
+    return copy;
+  }
+
   function renderObject(location: S3BrowseLocation, object: S3BrowserObject): HTMLElement {
     const card = el("div", CSS.card);
     card.dataset.key = object.key;
@@ -591,14 +615,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     } else if (!canAdd(object)) {
       card.append(el("div", CSS.sub, labels.notAddable));
     }
-    const copy = button(labels.copyUri, CSS.action);
-    copy.title = object.uri;
-    copy.addEventListener("click", () => {
-      void navigator.clipboard?.writeText(object.uri).then(() => {
-        copy.textContent = labels.copied;
-      });
-    });
-    actions.append(copy);
+    actions.append(copyButton(labels.copyUri, object.uri));
+    const publicUrl = publicUrlOf(object, location.bucket);
+    if (publicUrl) actions.append(copyButton(labels.copyPublicUrl, publicUrl));
     card.append(actions);
     return card;
   }

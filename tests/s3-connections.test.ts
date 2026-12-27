@@ -13,6 +13,7 @@ import {
   optedInAmbientS3EndpointOrigins,
   parseBucketPatterns,
   presignLifetimeSeconds,
+  s3PublicUrlBaseProblem,
   type S3Connection,
 } from "../apps/geolibre-desktop/src/lib/s3-connections";
 import {
@@ -22,6 +23,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/desktop-settings-secrets";
 import { normalizeDesktopSettings } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
 import { resolveCloudUrls } from "../apps/geolibre-desktop/src/lib/sql-cloud-urls";
+import { mergeEditedS3Connection } from "../apps/geolibre-desktop/src/lib/desktop-settings-sync";
 import { createS3Signer } from "../apps/geolibre-desktop/src/lib/s3-signer";
 
 function connection(id: string, patch: Partial<S3Connection> = {}): S3Connection {
@@ -98,6 +100,49 @@ describe("S3 connections", () => {
     assert.equal(normalizeS3DefaultLocation(42), "");
   });
 });
+
+describe("S3 public URL base", () => {
+  const plain = "https://pub-x.r2.dev";
+
+  it("applies a plain base only to a connection naming one bucket", () => {
+    const problem = (patch: Partial<S3Connection>) =>
+      s3PublicUrlBaseProblem(connection("c", patch));
+    assert.equal(problem({}), null);
+    assert.equal(problem({ buckets: ["b"], publicUrlBase: plain }), null);
+    assert.equal(problem({ publicUrlBase: plain }), "ambiguous");
+    assert.equal(problem({ buckets: ["a", "b"], publicUrlBase: plain }), "ambiguous");
+    assert.equal(problem({ buckets: ["b-*"], publicUrlBase: plain }), "ambiguous");
+    assert.equal(problem({ publicUrlBase: "https://cdn.test/{bucket}" }), null);
+    assert.equal(problem({ buckets: ["b"], publicUrlBase: "cdn.test" }), "invalid");
+  });
+
+  it("resolves through the connection that covers the bucket", () => {
+    const signer = createS3Signer(() => [
+      connection("one", { buckets: ["one"], publicUrlBase: plain }),
+      connection("private", { buckets: ["private"] }),
+      connection("many", { buckets: ["m-*"], publicUrlBase: "https://cdn.test/{bucket}" }),
+      connection("rest", { publicUrlBase: plain }),
+    ]);
+    assert.equal(signer.publicUrl?.({ bucket: "one", key: "a b.tif" }), `${plain}/a%20b.tif`);
+    assert.equal(signer.publicUrl?.({ bucket: "m-1", key: "k" }), "https://cdn.test/m-1/k");
+    assert.equal(signer.publicUrl?.({ bucket: "private", key: "k" }), null);
+    assert.equal(signer.publicUrl?.({ bucket: "other", key: "k" }), null);
+  });
+
+  it("survives storage and a merge with another window's edit", () => {
+    const [stored] = normalizeS3Connections([{ id: "c", publicUrlBase: ` ${plain} ` }]);
+    assert.equal(stored.publicUrlBase, plain);
+    assert.equal(normalizeS3Connections([{ id: "c" }])[0].publicUrlBase, "");
+    const before = connection("c");
+    const merged = mergeEditedS3Connection({ ...before, name: "Renamed" }, before, {
+      ...before,
+      publicUrlBase: plain,
+    });
+    assert.equal(merged.name, "Renamed");
+    assert.equal(merged.publicUrlBase, plain);
+  });
+});
+
 describe("S3 signing region", () => {
   it("prefers an AWS URL region over a connection default", async () => {
     const regionalConnection = connection("regional", {
