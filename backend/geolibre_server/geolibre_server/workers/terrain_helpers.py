@@ -15,6 +15,32 @@ WEB_MERCATOR_RADIUS = 6378137.0
 WEB_MERCATOR_CODES = frozenset({"3857", "3785", "900913", "102100", "102113"})
 
 
+def is_web_mercator(crs: Any) -> bool:
+    """Return whether a projected CRS is Web Mercator.
+
+    Args:
+        crs: The ``rasterio.crs.CRS`` to check.
+
+    Returns:
+        True for the known codes, and for a CRS without a code of its own whose
+        horizontal part is Web Mercator, such as EPSG:3857 with a vertical datum.
+    """
+    # Not to_epsg(), which is None for the ESRI codes.
+    authority = crs.to_authority()
+    if authority is not None:
+        return authority[1] in WEB_MERCATOR_CODES
+    proj = crs.to_dict()
+    radii = (proj.get("a", proj.get("R")), proj.get("b", proj.get("R")))
+    return (
+        proj.get("proj") == "merc"
+        and radii == (WEB_MERCATOR_RADIUS, WEB_MERCATOR_RADIUS)
+        and proj.get("units") == "m"
+        and proj.get("k", 1) == 1
+        and not proj.get("lat_ts")
+        and not proj.get("y_0")
+    )
+
+
 def terrain_cell_size_m(src: Any) -> tuple[float, float]:
     """Return ``(xres, yres)`` in horizontal units suitable for terrain gradients.
 
@@ -33,9 +59,7 @@ def terrain_cell_size_m(src: Any) -> tuple[float, float]:
     if crs is None:
         return float(xres), float(yres)
     if not crs.is_geographic:
-        # Not to_epsg(), which is None for the ESRI codes.
-        authority = crs.to_authority()
-        if authority is None or authority[1] not in WEB_MERCATOR_CODES:
+        if not is_web_mercator(crs):
             return float(xres), float(yres)
         # cos(lat) is 1 / cosh(y / R) here.
         mid_y = (src.bounds.bottom + src.bounds.top) / 2.0

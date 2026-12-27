@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { setActiveEllipsoidId } from "@geolibre/core";
 import { writeArrayBuffer } from "geotiff";
 import {
   aspect,
@@ -187,6 +188,28 @@ describe("raster-client compute", () => {
     const ground = { ...grid(y60 + 30, 32633), resX: 10, resY: 10 };
     const shade = hillshade(grid(y60 + 30, 3857), {}).bands[0][4];
     assert.ok(Math.abs(shade - hillshade(ground, {}).bands[0][4]) < 0.01);
+  });
+
+  it("scales Web Mercator gradients to the active body", () => {
+    // The map's metres are the Earth's, so a lunar cell is 1737.4 / 6378.137 as
+    // long on the ground, and a UTM cell is not rescaled.
+    const slopeOf = (epsg: number) =>
+      slope(
+        makeRaster([[0, 10, 20, 0, 10, 20, 0, 10, 20]], 3, 3, {
+          resX: 20,
+          resY: 20,
+          originY: 30,
+          geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: epsg },
+        }),
+        { units: "percent" },
+      ).bands[0][4];
+    setActiveEllipsoidId("moon");
+    try {
+      assert.ok(Math.abs(slopeOf(3857) - 50 * (6378137 / 1737400)) < 1e-3);
+      assert.ok(Math.abs(slopeOf(32633) - 50) < 1e-3);
+    } finally {
+      setActiveEllipsoidId("earth");
+    }
   });
 
   it("honours GeoTIFF angular unit codes before scaling", () => {

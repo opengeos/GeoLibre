@@ -871,6 +871,9 @@ def test_hillshade_geographic_crs_east_west_at_60n(
         ("EPSG:3857", 60, 45.0),
         ("EPSG:3857", -60, 45.0),
         ("ESRI:102113", 60, 45.0),
+        # A vertical datum leaves the CRS without a code of its own.
+        ("EPSG:3857+5773", 60, 45.0),
+        ("EPSG:32633+5773", 60, 26.565),
         ("EPSG:32633", 60, 26.565),
     ],
 )
