@@ -596,7 +596,7 @@ function readWeightsParams(ctx: ProcessingContext): {
 
 /**
  * Largest gap between two permuted Moran's I values that still counts as equal.
- * I is dimensionless (values are centred and scaled by their own spread), so one
+ * I is dimensionless (products of deviations over their mean square), so one
  * absolute tolerance serves every field, and rounding in the sums stays far below
  * it. A value this close to the mean has an I of 0 in practice, so it ties too.
  * Otherwise the sign of the rounding error would pick the side of each permutation.
