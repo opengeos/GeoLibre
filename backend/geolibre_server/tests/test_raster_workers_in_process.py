@@ -651,6 +651,94 @@ def test_the_color_storage_does_not_matter(
     assert stored[2:] == plain[2:]
 
 
+# --- cells without data -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("resampling", ["nearest", "bilinear"])
+@pytest.mark.parametrize(
+    ("bands", "dtype", "marked_by"),
+    [
+        (1, "uint8", "nothing"),
+        (2, "float32", "nothing"),
+        (1, "int16", "nodata"),
+        (3, "uint8", "mask"),
+        (2, "uint8", "alpha"),
+        (4, "uint8", "alpha"),
+        (4, "uint16", "alpha"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("reproject", {"dst_crs": "EPSG:3857"}),
+        ("resample", {"resolution": 700}),
+        ("clip_extent", {"minx": 300000, "miny": 5480000, "maxx": 320000, "maxy": 5500000}),
+        ("clip_mask", {}),
+    ],
+)
+def test_cells_without_data_stay_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    bands: int,
+    dtype: str,
+    marked_by: str,
+    resampling: str,
+) -> None:
+    """The cells outside of the source, which lies at an angle, and those it has no data for."""
+    data = np.full((bands, 20, 20), 100)
+    empty = np.zeros((20, 20), dtype=bool)
+    if marked_by == "alpha":
+        data[-1] = np.iinfo(dtype).max
+    if marked_by != "nothing":
+        empty[:5, :5] = True
+        data[:, empty] = 0
+    path = _write_raster(
+        tmp_path / "in.tif",
+        data,
+        crs="EPSG:32633",
+        nodata=0 if marked_by == "nodata" else None,
+        origin=(300000.0, 5500000.0),
+        res=1000,
+        dtype=dtype,
+    )
+    with rasterio.open(path, "r+") as ds:
+        if marked_by == "mask":
+            ds.write_mask(~empty)
+        if marked_by == "alpha":
+            colors = {2: ["gray"], 4: ["red", "green", "blue"]}[bands] + ["alpha"]
+            ds.colorinterp = [ColorInterp[name] for name in colors]
+        colorinterp = ds.colorinterp
+    if tool == "clip_mask":
+        box = {**_box(300000, 5480000, 320000, 5500000), "crs": _crs_member("EPSG:32633")}
+        params = {"mask_path": str(_write_geojson(tmp_path / "mask.geojson", box))}
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(path), "output_path": str(out), "resampling": resampling, **params},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        valid = ds.dataset_mask() > 0
+        values = ds.read(1)
+        assert ds.colorinterp == colorinterp
+        centers = np.array([ds.xy(row, col) for row, col in np.ndindex(ds.shape)]).T
+        xs, ys = rasterio.warp.transform(ds.crs, "EPSG:32633", *centers)
+    # The values of the empty cells do not mix into the others.
+    assert set(values[valid]) == {100}
+    cols = np.reshape((np.array(xs) - 300000) / 1000, values.shape)
+    rows = np.reshape((5500000 - np.array(ys)) / 1000, values.shape)
+    inside = (cols >= 0) & (cols < 20) & (rows >= 0) & (rows < 20)
+    if marked_by != "nothing":
+        inside &= (cols >= 5) | (rows >= 5)
+    # Only cells at an edge can differ.
+    assert (valid != inside).sum() <= 12
+    assert (~inside).any() == (tool == "reproject" or marked_by != "nothing")
+
+
 # --- color tables ---------------------------------------------------------------
 
 
