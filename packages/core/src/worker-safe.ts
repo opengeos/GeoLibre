@@ -9,6 +9,7 @@
 // planetary body) is shared between them on the main thread.
 export type { GeoLibreLayer } from "./types";
 export {
+  DEFAULT_ELLIPSOID_ID,
   bodyLengthToEarth,
   earthLengthToBody,
   getActiveBodyRadiusRatio,

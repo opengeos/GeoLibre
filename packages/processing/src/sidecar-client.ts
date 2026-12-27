@@ -1,10 +1,10 @@
 import type { FeatureCollection } from "geojson";
+import type { LayerCapabilityFlags } from "@geolibre/core";
 import {
   DEFAULT_ELLIPSOID_ID,
   getActiveEllipsoid,
-  meanRadiusMeters,
-  type LayerCapabilityFlags,
-} from "@geolibre/core";
+  getActiveMeanRadiusMeters,
+} from "@geolibre/core/worker-safe";
 
 /**
  * Loopback origin of the desktop/dev sidecar. Exported so the desktop shell can
@@ -690,7 +690,7 @@ function bodyParameters(): Record<string, number> {
   if (ellipsoid.id === DEFAULT_ELLIPSOID_ID) return {};
   return {
     body_semi_major_axis_m: ellipsoid.semiMajorAxisMeters,
-    body_mean_radius_m: meanRadiusMeters(ellipsoid),
+    body_mean_radius_m: getActiveMeanRadiusMeters(),
   };
 }
 
