@@ -42,9 +42,10 @@ function parseComponent(raw: string): Component | null {
   if (!text) return null;
   const hemiMatch = text.match(/[NSEW]/i);
   const hemi = hemiMatch ? hemiMatch[0].toUpperCase() : null;
-  // The sign may follow a bracket, as in a pasted "(-33.8, 151.2)", and is often
-  // the typographic minus (U+2212) in text copied from a paper or a PDF.
-  const negative = /^[^\d.]*[-\u2212]/.test(text);
+  // The sign may follow a bracket, as in a pasted "(-33.8, 151.2)". Text copied from
+  // a paper often has the typographic minus (U+2212), and word processors and web
+  // pages put a dash or another hyphen (U+2010 to U+2013) in its place.
+  const negative = /^[^\d.]*[-\u2010-\u2013\u2212]/.test(text);
   // Numbers in order are degrees, then optional minutes, then optional seconds.
   // Recognize standalone leading-dot decimals (e.g. ".5") without splitting
   // malformed multi-dot tokens like "51.5.30".

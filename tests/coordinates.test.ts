@@ -40,7 +40,21 @@ describe("parseLatLon — decimal degrees", () => {
 
   it("reads the typographic minus as a sign", () => {
     assertClose(parseLatLon("\u221222.9068, \u221243.1729"), -22.9068, -43.1729);
+    assertClose(parseLatLon("\u221222\u00b054', \u221243\u00b010'"), -22.9, -43.1667);
+  });
+
+  it("reads a dash or another hyphen in the place of the minus as a sign", () => {
+    for (const dash of ["\u2010", "\u2011", "\u2012", "\u2013"]) {
+      assertClose(parseLatLon(`${dash}22.9068, ${dash}43.1729`), -22.9068, -43.1729);
+    }
+  });
+
+  it("rejects a typographic minus that contradicts the hemisphere", () => {
     assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
+  });
+
+  it("does not take a hyphen between degrees, minutes and seconds for a sign", () => {
+    assertClose(parseLatLon("51-30-26N, 0-07-39W"), 51.5072, -0.1275);
   });
 
   it("honors hemisphere letters on bare decimals regardless of order", () => {
