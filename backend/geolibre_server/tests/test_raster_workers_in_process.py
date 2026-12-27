@@ -626,6 +626,148 @@ def test_mosaic_rejects_bad_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             )
 
 
+# --- rasters whose rows start in the south or cols in the east --------------------
+
+
+def _relay(path: Path, out: Path, south_up: bool, east_to_west: bool) -> Path:
+    """Write the raster at ``path`` with its rows or cols in the other order.
+
+    Args:
+        path: A north-up raster.
+        out: Destination file path.
+        south_up: Start the rows in the south.
+        east_to_west: Start the cols in the east.
+
+    Returns:
+        The path that was written.
+    """
+    with rasterio.open(path) as src:
+        a, _, c, _, e, f = src.transform[:6]
+        transform = rasterio.Affine(
+            -a if east_to_west else a,
+            0,
+            c + a * src.width if east_to_west else c,
+            0,
+            -e if south_up else e,
+            f + e * src.height if south_up else f,
+        )
+        flip = np.s_[:: -1 if south_up else 1, :: -1 if east_to_west else 1]
+        with rasterio.open(out, "w", **{**src.profile, "transform": transform}) as dst:
+            dst.write(src.read()[(slice(None), *flip)])
+            if rasterio.enums.MaskFlags.per_dataset in src.mask_flag_enums[0]:
+                dst.write_mask(src.dataset_mask()[flip])
+    return out
+
+
+def _cells(path: Path) -> dict[tuple[float, float], list]:
+    """Return the values of the valid cells of a raster by the centre of the cell."""
+    with rasterio.open(path) as ds:
+        data = ds.read()
+        mask = ds.dataset_mask()
+        return {
+            ds.xy(row, col): data[:, row, col].tolist()
+            for row, col in np.ndindex(ds.shape)
+            if mask[row, col]
+        }
+
+
+@pytest.mark.parametrize("nodata", [-9999.0, None])
+@pytest.mark.parametrize(("south_up", "east_to_west"), [(True, False), (False, True), (True, True)])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("resample", {"resolution": 20, "resampling": "average"}),
+        ("resample", {"resolution": 7, "resampling": "bilinear"}),
+        ("clip_extent", {"minx": 12, "miny": 28, "maxx": 41, "maxy": 75}),
+        ("mosaic", {"method": "first"}),
+        ("mosaic", {"method": "max"}),
+    ],
+)
+def test_the_order_of_rows_and_cols_does_not_matter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    south_up: bool,
+    east_to_west: bool,
+    nodata: float | None,
+) -> None:
+    values = np.arange(2 * 8 * 6, dtype="float32").reshape(2, 8, 6) + 1
+    north_up = _write_raster(tmp_path / "a.tif", values, nodata=nodata)
+    # Overlaps the first raster by two cols and four rows.
+    other = _write_raster(tmp_path / "b.tif", values + 200, origin=(40.0, 60.0), nodata=nodata)
+    if nodata is None:
+        # One cell of the overlap is only valid in the second raster.
+        with rasterio.open(north_up, "r+") as ds:
+            ds.write_mask(np.arange(48).reshape(8, 6) != 35)
+    relaid = _relay(north_up, tmp_path / "relaid.tif", south_up, east_to_west)
+    with rasterio.open(relaid) as ds:
+        assert (ds.transform.e > 0, ds.transform.a < 0) == (south_up, east_to_west)
+    assert _cells(relaid) == _cells(north_up)
+    results = []
+    for path in (north_up, relaid):
+        out = tmp_path / f"out_{path.name}"
+        inputs = {"input_path": str(path), "output_path": str(out)}
+        if tool == "mosaic":
+            inputs["raster_2"] = str(other)
+        _run_worker(monkeypatch, f"raster_tools.{tool}", {**inputs, **params})
+        _result(capsys)
+        results.append(_cells(out))
+    expected, actual = results
+    if tool == "mosaic":
+        first, second = _cells(north_up), _cells(other)
+        # Every value of the second raster is higher.
+        merged = second | first if params["method"] == "first" else first | second
+        assert {cell: expected[cell] for cell in merged} == merged
+    assert len(expected) > 10
+    assert actual.keys() == expected.keys()
+    for cell, value in expected.items():
+        assert actual[cell] == pytest.approx(value)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_mosaic_keeps_64_bit_integers_and_masks_of_a_south_up_raster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    masked: bool,
+) -> None:
+    # Doubles cannot tell these values apart, and 0 is nodata.
+    values = np.arange(48, dtype="int64").reshape(8, 6) + 2**60
+    values[::3] = 0
+    a = _write_raster(tmp_path / "a.tif", values, nodata=0, dtype="int64")
+    b = _write_raster(
+        tmp_path / "b.tif", values + 100, origin=(40.0, 60.0), nodata=0, dtype="int64"
+    )
+    if masked:
+        # The mask hides more cells of the overlap than the nodata value does.
+        with rasterio.open(a, "r+") as ds:
+            ds.write_mask((values != 0) & (values % 5 != 0))
+    relaid = _relay(a, tmp_path / "relaid.tif", south_up=True, east_to_west=False)
+    results = []
+    for path in (a, relaid):
+        out = tmp_path / f"out_{path.name}"
+        _run_worker(
+            monkeypatch,
+            "raster_tools.mosaic",
+            {
+                "input_path": str(path),
+                "raster_2": str(b),
+                "output_path": str(out),
+                "method": "min",
+            },
+        )
+        _result(capsys)
+        results.append(_cells(out))
+    first, second = _cells(a), _cells(b)
+    expected = first | second
+    for cell in first.keys() & second.keys():
+        expected[cell] = [min(pair) for pair in zip(first[cell], second[cell], strict=True)]
+    assert len(expected) > 10
+    assert results == [expected, expected]
+
+
 # --- contour --------------------------------------------------------------------
 
 

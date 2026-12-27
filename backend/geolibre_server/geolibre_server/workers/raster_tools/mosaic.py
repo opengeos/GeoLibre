@@ -1,7 +1,60 @@
 """Raster processing worker for 'mosaic'."""
 
 
+def _north_up(src, stack):
+    """Return ``src``, or a copy of it whose rows run south and cols run east.
+
+    ``merge`` only works with that layout. The cells are copied in reverse order rather
+    than read through a ``WarpedVRT``, which rounds 64-bit integers to doubles and
+    ignores their nodata value.
+
+    Args:
+        src: The open rasterio dataset.
+        stack: The ``contextlib.ExitStack`` that closes and deletes the copy.
+
+    Returns:
+        ``src`` itself, or a temporary dataset with the same bands and mask.
+    """
+    import tempfile
+    from pathlib import Path
+
+    import rasterio
+    from rasterio.enums import MaskFlags
+    from rasterio.transform import from_origin
+
+    a, b, _, d, e, _ = src.transform[:6]
+    if b != 0 or d != 0 or (a > 0 and e < 0):
+        return src
+    left, top = min(src.bounds.left, src.bounds.right), max(src.bounds.bottom, src.bounds.top)
+    rows = slice(None, None, -1 if e > 0 else 1)
+    cols = slice(None, None, -1 if a < 0 else 1)
+    # On disk, since merge needs the memory for its output.
+    path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "north_up.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=src.width,
+        height=src.height,
+        count=src.count,
+        dtype=src.dtypes[0],
+        crs=src.crs,
+        transform=from_origin(left, top, *src.res),
+        nodata=src.nodata,
+        BIGTIFF="IF_SAFER",
+    ) as copy:
+        copy.colorinterp = src.colorinterp
+        for band in src.indexes:
+            copy.write(src.read(band)[rows, cols], band)
+        # A mask can come with a nodata value, and then rasterio reads the mask.
+        flags = src.mask_flag_enums[0]
+        if MaskFlags.per_dataset in flags and MaskFlags.alpha not in flags:
+            copy.write_mask(src.dataset_mask()[rows, cols])
+    return stack.enter_context(rasterio.open(path))
+
+
 def main() -> None:
+    import contextlib
     import json
     import sys
 
@@ -27,6 +80,7 @@ def main() -> None:
     # Open inside the try so a failure on a later path still closes the handles
     # opened before it (a list comprehension would raise before ``finally`` is set).
     sources = []
+    copies = contextlib.ExitStack()
     try:
         for p in paths:
             sources.append(rasterio.open(p))
@@ -55,21 +109,26 @@ def main() -> None:
                 )
         import math
 
+        grids = [_north_up(s, copies) for s in sources]
         xres, yres = sources[0].res
-        min_x = min(s.bounds.left for s in sources)
-        min_y = min(s.bounds.bottom for s in sources)
-        max_x = max(s.bounds.right for s in sources)
-        max_y = max(s.bounds.top for s in sources)
+        min_x = min(g.bounds.left for g in grids)
+        min_y = min(g.bounds.bottom for g in grids)
+        max_x = max(g.bounds.right for g in grids)
+        max_y = max(g.bounds.top for g in grids)
         # Align outer edges outward to whole pixels so the union footprint is
         # never truncated when total span is not an exact multiple of pixel size.
         cols = max(1, int(math.ceil((max_x - min_x) / xres - 1e-9)))
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         mosaic, out_transform = merge(
-            sources, bounds=aligned_bounds, res=(xres, yres), method=method
+            grids,
+            bounds=aligned_bounds,
+            res=(xres, yres),
+            method=method,
         )
         profile = sources[0].profile.copy()
     finally:
+        copies.close()
         for s in sources:
             s.close()
 
