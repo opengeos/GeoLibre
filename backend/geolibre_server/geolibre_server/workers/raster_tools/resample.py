@@ -26,15 +26,18 @@ def main() -> None:
 
     max_pixels = 250_000_000
     with rasterio.open(input_path) as src:
-        bounds = src.bounds
-        width = max(1, int(math.ceil((bounds.right - bounds.left) / resolution - 1e-9)))
-        height = max(1, int(math.ceil((bounds.top - bounds.bottom) / resolution - 1e-9)))
+        # Sorted, because bounds.top is the edge where the rows start, and that is
+        # the southern one in a south-up raster.
+        left, right = sorted((src.bounds.left, src.bounds.right))
+        bottom, top = sorted((src.bounds.bottom, src.bounds.top))
+        width = max(1, int(math.ceil((right - left) / resolution - 1e-9)))
+        height = max(1, int(math.ceil((top - bottom) / resolution - 1e-9)))
         if width * height > max_pixels:
             raise SystemExit(
                 f"Target resolution {resolution} produces {width}x{height} pixels "
                 f"(limit {max_pixels}); increase the resolution."
             )
-        transform = from_origin(bounds.left, bounds.top, resolution, resolution)
+        transform = from_origin(left, top, resolution, resolution)
         profile = src.profile.copy()
         profile.update(transform=transform, width=width, height=height, compress="deflate")
         with rasterio.open(output_path, "w", **profile) as dst:
