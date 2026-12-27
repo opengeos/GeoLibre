@@ -43,22 +43,21 @@ def is_web_mercator(crs: Any) -> bool:
     )
 
 
-def terrain_cell_size_m(src: Any) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(xres, yres)`` in horizontal units suitable for terrain gradients.
+def terrain_metres_per_unit(src: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Return the ground length of one CRS unit eastwards and northwards.
 
-    For geographic CRSs, converts angular pixel spacing (degrees, grads,
-    radians, etc. via ``CRS.units_factor``) to metres using the gdaldem
-    latitude convention and a ``cos(lat)`` correction on the east-west
-    spacing. Web Mercator spacing is ``1 / cos(lat)`` times as long as on the
-    ground, so it is scaled back. Other projected and CRS-less rasters return
-    ``src.res`` unchanged.
+    For geographic CRSs, converts angular units (degrees, grads, radians, etc.
+    via ``CRS.units_factor``) to metres using the gdaldem latitude convention
+    and a ``cos(lat)`` correction on the east-west axis. A Web Mercator metre is
+    ``1 / cos(lat)`` times as long as on the ground, so it is scaled back. Other
+    projected and CRS-less rasters return 1.
 
     Args:
         src: The open rasterio dataset.
 
     Returns:
-        Two arrays of shape ``(height, 1)``: every row has its own latitude, and
-        the arrays broadcast over the columns.
+        Two arrays that broadcast over the raster: one value for each row, which
+        has its own latitude, or for each cell where a rotated raster needs it.
 
     Raises:
         ValueError: If the angular unit of a geographic CRS is not usable.
@@ -73,31 +72,51 @@ def terrain_cell_size_m(src: Any) -> tuple[np.ndarray, np.ndarray]:
             )
         deg_per_unit = math.degrees(float(rad_per_unit))
 
-    xres, yres = (np.full((src.height, 1), float(res)) for res in src.res)
     if crs is None or (deg_per_unit is None and not is_web_mercator(crs)):
-        return xres, yres
+        ones = np.ones((src.height, 1))
+        return ones, ones
 
-    # The middle of each row, which also holds for south-up and rotated rasters.
     rows = np.arange(src.height)[:, None] + 0.5
-    y = src.transform.f + src.transform.d * src.width / 2.0 + src.transform.e * rows
+    y = src.transform.f + src.transform.e * rows
+    if src.transform.d:
+        y = y + src.transform.d * (np.arange(src.width) + 0.5)
     if deg_per_unit is None:
         # cos(lat) is 1 / cosh(y / R) here.
         ground_scale = 1.0 / np.cosh(y / WEB_MERCATOR_RADIUS)
-        return xres * ground_scale, yres * ground_scale
+        return ground_scale, ground_scale
     lon_scale = np.maximum(np.cos(np.radians(y * deg_per_unit)), 1e-4)
     scale_y = deg_per_unit * METERS_PER_DEGREE_LAT
-    return xres * scale_y * lon_scale, yres * scale_y
+    return scale_y * lon_scale, np.full((src.height, 1), scale_y)
 
 
 def terrain_gradients(
-    elev: np.ndarray, xres: np.ndarray, yres: np.ndarray
+    elev: np.ndarray, transform: Any, metres_per_unit: tuple[np.ndarray, np.ndarray]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(dy, dx)``, the rise per metre along the rows and the columns.
+    """Return ``(dy, dx)``, the rise per metre southwards and eastwards.
+
+    The rows of a raster do not always run south and its columns east: it can be
+    south-up, mirrored or rotated.
 
     Args:
         elev: The elevations.
-        xres: The cell widths from :func:`terrain_cell_size_m`.
-        yres: The cell heights from :func:`terrain_cell_size_m`.
+        transform: The affine transform of the raster.
+        metres_per_unit: The result of :func:`terrain_metres_per_unit`.
+
+    Returns:
+        The two gradients, each with one value for each cell of ``elev``.
+
+    Raises:
+        ValueError: If the cells of the raster have no size.
     """
-    dy, dx = np.gradient(elev)
-    return dy / yres, dx / xres
+    if transform.is_degenerate:
+        raise ValueError("The cells of the raster have no size, so it has no gradients.")
+    if transform.is_identity:
+        # No georeferencing. An image starts at its top.
+        transform = transform.scale(1.0, -1.0)
+    per_row, per_col = np.gradient(elev)
+    # How far the row and the column move for one CRS unit east and north.
+    pixels = ~transform
+    x_scale, y_scale = metres_per_unit
+    east = (per_col * pixels.a + per_row * pixels.d) / x_scale
+    north = (per_col * pixels.b + per_row * pixels.e) / y_scale
+    return -north, east
