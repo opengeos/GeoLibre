@@ -351,15 +351,10 @@ export function isS3ConnectionPublicUrl(
 ): boolean {
   const connection = matchS3Connection(connections, bucket);
   if (!connection?.publicUrlBase || s3PublicUrlBaseProblem(connection)) return false;
-  const marker = "geolibre-any-bucket";
-  const base = s3PublicObjectUrl({ bucket: marker, key: "" }, connection.publicUrlBase);
+  const base = s3PublicObjectUrl({ bucket, key: "" }, connection.publicUrlBase);
   if (!base) return false;
-  const pattern = base
-    .split(marker)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("[A-Za-z0-9._-]+");
   try {
-    return new RegExp(`^${pattern}`).test(new URL(url.trim()).href);
+    return new URL(url.trim()).href.startsWith(base);
   } catch {
     return false;
   }

@@ -158,6 +158,15 @@ describe("S3 public URL base", () => {
       for (const url of [publicUrl, `${prefixed.publicUrlBase}-not/a.tif`]) {
         assert.match(await resolveReadableUrl(url), /X-Amz-Signature=/);
       }
+      // {bucket} in the path matches the bucket's own name only.
+      const nested = { ...keyed, publicUrlBase: `${keyed.publicUrlBase}/{bucket}` };
+      registerS3UrlSigner(createS3Signer(() => [nested]));
+      const own = `${keyed.publicUrlBase}/maps/a.tif`;
+      assert.equal(await resolveReadableUrl(own), own);
+      assert.match(
+        await resolveReadableUrl(`${keyed.publicUrlBase}/private/a.tif`),
+        /X-Amz-Signature=/,
+      );
       const template = { ...keyed, publicUrlBase: "https://{bucket}.s3.us-west-2.amazonaws.com" };
       const other = { ...keyed, id: "other", buckets: ["private"], publicUrlBase: "" };
       registerS3UrlSigner(createS3Signer(() => [template, other]));
