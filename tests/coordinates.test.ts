@@ -49,6 +49,13 @@ describe("parseLatLon — decimal degrees", () => {
     }
   });
 
+  it("takes a dash between two halves with hemisphere letters for a separator", () => {
+    for (const text of ["51.5\u00b0N \u2013 0.1\u00b0E", "51.5N\u20130.1E"]) {
+      assertClose(parseLatLon(text), 51.5, 0.1);
+    }
+    assertClose(parseLatLon("51.5N \u2013 0.1W"), 51.5, -0.1);
+  });
+
   it("rejects a typographic minus that contradicts the hemisphere", () => {
     assert.equal(parseLatLon("\u221233.8688N, 151.2093E"), null);
   });

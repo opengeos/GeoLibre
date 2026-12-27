@@ -93,7 +93,8 @@ export function parseLatLon(input: string): LatLon | null {
     ? // Split after each hemisphere letter so each axis is its own token.
       text
         .split(/(?<=[NSEW])/i)
-        .map((part) => part.replace(/^[\s,]+/, "").trim())
+        // The letter gives the sign, so a dash between the two halves is a separator.
+        .map((part) => part.replace(/^[\s,\u2010-\u2013]+/, "").trim())
         .filter(Boolean)
     : // A bare decimal pair separated by a comma and/or whitespace.
       text.split(/[\s,]+/).filter(Boolean);
