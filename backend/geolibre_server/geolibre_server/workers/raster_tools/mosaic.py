@@ -103,6 +103,8 @@ def main() -> None:
     from rasterio.enums import ColorInterp
     from rasterio.merge import merge
 
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -186,6 +188,15 @@ def main() -> None:
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
+        table = read_color_table(sources[0])
+        # Without the alpha, which GDAL sets to 0 for the nodata value of a raster.
+        colors = [
+            {value: color[:3] for value, color in (read_color_table(s) or {}).items()}
+            for s in sources
+        ]
+        if any(c != colors[0] for c in colors):
+            print("Warning: the rasters have different color tables; the output has none.")
+            table = None
     finally:
         copies.close()
         for s in sources:
@@ -198,6 +209,7 @@ def main() -> None:
         compress="deflate",
     )
     with rasterio.open(output_path, "w", **profile) as dst:
+        write_color_table(dst, table)
         if filled is not None and alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
             # for an 8-bit RGBA raster.

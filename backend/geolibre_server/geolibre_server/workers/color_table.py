@@ -1,0 +1,48 @@
+"""Shared helpers for rasters whose values have a color each, such as land cover."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def read_color_table(src: Any) -> dict[int, tuple[int, int, int, int]] | None:
+    """Return the color table of a raster.
+
+    Args:
+        src: The open rasterio dataset.
+
+    Returns:
+        The red, green, blue and alpha of each value of the first band, or None when the
+        raster has no color table.
+    """
+    from rasterio.enums import ColorInterp
+
+    return src.colormap(1) if src.colorinterp[0] == ColorInterp.palette else None
+
+
+def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | None) -> None:
+    """Give a new GeoTIFF the color table of its source.
+
+    A GeoTIFF can only have one with 8-bit or 16-bit unsigned values. Otherwise this
+    does nothing.
+
+    Args:
+        dst: The rasterio dataset, open for writing.
+        table: What ``read_color_table`` returned for the source.
+    """
+    if table is not None and dst.dtypes[0] in ("uint8", "uint16"):
+        dst.write_colormap(1, table)
+
+
+def warn_about_mixed_classes(table: dict | None, resampling: str) -> None:
+    """Print a warning when a method calculates new values for a raster with classes.
+
+    Args:
+        table: What ``read_color_table`` returned for the source.
+        resampling: The name of the resampling method.
+    """
+    if table is not None and resampling not in ("nearest", "mode"):
+        print(
+            f"Warning: the raster has a color table, so its values are classes, and "
+            f"'{resampling}' mixes them into others. Use 'nearest' or 'mode' for classes."
+        )
