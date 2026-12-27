@@ -944,6 +944,82 @@ def test_slope_uses_the_latitude_of_each_row(
     assert actual == pytest.approx(np.repeat(expected[:, None], 4, axis=1), rel=1e-6)
 
 
+@pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
+@pytest.mark.parametrize(
+    ("crs", "transform"),
+    [
+        # 13 rows and 9 cols around the same point, laid out in different ways.
+        ("EPSG:32633", rasterio.Affine(10, 0, -45, 0, -10, 65)),
+        pytest.param("EPSG:32633", rasterio.Affine(10, 0, -45, 0, 10, -65), id="south-up"),
+        pytest.param("EPSG:32633", rasterio.Affine(-10, 0, 45, 0, -10, 65), id="east-to-west"),
+        pytest.param(
+            "EPSG:32633",
+            rasterio.Affine.rotation(30) * rasterio.Affine(10, 0, -45, 0, -10, 65),
+            id="rotated",
+        ),
+        # From 75 N to 55 S, where every row has its own cell width.
+        pytest.param("EPSG:4326", rasterio.Affine(10, 0, -45, 0, -10, 75), id="tall"),
+        pytest.param("EPSG:4326", rasterio.Affine(10, 0, -45, 0, 10, -55), id="tall-south-up"),
+    ],
+)
+def test_terrain_tools_follow_the_orientation_of_the_raster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    crs: str,
+    transform: rasterio.Affine,
+) -> None:
+    # A plane that rises 0.3 per unit eastwards and 0.5 northwards on the ground
+    # of UTM, and about as steeply at the equator in degrees.
+    metres = 111320.0 if crs == "EPSG:4326" else 1.0
+    cols, rows = np.meshgrid(np.arange(9) + 0.5, np.arange(13) + 0.5)
+    x, y = transform * (cols, rows)
+    src = _write_raster(tmp_path / "plane.tif", 0.3 * metres * x + 0.5 * metres * y, crs=crs)
+    with rasterio.open(src, "r+") as ds:
+        ds.transform = transform
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": str(src), "output_path": str(out), "units": "percent"},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        actual = ds.read(1).astype("float64")
+        assert ds.transform == transform
+
+    east = 0.3 / np.cos(np.radians(y)) if crs == "EPSG:4326" else np.full_like(y, 0.3)
+    north = np.full_like(y, 0.5)
+    downslope = np.arctan2(-east, -north)
+    if tool == "slope":
+        assert actual == pytest.approx(np.hypot(east, north) * 100, rel=1e-4)
+    elif tool == "aspect":
+        assert actual == pytest.approx(np.degrees(downslope) % 360, abs=0.01)
+    else:
+        # Light from the north-west, 45 degrees high.
+        steepness = np.arctan(np.hypot(east, north))
+        light = np.cos(steepness) + np.sin(steepness) * np.cos(np.radians(315) - downslope)
+        assert actual == pytest.approx(255 * np.sqrt(0.5) * light, abs=1.01)
+
+
+def test_aspect_without_georeferencing_takes_the_first_row_as_the_top(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Rising downwards, so the slope faces the top of the image.
+    dem = np.repeat(np.arange(5, dtype="float32")[:, None], 5, axis=1)
+    src = _write_raster(tmp_path / "image.tif", dem, crs=None)
+    with rasterio.open(src, "r+") as ds:
+        ds.transform = rasterio.Affine.identity()
+    out = tmp_path / "aspect.tif"
+    _run_worker(
+        monkeypatch, "raster_tools.aspect", {"input_path": str(src), "output_path": str(out)}
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        assert ds.read(1) == pytest.approx(np.zeros((5, 5)))
+
+
 def test_slope_geographic_crs_non_degree_angular_units_grads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -965,10 +1041,10 @@ def test_slope_geographic_crs_non_degree_angular_units_grads(
     assert center == pytest.approx(45.0, abs=0.5)
 
 
-def test_terrain_cell_size_m_rejects_invalid_angular_unit() -> None:
+def test_terrain_metres_per_unit_rejects_invalid_angular_unit() -> None:
     from types import SimpleNamespace
 
-    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m
+    from geolibre_server.workers.terrain_helpers import terrain_metres_per_unit
 
     fake_src = SimpleNamespace(
         res=(0.001, 0.001),
@@ -976,4 +1052,4 @@ def test_terrain_cell_size_m_rejects_invalid_angular_unit() -> None:
         crs=SimpleNamespace(is_geographic=True, units_factor=("unknown", 0.0)),
     )
     with pytest.raises(ValueError, match="Unsupported geographic angular unit"):
-        terrain_cell_size_m(fake_src)
+        terrain_metres_per_unit(fake_src)
