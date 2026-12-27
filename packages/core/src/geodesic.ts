@@ -169,6 +169,12 @@ export function geodesicRingArea(
 export { latLonBoxArea } from "./ellipsoids";
 
 /**
+ * The active body, for callers that must not load the store.
+ * `@geolibre/core/worker-safe` reaches `src/store/` through the project parser.
+ */
+export { DEFAULT_ELLIPSOID_ID, getActiveEllipsoid, getActiveMeanRadiusMeters } from "./ellipsoids";
+
+/**
  * Whether a position is a usable lon/lat: both finite and |lat| <= 90°.
  * GeographicLib returns NaN for latitudes beyond the poles.
  */

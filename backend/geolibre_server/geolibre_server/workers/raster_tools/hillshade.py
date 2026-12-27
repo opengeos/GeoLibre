@@ -22,7 +22,7 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         transform = src.transform
-        metres_per_unit = terrain_metres_per_unit(src)
+        metres_per_unit = terrain_metres_per_unit(src, params)
         profile = src.profile.copy()
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))

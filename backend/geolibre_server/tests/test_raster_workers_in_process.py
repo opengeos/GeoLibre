@@ -1086,6 +1086,85 @@ def test_slope_uses_the_latitude_of_each_row(
     assert actual == pytest.approx(np.repeat(expected[:, None], 4, axis=1), rel=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("crs", "res", "size_on_mars"),
+    [
+        # Mars is a sphere with its mean radius for degrees, as in the browser.
+        ("EPSG:4326", 0.01, 0.01 * 111320.0 * 3389526.0 / 6371008.8),
+        # The equatorial radius of Mars over the one of Web Mercator.
+        ("EPSG:3857", 1000.0, 1000.0 * 3396190.0 / 6378137.0),
+        # A projected metre is a metre on any body.
+        ("EPSG:32633", 1000.0, 1000.0),
+    ],
+)
+def test_slope_on_another_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    crs: str,
+    res: float,
+    size_on_mars: float,
+) -> None:
+    dem = np.repeat(np.arange(5, dtype="float32")[:, None] * 100.0, 5, axis=1)
+    src = _write_raster(tmp_path / "dem.tif", dem, crs=crs, origin=(0.0, 2.5 * res), res=res)
+    out = tmp_path / "slope.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "units": "percent",
+            "body_semi_major_axis_m": 3396190,
+            "body_mean_radius_m": 3389526.0,
+        },
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(100.0 / size_on_mars * 100, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "radius", [0, -1.0, float("nan"), float("inf"), None, "Mars", "3396190", True]
+)
+@pytest.mark.parametrize(
+    ("crs", "name"),
+    [("EPSG:3857", "body_semi_major_axis_m"), ("EPSG:4326", "body_mean_radius_m")],
+)
+def test_terrain_metres_per_unit_rejects_a_body_without_a_radius(
+    tmp_path: Path, crs: str, name: str, radius: object
+) -> None:
+    from geolibre_server.workers.terrain_helpers import terrain_metres_per_unit
+
+    dem = np.zeros((3, 3), dtype="float32")
+    path = _write_raster(tmp_path / "dem.tif", dem, crs=crs)
+    with rasterio.open(path) as src, pytest.raises(ValueError, match=f"{name} must be a positive"):
+        terrain_metres_per_unit(src, {name: radius})
+
+
+@pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
+def test_terrain_tools_read_the_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    # A refused radius shows this for aspect too, whose result has no scale.
+    src = _write_raster(tmp_path / "dem.tif", np.zeros((3, 3), dtype="float32"), crs="EPSG:3857")
+    params = {
+        "input_path": str(src),
+        "output_path": str(tmp_path / "out.tif"),
+        "body_semi_major_axis_m": 0,
+    }
+    with pytest.raises(ValueError, match="body_semi_major_axis_m must be a positive"):
+        _run_worker(monkeypatch, f"raster_tools.{tool}", params)
+
+
+def test_earth_mean_radius_is_that_of_the_browser() -> None:
+    from geolibre_server.workers.terrain_helpers import EARTH_MEAN_RADIUS
+
+    # EARTH_MEAN_RADIUS_METERS in packages/core/src/ellipsoids.ts.
+    assert EARTH_MEAN_RADIUS == pytest.approx(6371008.7714, abs=1e-3)
+
+
 @pytest.mark.parametrize("tool", ["slope", "aspect", "hillshade"])
 @pytest.mark.parametrize(
     ("crs", "transform"),
@@ -1219,4 +1298,4 @@ def test_terrain_metres_per_unit_rejects_invalid_angular_unit() -> None:
         crs=SimpleNamespace(is_geographic=True, units_factor=("unknown", 0.0)),
     )
     with pytest.raises(ValueError, match="Unsupported geographic angular unit"):
-        terrain_metres_per_unit(fake_src)
+        terrain_metres_per_unit(fake_src, {})
