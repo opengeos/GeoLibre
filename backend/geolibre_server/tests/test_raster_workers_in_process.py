@@ -765,19 +765,25 @@ def test_a_palette_band_without_a_color_table(
         assert (ds.read() == 1).all()
 
 
+@pytest.mark.parametrize("bands", [1, 2])
 @pytest.mark.parametrize("second", ["other colors", "no colors"])
 def test_mosaic_of_rasters_with_different_color_tables_has_none(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     second: str,
+    bands: int,
 ) -> None:
-    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS)
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, bands=bands)
     b = tmp_path / "b.tif"
     if second == "no colors":
-        _write_raster(b, np.ones((8, 8)), dtype="uint8", nodata=None)
+        _write_raster(b, np.ones((bands, 8, 8)), dtype="uint8", nodata=None)
     else:
-        _write_classes(b, {**CLASS_COLORS, 3: (9, 9, 9, 255)})
+        _write_classes(b, {**CLASS_COLORS, 3: (9, 9, 9, 255)}, bands=bands)
+    if bands == 2:
+        for path in (a, b):
+            with rasterio.open(path, "r+") as ds:
+                ds.colorinterp = [ds.colorinterp[0], ColorInterp.alpha]
     out = tmp_path / "out.tif"
     _run_worker(
         monkeypatch,
@@ -786,7 +792,7 @@ def test_mosaic_of_rasters_with_different_color_tables_has_none(
     )
     assert "different color tables" in capsys.readouterr().out
     with rasterio.open(out) as ds:
-        assert ColorInterp.palette not in ds.colorinterp
+        assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)[:bands]
 
 
 # --- mosaic ---------------------------------------------------------------------

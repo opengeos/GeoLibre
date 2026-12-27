@@ -28,8 +28,8 @@ def read_color_table(src: Any) -> dict[int, tuple[int, int, int, int]] | None:
 def write_color_table(dst: Any, table: dict[int, tuple[int, int, int, int]] | None) -> None:
     """Give a new GeoTIFF the color table of its source.
 
-    A GeoTIFF can only have one with 8-bit or 16-bit unsigned values. Otherwise this
-    does nothing.
+    A GeoTIFF can only have one for 8-bit or 16-bit unsigned values. For other data types
+    this does nothing.
 
     Args:
         dst: The rasterio dataset, open for writing.
