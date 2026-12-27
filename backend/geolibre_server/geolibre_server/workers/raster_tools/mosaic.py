@@ -151,7 +151,7 @@ def main() -> None:
                 )
         # The type of the first raster cannot hold all values of the others: 300 from a
         # 16-bit raster would become 44 in an 8-bit mosaic.
-        dtypes = dict.fromkeys(s.dtypes[0] for s in sources)
+        dtypes = list(dict.fromkeys(s.dtypes[0] for s in sources))
         dtype = np.result_type(*dtypes)
         if len(dtypes) > 1:
             print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
