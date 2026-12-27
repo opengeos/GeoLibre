@@ -2218,7 +2218,9 @@ function buildPanel(container: HTMLElement): () => void {
    * The search that produced the results on screen, and the body the server answered. An export
    * writes this rather than the controls, which may have changed since.
    */
-  let lastSearch: { options: StacSearchOptions; request?: Record<string, unknown> } | undefined;
+  let lastSearch:
+    | { options: StacSearchOptions; request?: Record<string, unknown>; viaGet: boolean }
+    | undefined;
   /** What a search was run with, kept for its later pages so the list never mixes criteria. */
   let pageCriteria: {
     maxCloudCover?: number;
@@ -2526,6 +2528,7 @@ function buildPanel(container: HTMLElement): () => void {
     allItems = [];
     fetchedItems = [];
     lastSearch = undefined;
+    exportSelect.hidden = true;
     nextPage = undefined;
     searchCursor = undefined;
     results.innerHTML = "";
@@ -2979,23 +2982,36 @@ function buildPanel(container: HTMLElement): () => void {
     extent?: [number, number, number, number],
   ): Promise<void> {
     if (!connection) return;
+    // Read the controls first: a search that cannot be built (extra parameters that are not JSON)
+    // must not move on the one that is running.
+    let built: ReturnType<typeof controlSearch>;
+    try {
+      built = controlSearch(append, extent);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : labels.searchFailed, true);
+      return;
+    }
     const search = generation ?? ++searchGeneration;
 
     setDisabled(searchButton, true);
     setDisabled(loadMore, true);
     setStatus(append ? labels.loadingMore : labels.searching);
     try {
-      const { criteria, options: searchOptions } = controlSearch(append, extent);
+      const { criteria, options: searchOptions } = built;
       const { maxCloudCover, sortDirection } = criteria;
       walking?.abort();
       walking = new AbortController();
       const reading = AbortSignal.any([walking.signal, controller.signal]);
       let request: Record<string, unknown> | undefined;
+      let viaGet = false;
       const options = {
         ...searchOptions,
         signal: reading,
         onRequest: (body: Record<string, unknown>) => {
           request = body;
+        },
+        onGetFallback: () => {
+          viaGet = true;
         },
       };
       const response = connection.isApi
@@ -3006,7 +3022,9 @@ function buildPanel(container: HTMLElement): () => void {
       const arrived = withinCloudCover(response.items, maxCloudCover);
       if (!append) {
         pageCriteria = criteria;
-        lastSearch = { options: searchOptions, request };
+        lastSearch = { options: searchOptions, request, viaGet };
+        // An API's search can be written down once it has answered.
+        exportSelect.hidden = !connection.isApi;
       }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
@@ -3076,9 +3094,8 @@ function buildPanel(container: HTMLElement): () => void {
       releaseFilter.wrap.style.display =
         browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
-      // Only an API has a search to write down. The menu sits in the results bar, which stays
-      // hidden until a search has results, so it shows after one.
-      exportSelect.hidden = !connection.isApi;
+      // Shown once a search has answered, and gone when the results are cleared.
+      exportSelect.hidden = true;
       renderSection.hidden = false;
       clearSearchResults(false);
       setStatus(connection.description || labels.connected);
@@ -3135,15 +3152,13 @@ function buildPanel(container: HTMLElement): () => void {
   exportSelect.addEventListener("change", async () => {
     const kind = exportSelect.value;
     exportSelect.value = "";
-    if (!connection || !isStacScriptKind(kind)) return;
+    const last = lastSearch;
+    if (!connection || !last || !isStacScriptKind(kind)) return;
     try {
-      const last = lastSearch;
-      const script = buildStacScript(
-        connection,
-        last?.options ?? controlSearch(false).options,
-        kind,
-        last?.request,
-      );
+      const script = buildStacScript(connection, last.options, kind, {
+        request: last.request,
+        viaGet: last.viaGet,
+      });
       const saved = await saveBinaryFileWithHost(
         appRef,
         script.fileName,

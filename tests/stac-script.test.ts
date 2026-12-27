@@ -167,9 +167,9 @@ describe("buildStacScript", () => {
   });
 
   it("carries a field the Python client cannot in R and Rust too", () => {
-    const odd = { ...SEARCH, additional: { token: "next:abc" } };
+    const odd = { ...SEARCH, additional: { cursor: "next:abc" } };
     for (const kind of ["r", "rust"] as const) {
-      assert.match(buildStacScript(API, odd, kind).text, /"token": "next:abc"/);
+      assert.match(buildStacScript(API, odd, kind).text, /"cursor": "next:abc"/);
     }
   });
 
@@ -204,21 +204,51 @@ describe("buildStacScript", () => {
     }
   });
 
+  it("refuses a login typed into the additional parameters", () => {
+    const secret = { ...SEARCH, additional: { api_key: "abc" } };
+    for (const kind of ["python", "notebook", "r", "rust", "bash"] as const) {
+      assert.throws(() => buildStacScript(API, secret, kind), /"api_key".*password, token or key/);
+    }
+  });
+
+  it("refuses a search only a GET request answered", () => {
+    assert.throws(
+      () => buildStacScript(API, SEARCH, "bash", { viaGet: true }),
+      /only as a GET request/,
+    );
+  });
+
+  it("writes one Python argument for filter-lang and filter_lang, or refuses two answers", () => {
+    const same = { ...SEARCH, additional: { filter_lang: "cql2-json" } };
+    const text = buildStacScript(API, same, "python").text;
+    assert.equal(text.match(/filter_lang=/g)?.length, 1);
+    const apart = { ...SEARCH, additional: { filter_lang: "cql2-text" } };
+    assert.throws(() => buildStacScript(API, apart, "python"), /two different values/);
+  });
+
+  it("falls back to an escaped Rust string where raw strings run out of hashes", () => {
+    const long = { collections: ['"' + "#".repeat(255)], limit: 5 };
+    const { text } = buildStacScript(API, long as StacSearchOptions, "rust");
+    assert.doesNotMatch(text, /r#{256}"/);
+    assert.match(text, /let body = "\{\\n/);
+    assert.ok(text.includes('\\"' + "#".repeat(255)), "the quote is escaped");
+  });
+
   it("writes the body the server answered, when it is not the first form", () => {
     const plain = { collections: ["sentinel-2-l2a"], limit: 25 };
-    const { text } = buildStacScript(API, SEARCH, "bash", plain);
+    const { text } = buildStacScript(API, SEARCH, "bash", { request: plain });
     assert.deepEqual(bashBody(text), plain);
     assert.match(text, /--data-binary @-/);
-    const python = buildStacScript(API, SEARCH, "python", plain).text;
+    const python = buildStacScript(API, SEARCH, "python", { request: plain }).text;
     assert.doesNotMatch(python, /filter_lang|sortby/);
   });
 
   it("refuses a Python field the client cannot carry, but not in bash", () => {
-    const odd = { ...SEARCH, additional: { token: "next:abc" } };
-    assert.throws(() => buildStacScript(API, odd, "python"), /"token".*cannot carry/);
-    assert.throws(() => buildStacScript(API, odd, "notebook"), /"token"/);
+    const odd = { ...SEARCH, additional: { cursor: "next:abc" } };
+    assert.throws(() => buildStacScript(API, odd, "python"), /"cursor".*cannot carry/);
+    assert.throws(() => buildStacScript(API, odd, "notebook"), /"cursor"/);
     assert.deepEqual(
-      (bashBody(buildStacScript(API, odd, "bash").text) as { token: string }).token,
+      (bashBody(buildStacScript(API, odd, "bash").text) as { cursor: string }).cursor,
       "next:abc",
     );
   });

@@ -7019,6 +7019,9 @@
       "credential": "The catalog address carries a password, token or key. A script would share it, so none is written.",
       "directionControl": "The search holds a text-direction control character, which would make the script read differently from what it does.",
       "tooLarge": "The search is too large to write as a script. Use a smaller search area.",
+      "credentialField": "The search has \"{{field}}\", which looks like a password, token or key. A script would share it, so none is written.",
+      "conflict": "The search gives \"{{field}}\" two different values, which the Python script cannot carry. Keep one in the additional parameters.",
+      "getOnly": "This catalog answered the search only as a GET request, which a script does not repeat yet.",
       "unsupportedField": "The search has \"{{field}}\", which the Python script cannot carry. Remove it from the additional parameters, or write a bash script instead."
     }
   },

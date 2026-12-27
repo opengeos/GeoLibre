@@ -8,7 +8,7 @@
  */
 import { LocalizedError } from "../localized-error";
 import { stacSearchRequest, type StacConnection, type StacSearchOptions } from "./stac-api";
-import { hasCredential } from "./vpc-file";
+import { hasCredential, isCredentialName } from "./vpc-file";
 
 /** The kinds of script that can be written. */
 export const STAC_SCRIPT_KINDS = ["python", "notebook", "r", "rust", "bash"] as const;
@@ -105,6 +105,7 @@ function shellWord(text: string): string {
 /** The lines of the Python that makes the search, from the imports to the loop over the items. */
 function pythonLines(url: string, body: Record<string, unknown>, signed: boolean): string[] {
   const arguments_: string[] = [];
+  const written = new Map<string, string>();
   for (const [key, value] of Object.entries(body)) {
     // Own keys only: "constructor" or "__proto__" typed as a parameter must be refused too.
     const name = Object.prototype.hasOwnProperty.call(PYSTAC_ARGUMENTS, key)
@@ -117,7 +118,19 @@ function pythonLines(url: string, body: Record<string, unknown>, signed: boolean
         { field: key },
       );
     }
-    arguments_.push(`    ${name}=${pythonLiteral(value, 1)},`);
+    // `filter-lang` and `filter_lang` are one argument: say it once, or refuse two answers.
+    const literal = pythonLiteral(value, 1);
+    const before = written.get(name);
+    if (before !== undefined) {
+      if (before === literal) continue;
+      throw new LocalizedError(
+        "stacScript.errors.conflict",
+        'The search gives "{{field}}" two different values, which the Python script cannot carry. Keep one in the additional parameters.',
+        { field: key },
+      );
+    }
+    written.set(name, literal);
+    arguments_.push(`    ${name}=${literal},`);
   }
   // `max_items` is what GeoLibre shows first: its page. Without it the client walks every match.
   const limit = typeof body.limit === "number" ? body.limit : 20;
@@ -206,7 +219,23 @@ function rawString(text: string, language: "r" | "rust"): string {
     const [open, close] =
       language === "r" ? [`r"${mark}(`, `)${mark}"`] : [`r${mark}"`, `"${mark}`];
     if (!text.includes(close)) return `${open}${text}${close}`;
+    // Rust allows at most 255 hashes; past that the text is written with escapes.
+    if (language === "rust" && n >= 255) return rustLiteral(text);
   }
+}
+
+/** Text as an ordinary Rust string literal, with the escapes Rust reads. */
+function rustLiteral(text: string): string {
+  const escaped = [...text].map((char) => {
+    if (char === "\\") return "\\\\";
+    if (char === '"') return '\\"';
+    if (char === "\n") return "\\n";
+    if (char === "\r") return "\\r";
+    if (char === "\t") return "\\t";
+    const code = char.codePointAt(0) ?? 0;
+    return code < 0x20 || code === 0x7f ? `\\u{${code.toString(16)}}` : char;
+  });
+  return `"${escaped.join("")}"`;
 }
 
 /** An R script that posts the body to the search endpoint with httr2. */
@@ -281,8 +310,9 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
  * @param connection - The catalog being searched; it must be a STAC API with a search endpoint.
  * @param options - The search the panel's controls describe.
  * @param kind - The kind of script to write.
- * @param request - The body the server answered, when it is known and not the first form; by
- *   default the first form the options describe.
+ * @param known - What the search that ran showed: `request`, the body the server answered when it
+ *   is not the first form (by default the first form the options describe), and `viaGet`, true
+ *   when only a GET request was answered, which a script does not repeat.
  * @returns The script and a name for its file.
  * @throws A {@link LocalizedError} when the search cannot be written as a script: a static
  *   catalog (it has no search), an address that carries a login, text that reads differently from
@@ -292,7 +322,7 @@ export function buildStacScript(
   connection: Pick<StacConnection, "url" | "isApi" | "searchUrl">,
   options: StacSearchOptions,
   kind: StacScriptKind,
-  request?: Record<string, unknown>,
+  known: { request?: Record<string, unknown>; viaGet?: boolean } = {},
 ): StacScript {
   const { searchUrl } = connection;
   if (!connection.isApi || !searchUrl) {
@@ -307,7 +337,21 @@ export function buildStacScript(
       "The catalog address carries a password, token or key. A script would share it, so none is written.",
     );
   }
-  const body = request ?? stacSearchRequest(options);
+  if (known.viaGet) {
+    throw new LocalizedError(
+      "stacScript.errors.getOnly",
+      "This catalog answered the search only as a GET request, which a script does not repeat yet.",
+    );
+  }
+  const body = known.request ?? stacSearchRequest(options);
+  const secret = Object.keys(body).find(isCredentialName);
+  if (secret !== undefined) {
+    throw new LocalizedError(
+      "stacScript.errors.credentialField",
+      'The search has "{{field}}", which looks like a password, token or key. A script would share it, so none is written.',
+      { field: secret },
+    );
+  }
   const signed = isPlanetaryComputer(connection.url, searchUrl);
   let text: string;
   let fileName: string;

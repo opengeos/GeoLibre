@@ -176,6 +176,8 @@ export interface StacSearchOptions {
    * which is what an exported script should repeat.
    */
   onRequest?: (body: Record<string, unknown>) => void;
+  /** Called when only a GET request was answered, after the POST forms were all refused. */
+  onGetFallback?: () => void;
 }
 
 export interface StacNextPage {
@@ -912,12 +914,16 @@ export async function searchStacApi(
     };
     try {
       const url = getUrl(true);
-      return parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      options.onGetFallback?.();
+      return result;
     } catch (getError) {
       // An endpoint that refuses the sort is asked again without it; the caller sorts the results.
       if (!options.sortby || options.signal?.aborted || !refusedRequest(getError)) throw getError;
       const url = getUrl(false);
-      return parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      options.onGetFallback?.();
+      return result;
     }
   }
 }
