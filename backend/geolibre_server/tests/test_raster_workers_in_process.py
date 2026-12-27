@@ -731,12 +731,13 @@ def test_mosaic_has_a_type_for_the_values_of_all_rasters(
         assert src.read(1).tolist() == [values[0] + values[1]]
 
 
+@pytest.mark.parametrize(("dtype", "value", "empty"), [("float32", 0.5, np.nan), ("int16", -7, 0)])
 def test_mosaic_of_rasters_with_a_gap_and_different_types(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: str, value: float, empty: float
 ) -> None:
     a = _write_raster(tmp_path / "a.tif", np.array([[1, 2]]), dtype="uint8", nodata=None)
     b = _write_raster(
-        tmp_path / "b.tif", np.array([[0.5]]), dtype="float32", nodata=None, origin=(30.0, 100.0)
+        tmp_path / "b.tif", np.array([[value]]), dtype=dtype, nodata=None, origin=(30.0, 100.0)
     )
     out = tmp_path / "mosaic.tif"
     _run_worker(
@@ -745,7 +746,7 @@ def test_mosaic_of_rasters_with_a_gap_and_different_types(
         {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
     )
     with rasterio.open(out) as src:
-        np.testing.assert_array_equal(src.read(1), [[1, 2, np.nan, 0.5]])
+        np.testing.assert_array_equal(src.read(1), [[1, 2, empty, value]])
         assert src.dataset_mask().tolist() == [[255, 255, 0, 255]]
 
 
@@ -1073,15 +1074,28 @@ def test_mosaic_respects_a_mask_next_to_an_alpha_band(
         assert ds.read()[:, 0].tolist() == [[0, 255, 255, 255]] * 4
 
 
-@pytest.mark.parametrize("dtype", ["uint8", "uint16", "float32"])
+@pytest.mark.parametrize(
+    ("dtypes", "expected"),
+    [
+        (("uint8", "uint8"), "uint8"),
+        (("uint16", "uint16"), "uint16"),
+        (("float32", "float32"), "float32"),
+        (("uint8", "int16"), "int16"),
+        (("uint8", "float32"), "float32"),
+    ],
+)
 def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], dtype: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dtypes: tuple[str, str],
+    expected: str,
 ) -> None:
     """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
     data = np.stack([np.zeros((2, 2)), np.full((2, 2), 255)])
     paths = [
         _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
-        for x in (0.0, 30.0)
+        for x, dtype in zip((0.0, 30.0), dtypes, strict=True)
     ]
     for path in paths:
         with rasterio.open(path, "r+") as ds:
@@ -1097,9 +1111,9 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
         assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
         assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
-        assert np.isnan(ds.read(1)[:, 2]).all() == (dtype == "float32")
-        if dtype != "float32":  # GDAL makes no mask from a floating-point alpha band.
-            assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
+        assert np.isnan(ds.read(1)[:, 2]).all() == (expected == "float32")
+        assert ds.dtypes == (expected, expected)
+        assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
 
 
 # --- contour --------------------------------------------------------------------

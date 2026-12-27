@@ -213,9 +213,14 @@ def main() -> None:
             # for an 8-bit RGBA raster.
             dst.colorinterp = colorinterp
         dst.write(mosaic)
-        # Without a nodata value or an alpha band, only a mask can mark the empty cells.
-        # It is shared by all bands, so a cell with data in any band stays valid.
-        if filled is not None and alphas[0] is None and not filled.all():
+        # Without a nodata value, only a mask can mark the empty cells. GDAL derives one
+        # from an 8-bit or 16-bit unsigned alpha band. The mask is shared by all bands, so
+        # a cell with data in any band stays valid.
+        if (
+            filled is not None
+            and not (alphas[0] is not None and dtype in ("uint8", "uint16"))
+            and not filled.all()
+        ):
             dst.write_mask(filled.any(axis=0).astype("uint8") * np.uint8(255))
     print(f"Merged {len(paths)} rasters (method={method}) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))
