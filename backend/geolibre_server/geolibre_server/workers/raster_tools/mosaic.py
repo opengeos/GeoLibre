@@ -103,6 +103,8 @@ def main() -> None:
     from rasterio.enums import ColorInterp
     from rasterio.merge import merge
 
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -186,6 +188,16 @@ def main() -> None:
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
+        tables = [read_color_table(s) for s in sources]
+        table = tables[0]
+        # Compare the colors without their alpha. A GeoTIFF does not store it: GDAL reads 0
+        # for the nodata value and 255 for the others, so rasters with the same table can
+        # differ in it. Skip black, which GDAL adds for the unused values: a table has 256
+        # colors in an 8-bit GeoTIFF and 65536 in a 16-bit one.
+        colors = [{v: c[:3] for v, c in (t or {}).items() if any(c[:3])} for t in tables]
+        if any(c != colors[0] for c in colors):
+            print("Warning: the rasters do not all have the same color table; the output has none.")
+            table = None
     finally:
         copies.close()
         for s in sources:
@@ -198,10 +210,14 @@ def main() -> None:
         compress="deflate",
     )
     with rasterio.open(output_path, "w", **profile) as dst:
+        write_color_table(dst, table)
         if filled is not None and alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
-            # for an 8-bit RGBA raster.
-            dst.colorinterp = colorinterp
+            # for an 8-bit RGBA raster. A band without a color table is not a palette.
+            dst.colorinterp = [
+                ColorInterp.gray if table is None and c == ColorInterp.palette else c
+                for c in colorinterp
+            ]
         dst.write(mosaic)
         # Without a nodata value or an alpha band, only a mask can mark the empty cells.
         # It is shared by all bands, so a cell with data in any band stays valid.

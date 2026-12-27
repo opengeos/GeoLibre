@@ -16,6 +16,7 @@ from worker_test_helpers import run_worker as _run_worker
 from worker_test_helpers import worker_result as _result
 
 from geolibre_server.workers import RESULT_MARKER
+from geolibre_server.workers.color_table import read_color_table, write_color_table
 
 np = pytest.importorskip("numpy")
 rasterio = pytest.importorskip("rasterio")
@@ -648,6 +649,248 @@ def test_the_color_storage_does_not_matter(
     np.testing.assert_array_equal(stored[0], plain[0])
     np.testing.assert_array_equal(stored[1], plain[1])
     assert stored[2:] == plain[2:]
+
+
+# --- color tables ---------------------------------------------------------------
+
+
+def _write_classes(path: Path, colors: dict, dtype: str = "uint8", bands: int = 1, **kw) -> str:
+    """Write a raster of the classes 1 to 4 with a color table, and return its path."""
+    classes = np.arange(64).reshape(8, 8) % 4 + 1
+    kw.setdefault("nodata", None)
+    _write_raster(path, np.stack([classes, np.full((8, 8), 255)][:bands]), dtype=dtype, **kw)
+    with rasterio.open(path, "r+") as ds:
+        ds.write_colormap(1, colors)
+    return str(path)
+
+
+CLASS_COLORS = {value: (value * 40, 255 - value * 40, value, 255) for value in range(1, 5)}
+
+
+@pytest.mark.parametrize("nodata", [None, 0.0])
+@pytest.mark.parametrize(("dtype", "bands"), [("uint8", 1), ("uint16", 1), ("uint8", 2)])
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("clip_extent", {"minx": 5, "miny": 45, "maxx": 55, "maxy": 95}),
+        ("clip_mask", {}),
+        ("mosaic", {}),
+        ("reproject", {"dst_crs": "EPSG:32631"}),
+        ("resample", {"resolution": 5, "resampling": "nearest"}),
+    ],
+)
+def test_the_color_table_is_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    dtype: str,
+    bands: int,
+    nodata: float | None,
+) -> None:
+    path = _write_classes(tmp_path / "in.tif", CLASS_COLORS, dtype, bands, nodata=nodata)
+    if tool == "mosaic":
+        # The alpha of a color depends on the nodata value.
+        params = {
+            "raster_2": _write_classes(
+                tmp_path / "b.tif", CLASS_COLORS, dtype, bands, nodata=None, origin=(80.0, 100.0)
+            )
+        }
+    elif tool == "clip_mask":
+        box = {**_box(5, 45, 55, 95), "crs": _crs_member("EPSG:3857")}
+        params = {"mask_path": str(_write_geojson(tmp_path / "mask.geojson", box))}
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        f"raster_tools.{tool}",
+        {"input_path": path, "output_path": str(out), **params},
+    )
+    assert "color table" not in capsys.readouterr().out
+    with rasterio.open(out) as ds:
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+        assert set(np.unique(ds.read(1))) - {0} == set(CLASS_COLORS)
+
+
+@pytest.mark.parametrize(
+    ("resampling", "warns"),
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tool", "params"), [("reproject", {"dst_crs": "EPSG:32631"}), ("resample", {"resolution": 5})]
+)
+def test_a_method_that_mixes_classes_gives_a_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tool: str,
+    params: dict,
+    resampling: str,
+    warns: bool,
+) -> None:
+    classes = _write_classes(tmp_path / "in.tif", CLASS_COLORS)
+    plain = str(_write_raster(tmp_path / "plain.tif", np.ones((8, 8))))
+    for path, expected in ((classes, warns), (plain, False)):
+        _run_worker(
+            monkeypatch,
+            f"raster_tools.{tool}",
+            {
+                "input_path": path,
+                "output_path": str(tmp_path / "out.tif"),
+                "resampling": resampling,
+                **params,
+            },
+        )
+        assert ("If its values are classes" in capsys.readouterr().out) == expected
+
+
+@pytest.mark.parametrize(
+    ("resampling", "mixes"),
+    [
+        *((name, False) for name in ("nearest", "mode", "min", "max", "med", "q1", "q3")),
+        *((name, True) for name in ("bilinear", "cubic", "average")),
+    ],
+)
+def test_a_method_without_the_warning_only_gives_values_of_the_raster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resampling: str, mixes: bool
+) -> None:
+    """Each output cell covers four cells, so the median lies between two of them."""
+    values = np.tile([[1, 40], [200, 90]], (4, 4))
+    path = _write_raster(tmp_path / "in.tif", values, dtype="uint8", nodata=None)
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {
+            "input_path": str(path),
+            "output_path": str(out),
+            "resolution": 20,
+            "resampling": resampling,
+        },
+    )
+    with rasterio.open(out) as ds:
+        assert ds.shape == (4, 4)
+        assert (set(np.unique(ds.read(1))) <= {1, 40, 90, 200}) != mixes
+
+
+@pytest.mark.parametrize(("driver", "keeps"), [("HFA", True), ("GTiff", False)])
+def test_a_geotiff_of_signed_values_cannot_have_a_color_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], driver: str, keeps: bool
+) -> None:
+    path = tmp_path / "out"
+    with rasterio.open(
+        path,
+        "w",
+        driver=driver,
+        height=8,
+        width=8,
+        count=1,
+        dtype="int16",
+        crs="EPSG:3857",
+        transform=from_origin(0, 100, 10, 10),
+    ) as ds:
+        write_color_table(ds, CLASS_COLORS)
+        ds.write(np.ones((1, 8, 8), dtype="int16"))
+    warned = "a GeoTIFF of type int16 cannot have a color table" in capsys.readouterr().out
+    assert warned != keeps
+    with rasterio.open(path) as ds:
+        table = read_color_table(ds)
+    assert (table is not None and table[3] == CLASS_COLORS[3]) == keeps
+
+
+def test_a_palette_band_without_a_color_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GDAL can mark a band as a palette and store no color table, as here with 3 bands."""
+    path = _write_raster(tmp_path / "in.tif", np.ones((3, 8, 8)), dtype="uint8", nodata=None)
+    with rasterio.open(path, "r+") as ds:
+        ds.write_colormap(1, CLASS_COLORS)
+    with rasterio.open(path) as ds:
+        if ds.colorinterp[0] != ColorInterp.palette:
+            pytest.skip("this GDAL version does not mark the band")
+        with pytest.raises(ValueError):
+            ds.colormap(1)
+        assert read_color_table(ds) is None
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.resample",
+        {"input_path": str(path), "output_path": str(out), "resolution": 5},
+    )
+    with rasterio.open(out) as ds:
+        assert (ds.read() == 1).all()
+
+
+def test_mosaic_keeps_a_color_table_next_to_an_alpha_band(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = []
+    for x in (0.0, 80.0):
+        paths.append(_write_classes(tmp_path / f"{x}.tif", CLASS_COLORS, bands=2, origin=(x, 100)))
+        with rasterio.open(paths[-1], "r+") as ds:
+            ds.colorinterp = [ColorInterp.palette, ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[0], "raster_2": paths[1], "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.palette, ColorInterp.alpha)
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
+@pytest.mark.parametrize("dtypes", [("uint8", "uint16"), ("uint16", "uint8")])
+def test_mosaic_keeps_the_same_colors_of_8_bit_and_16_bit_rasters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtypes: tuple[str, str]
+) -> None:
+    """GDAL fills the color table up to 256 or 65536 colors, depending on the type."""
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, dtypes[0])
+    b = _write_classes(tmp_path / "b.tif", CLASS_COLORS, dtypes[1], origin=(80.0, 100.0))
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": b, "output_path": str(out)},
+    )
+    with rasterio.open(out) as ds:
+        table = ds.colormap(1)
+        assert {value: table[value] for value in CLASS_COLORS} == CLASS_COLORS
+
+
+@pytest.mark.parametrize("bands", [1, 2])
+@pytest.mark.parametrize("second", ["other colors", "no colors"])
+def test_mosaic_of_rasters_with_different_color_tables_has_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second: str,
+    bands: int,
+) -> None:
+    a = _write_classes(tmp_path / "a.tif", CLASS_COLORS, bands=bands)
+    b = tmp_path / "b.tif"
+    if second == "no colors":
+        _write_raster(b, np.ones((bands, 8, 8)), dtype="uint8", nodata=None)
+    else:
+        _write_classes(b, {**CLASS_COLORS, 3: (9, 9, 9, 255)}, bands=bands)
+    if bands == 2:
+        for path in (a, b):
+            with rasterio.open(path, "r+") as ds:
+                ds.colorinterp = [ds.colorinterp[0], ColorInterp.alpha]
+    out = tmp_path / "out.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": str(b), "output_path": str(out)},
+    )
+    assert "do not all have the same color table" in capsys.readouterr().out
+    with rasterio.open(out) as ds:
+        assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)[:bands]
 
 
 # --- mosaic ---------------------------------------------------------------------

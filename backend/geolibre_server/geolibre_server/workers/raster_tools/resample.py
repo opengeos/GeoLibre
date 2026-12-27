@@ -13,6 +13,12 @@ def main() -> None:
     from rasterio.vrt import WarpedVRT
     from rasterio.warp import Resampling, reproject
 
+    from geolibre_server.workers.color_table import (
+        read_color_table,
+        warn_about_mixed_classes,
+        write_color_table,
+    )
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -42,7 +48,10 @@ def main() -> None:
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         profile.update(transform=transform, width=width, height=height, compress="deflate")
+        table = read_color_table(src)
+        warn_about_mixed_classes(table, resampling_name)
         with rasterio.open(output_path, "w", **profile) as dst:
+            write_color_table(dst, table)
             if src.nodata is None and ColorInterp.alpha not in src.colorinterp:
                 # Stream data and warp validity mask block-by-block via WarpedVRT
                 # so memory stays bounded on large rasters and validity matches

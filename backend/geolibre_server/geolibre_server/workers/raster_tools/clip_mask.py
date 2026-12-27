@@ -11,6 +11,8 @@ def main() -> None:
     from rasterio.mask import mask as rio_mask
     from rasterio.warp import transform_geom
 
+    from geolibre_server.workers.color_table import read_color_table, write_color_table
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -82,6 +84,7 @@ def main() -> None:
             compress="deflate",
         )
         with rasterio.open(output_path, "w", **profile) as dst:
+            write_color_table(dst, read_color_table(src))
             dst.write(out_image)
             if src.nodata is None:
                 valid_mask = (~np.any(np.ma.getmaskarray(out_masked), axis=0)).astype("uint8") * 255
