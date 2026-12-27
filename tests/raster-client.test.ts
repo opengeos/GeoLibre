@@ -190,6 +190,44 @@ describe("raster-client compute", () => {
     assert.ok(Math.abs(shade - hillshade(ground, {}).bands[0][4]) < 0.01);
   });
 
+  it("uses the latitude of each row in a tall raster", () => {
+    // 70 N to 70 S in 20 degree rows, rising 1000 km per 10 degrees eastwards.
+    // The middle row is the equator, so one latitude for all rows would not
+    // correct anything here.
+    const lats = [60, 40, 20, 0, -20, -40, -60];
+    const band = lats.flatMap(() => [0, 1e6, 2e6]);
+    const grade = (lat: number) => (1e6 / (10 * 111320 * Math.cos((lat * Math.PI) / 180))) * 100;
+    const degrees = { resX: 10, resY: 20, originY: 70 };
+    for (const [name, grid] of Object.entries({
+      "north-up": degrees,
+      "south-up": { ...degrees, originY: -70, flipY: true },
+    })) {
+      const out = slope(makeRaster([band], 3, 7, grid), { units: "percent" });
+      lats.forEach((lat, row) => {
+        // The outer rows have no complete window.
+        if (row === 0 || row === 6) return;
+        const actual = out.bands[0][row * 3 + 1];
+        assert.ok(Math.abs(actual - grade(lat)) < 1e-3, `${name}, ${lat}: ${actual}`);
+      });
+    }
+
+    // The same in Web Mercator: 100 km rows, rising half a map metre per metre.
+    const height = 161;
+    const res = 1e5;
+    const ramp = Array.from({ length: height }, () => [0, res / 2, res]).flat();
+    const mercator = makeRaster([ramp], 3, height, {
+      resX: res,
+      resY: res,
+      originY: (height / 2) * res,
+      geoKeys: { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: 3857 },
+    });
+    const out = slope(mercator, { units: "percent" }).bands[0];
+    for (const row of [1, 40, 80, 120, 159]) {
+      const expected = 50 * Math.cosh(((80 - row) * res) / 6378137);
+      assert.ok(Math.abs(out[row * 3 + 1] - expected) < 1e-3, `row ${row}`);
+    }
+  });
+
   it("scales Web Mercator gradients to the active body", () => {
     // The map's metres are the Earth's, so a lunar cell is 1737.4 / 6378.137 as
     // long on the ground, and a UTM cell is not rescaled.

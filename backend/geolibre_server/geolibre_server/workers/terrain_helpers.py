@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
+
 # Metres per degree of latitude on WGS84. Mirrors METERS_PER_DEGREE_LAT and
 # gradientResolutions() in packages/processing/src/raster-client.ts.
 METERS_PER_DEGREE_LAT = 111320.0
@@ -41,39 +43,61 @@ def is_web_mercator(crs: Any) -> bool:
     )
 
 
-def terrain_cell_size_m(src: Any) -> tuple[float, float]:
+def terrain_cell_size_m(src: Any) -> tuple[np.ndarray, np.ndarray]:
     """Return ``(xres, yres)`` in horizontal units suitable for terrain gradients.
 
     For geographic CRSs, converts angular pixel spacing (degrees, grads,
     radians, etc. via ``CRS.units_factor``) to metres using the gdaldem
-    latitude convention and a ``cos(mid_lat)`` correction on the east-west
+    latitude convention and a ``cos(lat)`` correction on the east-west
     spacing. Web Mercator spacing is ``1 / cos(lat)`` times as long as on the
-    ground, so it is scaled back at the middle latitude. Other projected and
-    CRS-less rasters return ``src.res`` unchanged.
+    ground, so it is scaled back. Other projected and CRS-less rasters return
+    ``src.res`` unchanged.
 
-    One latitude stands for the whole raster, so gradients drift towards the
-    northern and southern edges of a raster that is many degrees tall.
+    Args:
+        src: The open rasterio dataset.
+
+    Returns:
+        Two arrays of shape ``(height, 1)``: every row has its own latitude, and
+        the arrays broadcast over the columns.
+
+    Raises:
+        ValueError: If the angular unit of a geographic CRS is not usable.
     """
-    xres, yres = src.res
     crs = src.crs
-    if crs is None:
-        return float(xres), float(yres)
-    if not crs.is_geographic:
-        if not is_web_mercator(crs):
-            return float(xres), float(yres)
-        # cos(lat) is 1 / cosh(y / R) here.
-        mid_y = (src.bounds.bottom + src.bounds.top) / 2.0
-        ground_scale = 1.0 / math.cosh(mid_y / WEB_MERCATOR_RADIUS)
-        return float(xres) * ground_scale, float(yres) * ground_scale
+    deg_per_unit = None
+    if crs is not None and crs.is_geographic:
+        unit_name, rad_per_unit = crs.units_factor
+        if rad_per_unit is None or not math.isfinite(rad_per_unit) or rad_per_unit <= 0:
+            raise ValueError(
+                f"Unsupported geographic angular unit ({unit_name!r}, factor={rad_per_unit!r})."
+            )
+        deg_per_unit = math.degrees(float(rad_per_unit))
 
-    unit_name, rad_per_unit = crs.units_factor
-    if rad_per_unit is None or not math.isfinite(rad_per_unit) or rad_per_unit <= 0:
-        raise ValueError(
-            f"Unsupported geographic angular unit ({unit_name!r}, factor={rad_per_unit!r})."
-        )
-    rad = float(rad_per_unit)
-    deg_per_unit = math.degrees(rad)
-    mid_lat_rad = ((src.bounds.bottom + src.bounds.top) / 2.0) * rad
-    lon_scale = max(math.cos(mid_lat_rad), 1e-4)
+    xres, yres = (np.full((src.height, 1), float(res)) for res in src.res)
+    if crs is None or (deg_per_unit is None and not is_web_mercator(crs)):
+        return xres, yres
+
+    # The middle of each row, which also holds for south-up and rotated rasters.
+    rows = np.arange(src.height)[:, None] + 0.5
+    y = src.transform.f + src.transform.d * src.width / 2.0 + src.transform.e * rows
+    if deg_per_unit is None:
+        # cos(lat) is 1 / cosh(y / R) here.
+        ground_scale = 1.0 / np.cosh(y / WEB_MERCATOR_RADIUS)
+        return xres * ground_scale, yres * ground_scale
+    lon_scale = np.maximum(np.cos(np.radians(y * deg_per_unit)), 1e-4)
     scale_y = deg_per_unit * METERS_PER_DEGREE_LAT
-    return float(xres) * scale_y * lon_scale, float(yres) * scale_y
+    return xres * scale_y * lon_scale, yres * scale_y
+
+
+def terrain_gradients(
+    elev: np.ndarray, xres: np.ndarray, yres: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(dy, dx)``, the rise per metre along the rows and the columns.
+
+    Args:
+        elev: The elevations.
+        xres: The cell widths from :func:`terrain_cell_size_m`.
+        yres: The cell heights from :func:`terrain_cell_size_m`.
+    """
+    dy, dx = np.gradient(elev)
+    return dy / yres, dx / xres

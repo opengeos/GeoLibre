@@ -8,7 +8,7 @@ def main() -> None:
     import numpy as np
     import rasterio
 
-    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m
+    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m, terrain_gradients
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -26,7 +26,7 @@ def main() -> None:
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))
     elev = np.ma.filled(elev, np.nan) * z_factor
-    dy, dx = np.gradient(elev, yres, xres)
+    dy, dx = terrain_gradients(elev, xres, yres)
     rise_run = np.sqrt(dx * dx + dy * dy)
     if units == "percent":
         out = rise_run * 100.0
