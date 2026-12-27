@@ -632,16 +632,25 @@ test("Export script saves the search the panel describes", async ({ page }) => {
   await menu.selectOption("python");
   const script = await python;
   expect(script.suggestedFilename()).toBe("stac-search.py");
-  const text = await readFile((await script.path()) ?? "", "utf8");
+  const scriptPath = await script.path();
+  expect(scriptPath).toBeTruthy();
+  const text = await readFile(scriptPath as string, "utf8");
   expect(text).toContain("from pystac_client import Client");
   expect(text).toContain('CATALOG_URL = "https://api.stac.test/v1"');
   expect(text).toContain("max_items=");
   expect(text).toContain('filter_lang="cql2-json"');
   await expect(page.getByText("Saved the search as stac-search.py.")).toBeVisible();
 
+  // A control changed after the search does not change what is exported: the results on screen
+  // came from the search as it was.
+  await page.getByRole("checkbox", { name: /Max cloud/ }).uncheck();
   const bash = page.waitForEvent("download");
   await menu.selectOption("bash");
-  expect((await bash).suggestedFilename()).toBe("stac-search.sh");
+  const shell = await bash;
+  expect(shell.suggestedFilename()).toBe("stac-search.sh");
+  const shellPath = await shell.path();
+  expect(shellPath).toBeTruthy();
+  expect(await readFile(shellPath as string, "utf8")).toContain("cql2-json");
 });
 
 test("the buffer and cloud cover limits are checkboxes that unlock a number", async ({ page }) => {

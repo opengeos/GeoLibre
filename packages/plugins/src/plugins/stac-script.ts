@@ -106,7 +106,10 @@ function shellWord(text: string): string {
 function pythonLines(url: string, body: Record<string, unknown>, signed: boolean): string[] {
   const arguments_: string[] = [];
   for (const [key, value] of Object.entries(body)) {
-    const name = PYSTAC_ARGUMENTS[key];
+    // Own keys only: "constructor" or "__proto__" typed as a parameter must be refused too.
+    const name = Object.prototype.hasOwnProperty.call(PYSTAC_ARGUMENTS, key)
+      ? PYSTAC_ARGUMENTS[key]
+      : undefined;
     if (!name) {
       throw new LocalizedError(
         "stacScript.errors.unsupportedField",
@@ -265,7 +268,7 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
     `  -X POST ${shellWord(searchUrl)} \\`,
     "  -H 'Content-Type: application/json' \\",
     "  -H 'Accept: application/geo+json, application/json' \\",
-    `  --data @- <<'${delimiter}'`,
+    `  --data-binary @- <<'${delimiter}'`,
     json,
     delimiter,
     "",
@@ -278,6 +281,8 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
  * @param connection - The catalog being searched; it must be a STAC API with a search endpoint.
  * @param options - The search the panel's controls describe.
  * @param kind - The kind of script to write.
+ * @param request - The body the server answered, when it is known and not the first form; by
+ *   default the first form the options describe.
  * @returns The script and a name for its file.
  * @throws A {@link LocalizedError} when the search cannot be written as a script: a static
  *   catalog (it has no search), an address that carries a login, text that reads differently from
@@ -287,6 +292,7 @@ export function buildStacScript(
   connection: Pick<StacConnection, "url" | "isApi" | "searchUrl">,
   options: StacSearchOptions,
   kind: StacScriptKind,
+  request?: Record<string, unknown>,
 ): StacScript {
   const { searchUrl } = connection;
   if (!connection.isApi || !searchUrl) {
@@ -301,7 +307,7 @@ export function buildStacScript(
       "The catalog address carries a password, token or key. A script would share it, so none is written.",
     );
   }
-  const body = stacSearchRequest(options);
+  const body = request ?? stacSearchRequest(options);
   const signed = isPlanetaryComputer(connection.url, searchUrl);
   let text: string;
   let fileName: string;

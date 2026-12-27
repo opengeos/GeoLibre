@@ -170,6 +170,12 @@ export interface StacSearchOptions {
   limit?: number;
   next?: StacNextPage;
   signal?: AbortSignal;
+  /**
+   * Called with the request body of the first page once the server has answered it. A server that
+   * refuses the first form is asked again with a simpler one, so this is the form that worked,
+   * which is what an exported script should repeat.
+   */
+  onRequest?: (body: Record<string, unknown>) => void;
 }
 
 export interface StacNextPage {
@@ -853,6 +859,7 @@ export async function searchStacApi(
       fetcher,
     );
     const result = parseItems(raw, href);
+    if (!page) options.onRequest?.(payload);
     // The next link is followed the way this page was asked for.
     if (result.next && method === "POST") result.next.request = payload;
     return result;

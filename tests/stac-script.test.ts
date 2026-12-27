@@ -196,6 +196,23 @@ describe("buildStacScript", () => {
     assert.equal(notebook.cells[1].source[0], "%pip install -q pystac-client planetary-computer");
   });
 
+  it("refuses a Python field named like an inherited property", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      const additional = JSON.parse(`{"${name}": 1}`) as Record<string, unknown>;
+      const odd = { ...SEARCH, additional };
+      assert.throws(() => buildStacScript(API, odd, "python"), /cannot carry/, name);
+    }
+  });
+
+  it("writes the body the server answered, when it is not the first form", () => {
+    const plain = { collections: ["sentinel-2-l2a"], limit: 25 };
+    const { text } = buildStacScript(API, SEARCH, "bash", plain);
+    assert.deepEqual(bashBody(text), plain);
+    assert.match(text, /--data-binary @-/);
+    const python = buildStacScript(API, SEARCH, "python", plain).text;
+    assert.doesNotMatch(python, /filter_lang|sortby/);
+  });
+
   it("refuses a Python field the client cannot carry, but not in bash", () => {
     const odd = { ...SEARCH, additional: { token: "next:abc" } };
     assert.throws(() => buildStacScript(API, odd, "python"), /"token".*cannot carry/);

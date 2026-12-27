@@ -54,6 +54,7 @@ import {
   type StacIndexCatalog,
   type StacItem,
   type StacNextPage,
+  type StacSearchOptions,
   type StacSearchResult,
   type StacSearchCursor,
   type ZarrTargetCheck,
@@ -2213,6 +2214,11 @@ function buildPanel(container: HTMLElement): () => void {
   let disposed = false;
   /** Every result loaded, in the order the server gave them; `allItems` is this, sorted. */
   let fetchedItems: StacItem[] = [];
+  /**
+   * The search that produced the results on screen, and the body the server answered. An export
+   * writes this rather than the controls, which may have changed since.
+   */
+  let lastSearch: { options: StacSearchOptions; request?: Record<string, unknown> } | undefined;
   /** What a search was run with, kept for its later pages so the list never mixes criteria. */
   let pageCriteria: {
     maxCloudCover?: number;
@@ -2519,6 +2525,7 @@ function buildPanel(container: HTMLElement): () => void {
     searchGeneration += 1;
     allItems = [];
     fetchedItems = [];
+    lastSearch = undefined;
     nextPage = undefined;
     searchCursor = undefined;
     results.innerHTML = "";
@@ -2983,14 +2990,24 @@ function buildPanel(container: HTMLElement): () => void {
       walking?.abort();
       walking = new AbortController();
       const reading = AbortSignal.any([walking.signal, controller.signal]);
-      const options = { ...searchOptions, signal: reading };
+      let request: Record<string, unknown> | undefined;
+      const options = {
+        ...searchOptions,
+        signal: reading,
+        onRequest: (body: Record<string, unknown>) => {
+          request = body;
+        },
+      };
       const response = connection.isApi
         ? await searchStacApi(connection, options)
         : await searchStaticStac(connection, options);
       if (search !== searchGeneration) return;
       // Checked here as well as asked of the server: some accept a cloud filter and ignore it.
       const arrived = withinCloudCover(response.items, maxCloudCover);
-      if (!append) pageCriteria = criteria;
+      if (!append) {
+        pageCriteria = criteria;
+        lastSearch = { options: searchOptions, request };
+      }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
       // a server that ignored the sort still gives the order asked for.
@@ -3059,6 +3076,8 @@ function buildPanel(container: HTMLElement): () => void {
       releaseFilter.wrap.style.display =
         browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
+      // Only an API has a search to write down. The menu sits in the results bar, which stays
+      // hidden until a search has results, so it shows after one.
       exportSelect.hidden = !connection.isApi;
       renderSection.hidden = false;
       clearSearchResults(false);
@@ -3118,7 +3137,13 @@ function buildPanel(container: HTMLElement): () => void {
     exportSelect.value = "";
     if (!connection || !isStacScriptKind(kind)) return;
     try {
-      const script = buildStacScript(connection, controlSearch(false).options, kind);
+      const last = lastSearch;
+      const script = buildStacScript(
+        connection,
+        last?.options ?? controlSearch(false).options,
+        kind,
+        last?.request,
+      );
       const saved = await saveBinaryFileWithHost(
         appRef,
         script.fileName,
