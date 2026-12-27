@@ -108,8 +108,10 @@ def main() -> None:
         )
         profile = sources[0].profile.copy()
     finally:
+        # A grid is the source itself unless it had to be turned north-up.
         for s in (*grids, *sources):
-            s.close()
+            if not s.closed:
+                s.close()
 
     profile.update(
         height=mosaic.shape[1],

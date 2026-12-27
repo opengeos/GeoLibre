@@ -652,10 +652,9 @@ def _relay(path: Path, out: Path, south_up: bool, east_to_west: bool) -> Path:
             f + e * src.height if south_up else f,
         )
         flip = np.s_[:: -1 if south_up else 1, :: -1 if east_to_west else 1]
-        has_mask = src.nodata is None
         with rasterio.open(out, "w", **{**src.profile, "transform": transform}) as dst:
             dst.write(src.read()[(slice(None), *flip)])
-            if has_mask:
+            if src.nodata is None:
                 dst.write_mask(src.dataset_mask()[flip])
     return out
 
@@ -703,6 +702,9 @@ def test_the_order_of_rows_and_cols_does_not_matter(
         with rasterio.open(north_up, "r+") as ds:
             ds.write_mask(np.arange(48).reshape(8, 6) != 35)
     relaid = _relay(north_up, tmp_path / "relaid.tif", south_up, east_to_west)
+    with rasterio.open(relaid) as ds:
+        assert (ds.transform.e > 0, ds.transform.a < 0) == (south_up, east_to_west)
+    assert _cells(relaid) == _cells(north_up)
     results = []
     for path in (north_up, relaid):
         out = tmp_path / f"out_{path.name}"
