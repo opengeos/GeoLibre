@@ -172,4 +172,14 @@ describe("writeShapefile", () => {
     });
     assert.deepEqual(out.features[0].properties, { field: "Дуб", field1: 12, gr__e: "XL", _id: 7 });
   });
+
+  it("lets a column with an ASCII name keep it", () => {
+    const properties = { порода: "Дуб", größe: "XL", field: "north", field1: 3, gr__e: 5, _: 1 };
+    const out = roundTrip({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", geometry: { type: "Point", coordinates: [1, 2] }, properties }],
+    });
+    const { порода, größe, ...ascii } = properties;
+    assert.deepEqual(out.features[0].properties, { field2: порода, gr__e1: größe, ...ascii });
+  });
 });

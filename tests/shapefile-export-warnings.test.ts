@@ -58,10 +58,14 @@ describe("shapefileFieldWarnings", () => {
     assert.ok(warnings.some((w) => /duplicate field names/.test(w)));
   });
 
-  it("detects names without ASCII letters that all become 'field'", () => {
-    const warnings = shapefileFieldWarnings(fc([{ порода: "Дуб", высота_м: 12 }]));
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /duplicate field names: порода, высота_м/);
+  it("tells the names that the writer gives to non-ASCII fields", () => {
+    const warnings = shapefileFieldWarnings(
+      fc([{ порода: "Дуб", состояние_дерева: "ok", größe: "XL", field: "north" }]),
+    );
+    assert.deepEqual(warnings, [
+      "Shapefile field names are ASCII only, so these are renamed: " +
+        "порода → field1, состояние_дерева → field2, größe → gr__e",
+    ]);
   });
 
   it("warns when geometry families are mixed (extra families dropped)", () => {

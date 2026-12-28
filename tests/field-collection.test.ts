@@ -50,6 +50,8 @@ describe("slugifyKey", () => {
   it("gives one key for the same word however it is encoded or capitalized", () => {
     assert.equal(slugifyKey("Größe".normalize("NFD")), "größe");
     assert.equal(slugifyKey("İSİM"), "isim");
+    // "İ" with a dot below, composed and decomposed.
+    assert.equal(slugifyKey("\u0130\u0323"), slugifyKey("I\u0323\u0307"));
   });
 
   it("ignores the invisible mark that many emoji end in", () => {

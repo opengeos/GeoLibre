@@ -217,6 +217,7 @@ const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
  */
 export function slugifyKey(label: string, taken: Iterable<string> = []): string {
   const text = label
+    .normalize("NFC")
     .toLowerCase()
     // The Turkish "İ" lowercases to "i" plus a combining dot.
     .replace(/i\u0307/g, "i")
