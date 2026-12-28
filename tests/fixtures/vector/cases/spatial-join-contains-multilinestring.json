@@ -1,0 +1,141 @@
+{
+  "name": "spatial-join-contains-multilinestring",
+  "tool": "spatial-join",
+  "description": "A line of several parts contains the points and lines on it, but not a point at one of its ends.",
+  "input": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "line 1"
+        },
+        "geometry": {
+          "type": "MultiLineString",
+          "coordinates": [
+            [
+              [0, 0],
+              [2, 0],
+              [4, 0]
+            ],
+            [
+              [5, 0],
+              [5, 5]
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "overlay": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "a"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [2, 0]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "b"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [0, 0]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "c"
+        },
+        "geometry": {
+          "type": "Point",
+          "coordinates": [5, 2]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "d"
+        },
+        "geometry": {
+          "type": "MultiPoint",
+          "coordinates": [
+            [1, 0],
+            [5, 3]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "e"
+        },
+        "geometry": {
+          "type": "MultiLineString",
+          "coordinates": [
+            [
+              [1, 0],
+              [3, 0]
+            ],
+            [
+              [5, 1],
+              [5, 4]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "stop": "f"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+              [0, 0]
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "parameters": {
+    "predicate": "contains",
+    "how": "inner"
+  },
+  "expect": {
+    "featureCount": 4,
+    "properties": [
+      {
+        "name": "line 1",
+        "stop": "a"
+      },
+      {
+        "name": "line 1",
+        "stop": "c"
+      },
+      {
+        "name": "line 1",
+        "stop": "d"
+      },
+      {
+        "name": "line 1",
+        "stop": "e"
+      }
+    ],
+    "tolerance": 1e-9
+  }
+}
