@@ -22,6 +22,7 @@ import {
   Crosshair,
   Earth,
   Eye,
+  Grid3x3,
   LayoutGrid,
   Link2,
   Lock,
@@ -89,6 +90,8 @@ interface ViewMenuProps {
   onResetPitchBearing: () => void;
   /** Open the dialog for typing an exact camera (center/zoom/pitch/bearing). */
   onSetView: () => void;
+  /** Open the dialog that splits a layer into one small map per value. */
+  onSmallMultiples: () => void;
   /** Open the current map view in Google Earth in the system browser. */
   onViewInGoogleEarth: () => void;
   /** Open the current map view in Google Maps in the system browser. */
@@ -112,6 +115,7 @@ export function ViewMenu({
   onResetPitch,
   onResetPitchBearing,
   onSetView,
+  onSmallMultiples,
   onViewInGoogleEarth,
   onViewInGoogleMaps,
   onZoomIn,
@@ -341,6 +345,11 @@ export function ViewMenu({
                   </DropdownMenuRadioItem>
                 )}
               </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={onSmallMultiples}>
+                <Grid3x3 className="me-2 h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-nowrap">{t("toolbar.item.smallMultiples")}</span>
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuCheckboxItem
                 checked={mapLayout.syncView}

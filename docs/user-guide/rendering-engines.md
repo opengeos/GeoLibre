@@ -30,13 +30,16 @@ Open **View → Split View** to create a multi-map layout. Use the rendering-eng
 menu in a pane to choose any of the four engines for that pane. Panes can share
 the primary camera or keep independent views, which makes it possible to compare
 2D and 3D renderings, basemaps, or engine behavior side by side. Each pane's
-engine choice and view state are saved with the project.
+engine choice and view state are saved with the project. To compare the values of
+one layer instead, such as land-use classes or years, see
+[Small multiples](styling.md#small-multiples).
 
 A pane's **Layers** menu picks which project layers it shows, including COG and
 other GeoTIFF layers, so two rasters (a surface model and a terrain model, for
 example) can be compared side by side. A few layer types that a plugin control
 draws, such as Zarr, 3D Tiles and COGs added from the STAC catalogs panel, are
-marked **Main map only** in MapLibre panes.
+marked **Main map only** in MapLibre panes. A layer in **3D (Z values)** mode is
+drawn flat there.
 
 ## Credentials
 

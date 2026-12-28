@@ -842,10 +842,8 @@ function finishHistoryStep(before: AppState): void {
     for (const id of Object.keys(pane.layerVisibility)) {
       if (!layerIds.has(id)) danglingPaneIds.add(id);
     }
-    if (pane.layerStyles) {
-      for (const id of Object.keys(pane.layerStyles)) {
-        if (!layerIds.has(id)) danglingPaneIds.add(id);
-      }
+    for (const id of Object.keys({ ...pane.layerStyles, ...pane.layerFilters })) {
+      if (!layerIds.has(id)) danglingPaneIds.add(id);
     }
   }
   const secondaryMapViews = scrubSecondaryPaneLayerVisibility(s.secondaryMapViews, danglingPaneIds);

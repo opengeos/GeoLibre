@@ -37,6 +37,7 @@ import {
   RecordVideoDialog,
   SetViewDialog,
   ShareProjectDialog,
+  SmallMultiplesDialog,
 } from "./LazyDialogs";
 import { OsmPbfDialogs } from "./OsmPbfDialogs";
 import { ProjectFileDialogs } from "./ProjectFileDialogs";
@@ -185,6 +186,14 @@ export function ToolbarDialogsHost({
           open={dialogs.setViewOpen}
           onOpenChange={dialogs.setSetViewOpen}
           mapControllerRef={mapControllerRef}
+        />
+      </LazyDialogMount>
+      <LazyDialogMount open={dialogs.smallMultiplesOpen}>
+        <SmallMultiplesDialog
+          open={dialogs.smallMultiplesOpen}
+          onOpenChange={dialogs.setSmallMultiplesOpen}
+          mapControllerRef={mapControllerRef}
+          mapReadyGeneration={mapReadyGeneration}
         />
       </LazyDialogMount>
       <LazyDialogMount open={loadEditorFeaturesOpen}>

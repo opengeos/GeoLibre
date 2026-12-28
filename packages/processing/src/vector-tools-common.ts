@@ -3,8 +3,6 @@
 import bbox from "@turf/bbox";
 import union from "@turf/union";
 import booleanIntersects from "@turf/boolean-intersects";
-import booleanContains from "@turf/boolean-contains";
-import booleanWithin from "@turf/boolean-within";
 import { featureCollection } from "@turf/helpers";
 import type {
   BBox,
@@ -27,6 +25,7 @@ import {
   resolveLayerVectorSource,
   type LayerVectorSource,
 } from "./geoarrow-input";
+import { geometryContains, type ShapeCache } from "./contains";
 import type { GeometryFamily, ProcessingContext } from "./types";
 
 /** Upper bound on input×overlay pairs for the main-thread pairwise loops. */
@@ -449,12 +448,19 @@ export type SpatialPredicate = "intersects" | "within" | "contains";
 /**
  * Raw predicate test, mirroring GeoPandas `sjoin(predicate=...)` semantics (the
  * relationship reads left→right): `within` is "input within join", `contains`
- * is "input contains join". Throws on geometries Turf cannot evaluate (e.g. a
- * GeometryCollection).
+ * is "input contains join". Throws on geometries that cannot be evaluated (e.g.
+ * a GeometryCollection for `within` and `contains`).
+ *
+ * @param cache - One per run, so that `within` and `contains` index each geometry once.
  */
-export function rawPredicate(input: Feature, join: Feature, predicate: SpatialPredicate): boolean {
-  if (predicate === "within") return booleanWithin(input, join);
-  if (predicate === "contains") return booleanContains(input, join);
+export function rawPredicate(
+  input: Feature,
+  join: Feature,
+  predicate: SpatialPredicate,
+  cache?: ShapeCache,
+): boolean {
+  if (predicate === "within") return geometryContains(join.geometry, input.geometry, cache);
+  if (predicate === "contains") return geometryContains(input.geometry, join.geometry, cache);
   return booleanIntersects(input, join);
 }
 

@@ -250,14 +250,19 @@ export const CesiumCanvas = memo(function CesiumCanvas({
       ? undefined
       : s.secondaryMapViews.find((p) => p.id === viewId)?.layerStyles,
   );
+  const layerFilters = useAppStore((s) =>
+    viewId === undefined
+      ? undefined
+      : s.secondaryMapViews.find((p) => p.id === viewId)?.layerFilters,
+  );
   const paneLayers = useMemo<GeoLibreLayer[]>(() => {
     const withOverrides = applySecondaryPaneOverrides(
       layers,
-      layerVisibility ? { layerVisibility, layerStyles } : undefined,
+      layerVisibility ? { layerVisibility, layerStyles, layerFilters } : undefined,
       syncLayers,
     );
     return applyGroupEffects(withOverrides, layerGroups);
-  }, [layers, layerVisibility, layerStyles, syncLayers, layerGroups]);
+  }, [layers, layerVisibility, layerStyles, layerFilters, syncLayers, layerGroups]);
   // Read the latest layers from the mount effect's initial sync without making
   // that dependency-free effect re-run.
   const paneLayersRef = useRef(paneLayers);

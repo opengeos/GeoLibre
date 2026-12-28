@@ -72,7 +72,12 @@ def test_remove_layer_scrubs_bookmarks_storymap_and_secondary_views():
         on_exit=[{"layer": layer_a, "opacity": 0.0}],
     )
     project["secondaryMapViews"] = [
-        {"id": "pane-1", "layerVisibility": {layer_a: True, layer_b: False}}
+        {
+            "id": "pane-1",
+            "layerVisibility": {layer_a: True, layer_b: False},
+            "layerStyles": {layer_a: {"opacity": 0.5}, layer_b: {"opacity": 1.0}},
+            "layerFilters": {layer_a: [], layer_b: []},
+        }
     ]
 
     authoring.remove_layer(project, layer_a)
@@ -82,6 +87,8 @@ def test_remove_layer_scrubs_bookmarks_storymap_and_secondary_views():
     assert [e["layerId"] for e in chapter["onChapterEnter"]] == [layer_b]
     assert chapter["onChapterExit"] == []
     assert project["secondaryMapViews"][0]["layerVisibility"] == {layer_b: False}
+    assert project["secondaryMapViews"][0]["layerStyles"] == {layer_b: {"opacity": 1.0}}
+    assert project["secondaryMapViews"][0]["layerFilters"] == {layer_b: []}
 
 
 def test_non_finite_numeric_values_are_rejected():
