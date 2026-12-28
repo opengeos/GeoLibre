@@ -242,6 +242,9 @@ function pointsInside(polygon: Shape): Point[] {
  * True when no point of `b` is outside `a` and their interiors meet, which is
  * what GEOS, and so GeoPandas in the sidecar, calls "a contains b".
  *
+ * The parts of a valid MultiPolygon touch only in single points. Where two
+ * parts of an invalid one share an edge, that edge counts as boundary.
+ *
  * @param cache - Pass one per run to index each geometry only once.
  * @throws For a GeometryCollection and for coordinates that are not numbers.
  */
