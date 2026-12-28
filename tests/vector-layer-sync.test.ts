@@ -1746,6 +1746,42 @@ describe("syncVectorLayersToStore and the undo history", () => {
     assert.equal(layer().geojson, exported);
   });
 
+  it("keeps the first features on the globe when they come with a panel edit", () => {
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    const exported: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry }],
+    };
+    let drawn: FeatureCollection | undefined;
+    setVectorGeometryReader(control, () => drawn);
+    open(createVectorStoreLayer(infos[0]!));
+
+    // One sync reports both, as after a restore during which it was suspended.
+    drawn = exported;
+    report({ featureCount: 1, opacity: 0.5 });
+    assert.equal(layer().opacity, 0.5);
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().opacity, 1);
+    assert.equal(layer().geojson, exported);
+    assert.equal(layer().metadata.featureCount, 1);
+  });
+
+  it("describes the reloaded data after an undo when the globe holds no features", () => {
+    // A layer too large for the globe stays without them.
+    setVectorGeometryReader(control, () => undefined);
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+    report({ featureCount: 300, bbox: reloaded.bbox });
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().metadata.featureCount, 300);
+    assert.deepEqual(layer().metadata.bounds, reloaded.bbox);
+  });
+
   it("records a reload that fills a layer the globe has loaded without features", () => {
     const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
     let drawn = empty;

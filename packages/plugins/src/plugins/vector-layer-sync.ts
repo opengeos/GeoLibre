@@ -523,12 +523,15 @@ function onlyControlDataChanged(
  */
 function keepControlDataMetadata(): void {
   const control = syncedControl;
-  // A layer with a geometry reader draws the features that the step restored.
-  if (!control || geometryReaders.has(control)) return;
+  if (!control) return;
+  const drawsFromStore = geometryReaders.has(control);
   const infos = new Map(control.getLayers().map((info) => [info.id, info]));
   for (const layer of useAppStore.getState().layers) {
     const info = infos.get(layer.id);
     if (!info || !isVectorControlStoreLayer(layer)) continue;
+    // Such a layer draws the features that the step restored, and the restored
+    // metadata describes them.
+    if (drawsFromStore && hasLayerVectorData(layer)) continue;
     const metadata = withControlDataMetadata(layer.metadata, createVectorStoreLayer(info).metadata);
     if (recordsEqual(layer.metadata, metadata)) continue;
     runQuietly(() => useAppStore.getState().updateLayer(layer.id, { metadata }));
@@ -690,8 +693,21 @@ export function syncVectorLayersToStore(
             type: layer.type,
             visible,
           });
-        if (isEdit) write();
-        else runQuietly(write);
+        if (isEdit) {
+          // Features that arrive along with an edit are no part of it: undoing
+          // the edit must not empty the layer.
+          if (geojsonChanged && !adoptedReplay && !sourceChanged && !hasLayerVectorData(existing)) {
+            runQuietly(() =>
+              useAppStore.getState().updateLayer(layer.id, {
+                geojson: layer.geojson,
+                metadata: withControlDataMetadata(existing.metadata, metadata),
+                source: { ...existing.source, type: source.type },
+                type: layer.type,
+              }),
+            );
+          }
+          write();
+        } else runQuietly(write);
       }
 
       // The control uses one value for both its layer UI and map paint. After a
