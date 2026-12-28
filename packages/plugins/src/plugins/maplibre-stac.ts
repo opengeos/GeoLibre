@@ -2334,6 +2334,11 @@ function buildPanel(container: HTMLElement): () => void {
     select.style.cssText = pickStyle;
   }
   pickRow.append(exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect);
+  // The row has nothing to show, and takes no space, while every menu in it is hidden.
+  const syncPickRow = (): void => {
+    const menus = [exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect];
+    pickRow.style.display = menus.every((menu) => menu.hidden) ? "none" : "flex";
+  };
   selectionBar.append(selectAllRow, pickRow, combineRow, downloadRow, progressRow);
 
   /** The ticked results, in the order the list shows them. */
@@ -2379,6 +2384,7 @@ function buildPanel(container: HTMLElement): () => void {
     // A select's inline style has no display, so the hidden attribute does hide it.
     bulkAddSelect.hidden = !items.length;
     bulkDownloadSelect.hidden = !items.length;
+    syncPickRow();
     downloadRow.style.display = items.length ? "flex" : "none";
     progressRow.style.display = downloadAbort ? "flex" : "none";
     fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
@@ -2523,6 +2529,7 @@ function buildPanel(container: HTMLElement): () => void {
     fetchedItems = [];
     lastSearch = undefined;
     exportSelect.hidden = true;
+    syncPickRow();
     nextPage = undefined;
     searchCursor = undefined;
     results.innerHTML = "";
@@ -2605,6 +2612,7 @@ function buildPanel(container: HTMLElement): () => void {
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
     combineRow.style.display = pointCloudButton.hidden && vpcButton.hidden ? "none" : "flex";
+    syncPickRow();
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -3025,6 +3033,7 @@ function buildPanel(container: HTMLElement): () => void {
       // every page, as Load more can bring the first results after an empty first page.
       if (lastSearch) {
         exportSelect.hidden = !connection.isApi || lastSearch.viaGet || !fetchedItems.length;
+        syncPickRow();
       }
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
       // a server that ignored the sort still gives the order asked for.

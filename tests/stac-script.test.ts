@@ -306,10 +306,13 @@ describe("buildStacScript", () => {
     const withFragment = { ...API, searchUrl: "https://api.stac.test/search#access_token=abc" };
     assert.throws(() => buildStacScript(withFragment, SEARCH, "python"), /password, token or key/);
     const python = buildStacScript(API, SEARCH, "python").text;
-    assert.match(python, /class WebOnly\(urllib\.request\.HTTPRedirectHandler\)/);
+    assert.match(python, /class WebRedirects\(urllib\.request\.HTTPRedirectHandler\)/);
     assert.match(python, /with fetcher\.open\(href, timeout=60\)/);
     // The search POST's own redirects are held to http(s) as well, and 308 works on Python 3.9.
-    assert.match(python, /class KeepPost[\s\S]*?non-http address[\s\S]*?class WebOnly/);
+    assert.match(
+      python,
+      /class WebRedirects[\s\S]*?non-http address[\s\S]*?class KeepPost\(WebRedirects\)/,
+    );
     assert.match(python, /307 if code == 308 else code/);
     // Relative links are read against the address that answered, after any redirect.
     assert.match(python, /reply, ANSWERED_AT = post\(SEARCH_URL, BODY\)/);
@@ -334,7 +337,7 @@ describe("buildStacScript", () => {
     assert.doesNotMatch(bash, /-X POST/);
     assert.match(bash, /--data-binary @"\$body_file"/);
     const python = buildStacScript(API, SEARCH, "python").text;
-    assert.match(python, /class KeepPost\(urllib\.request\.HTTPRedirectHandler\)/);
+    assert.match(python, /class KeepPost\(WebRedirects\)/);
     assert.match(python, /opener\.open\(request/);
   });
 
