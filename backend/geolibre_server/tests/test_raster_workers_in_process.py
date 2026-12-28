@@ -26,8 +26,8 @@ from rasterio.transform import from_origin  # noqa: E402
 from rasterio.vrt import WarpedVRT  # noqa: E402
 from rasterio.warp import transform as warp_transform  # noqa: E402
 
-# The alpha of an opaque cell. For the other types it is 255.
-OPAQUE = {"uint16": 65535, "int16": 32767}
+from geolibre_server.workers.raster_tools.mosaic import _opaque  # noqa: E402
+
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
 
 
@@ -1219,7 +1219,7 @@ def test_mosaic_takes_nan_for_an_empty_cell_next_to_a_nodata_value(
 def test_the_alpha_of_an_opaque_cell_is_that_of_gdal(tmp_path: Path, dtype: str) -> None:
     path = _write_raster(tmp_path / "in.tif", np.ones((2, 2)), dtype=dtype, nodata=None)
     with rasterio.open(path) as src, WarpedVRT(src, add_alpha=True) as vrt:
-        assert (vrt.read(2) == OPAQUE.get(dtype, 255)).all()
+        assert (vrt.read(2) == _opaque(dtype)).all()
 
 
 @pytest.mark.parametrize("nodata", [None, 7])
@@ -1242,10 +1242,10 @@ def test_mosaic_scales_the_alpha_to_its_type(
     nodata: int | None,
 ) -> None:
     paths, alphas = [], []
-    full = OPAQUE.get(expected, 255)
+    full = _opaque(expected)
     for i, dtype in enumerate(types):
         # Opaque, and just above half of that.
-        alpha = OPAQUE.get(dtype, 255)
+        alpha = _opaque(dtype)
         data = np.array([[[1, 200]], [[alpha, alpha // 2 + 1]]])
         alphas += [full, round((alpha // 2 + 1) * full / alpha)]
         paths.append(
@@ -1269,6 +1269,37 @@ def test_mosaic_scales_the_alpha_to_its_type(
         assert (src.colorinterp[1] == ColorInterp.alpha) == (nodata is None)
         assert src.read(1).tolist() == [[1, 200, 1, 200]]
         assert src.read(2).tolist() == [alphas]
+
+
+def test_mosaic_keeps_an_alpha_band_as_data_where_the_first_raster_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = []
+    for i, (dtype, value) in enumerate([("uint8", 100), ("uint8", 255), ("uint16", 1000)]):
+        data = np.array([[[1]], [[value]]])
+        paths.append(
+            str(
+                _write_raster(
+                    tmp_path / f"{i}.tif", data, dtype=dtype, nodata=None, origin=(10.0 * i, 100)
+                )
+            )
+        )
+    with rasterio.open(paths[1], "r+") as ds:
+        ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {
+            "input_path": paths[0],
+            "raster_2": paths[1],
+            "raster_3": paths[2],
+            "output_path": str(out),
+        },
+    )
+    with rasterio.open(out) as src:
+        assert ColorInterp.alpha not in src.colorinterp
+        assert src.read(2).tolist() == [[100, 255, 1000]]
 
 
 @pytest.mark.parametrize(
@@ -1658,7 +1689,7 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
     """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
     paths = []
     for x, dtype in zip((0.0, 30.0), dtypes, strict=True):
-        data = np.stack([np.zeros((2, 2)), np.full((2, 2), OPAQUE.get(dtype, 255))])
+        data = np.stack([np.zeros((2, 2)), np.full((2, 2), _opaque(dtype))])
         paths.append(
             _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
         )
@@ -1674,7 +1705,7 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
     _result(capsys)
     with rasterio.open(out) as ds:
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
-        full = OPAQUE.get(expected, 255)
+        full = _opaque(expected)
         assert ds.read(2).tolist() == [[full, full, 0, full, full]] * 2
         assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
         assert np.isnan(ds.read(1)[:, 2]).all() == (expected == "float32")

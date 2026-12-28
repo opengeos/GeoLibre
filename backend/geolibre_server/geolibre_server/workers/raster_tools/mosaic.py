@@ -54,7 +54,10 @@ def _north_up(src, stack):
 
 
 def _opaque(dtype):
-    """Return the alpha of an opaque cell in a band of this type, as GDAL has it."""
+    """Return the alpha of an opaque cell in a band of this type, as GDAL has it.
+
+    These are the values that its warper writes with ``add_alpha``.
+    """
     return {"uint16": 65535, "int16": 32767}.get(str(dtype), 255)
 
 
@@ -89,7 +92,8 @@ def _copy_into(method, filled, alphas, nodata):
             # not for the alpha band itself.
             take &= (values[band] != 0) & ~np.isnan(values[band])
         # An opaque cell has the alpha 255 in an 8-bit raster, but 65535 in a 16-bit one.
-        if band is not None and _opaque(merged.dtype) != _opaque(new.dtype):
+        # Where the output has no alpha there, the band is data like the others.
+        if band is not None and band == alphas[0] and _opaque(merged.dtype) != _opaque(new.dtype):
             factor = _opaque(merged.dtype) / _opaque(new.dtype)
             values = values.astype(merged.dtype)
             values[band] = np.rint(values[band] * factor)
