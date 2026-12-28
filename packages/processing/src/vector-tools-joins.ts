@@ -243,6 +243,9 @@ export const spatialJoinTool: ProcessingAlgorithm = {
           matches.push(j);
         }
       }
+      // Only the join side is tested again. Keeping every input would take
+      // hundreds of megabytes for a large point layer.
+      shapes.delete(feature.geometry);
       if (!matches.length) {
         // Left join keeps unmatched input features; inner join drops them,
         // mirroring gpd.sjoin(how=...). Null-fill the join columns so the

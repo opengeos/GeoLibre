@@ -349,6 +349,9 @@ export function matchFeaturesByLocation(
         if (testCandidate(g)) break;
       }
     }
+    // Only the filter side is tested again. Keeping every input would take
+    // hundreds of megabytes for a large point layer.
+    shapes.delete(f.geometry);
     // For positive predicates an unevaluable pair is just a non-match. For the
     // complement (disjoint) we must NOT claim "no intersection" when a pair
     // couldn't be checked, so require every pair to have been evaluable.

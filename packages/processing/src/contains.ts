@@ -122,6 +122,7 @@ function locateInPolygon(polygon: Shape, x: number, y: number, toward?: Point): 
     let side = orient2d(x1, y1, x2, y2, x, y);
     if (side === 0 && toward) side = orient2d(x1, y1, x2, y2, ...toward);
     if (side === 0) return BOUNDARY;
+    // `orient2d` is negative for a point to the left of the edge.
     if (side < 0 === y2 > y1 && !inside.delete(parts[edge])) inside.add(parts[edge]);
   }
   return inside.size ? INSIDE : OUTSIDE;
