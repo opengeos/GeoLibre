@@ -315,6 +315,8 @@ function pythonLines(
           '        host = urlparse(href).hostname or ""',
           '        if href.startswith("https://") and host.endswith(".blob.core.windows.net"):',
           "            href = sign(href)",
+          '            if not href.startswith(("http://", "https://")):',
+          '                raise ValueError("the signing service returned a non-http address")',
         ]
       : []),
     "        with fetcher.open(href, timeout=60) as response:",
@@ -508,7 +510,7 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
     json,
     delimiter,
     "",
-    "curl --globoff --silent --show-error --fail --location \\",
+    "curl --globoff --silent --show-error --fail --location --proto-redir =http,https \\",
     `  ${shellWord(searchUrl)} \\`,
     "  -H 'Content-Type: application/json' \\",
     "  -H 'Accept: application/geo+json, application/json' \\",

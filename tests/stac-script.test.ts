@@ -142,6 +142,7 @@ describe("buildStacScript", () => {
     assert.equal(fileName, "stac-search.sh");
     assert.match(text, /^#!\/usr\/bin\/env bash/);
     assert.match(text, /curl --globoff /);
+    assert.match(text, /--location --proto-redir =http,https/);
     assert.match(text, /  'https:\/\/earth-search\.aws\.element84\.com\/v1\/search'/);
     assert.deepEqual(bashBody(text), stacSearchRequest(SEARCH));
   });
@@ -201,6 +202,7 @@ describe("buildStacScript", () => {
     assert.match(python, /def sign\(href\):/);
     assert.match(python, /api\/sas\/v1\/sign\?href=/);
     assert.match(python, /        href = sign\(href\)/);
+    assert.match(python, /the signing service returned a non-http address/);
     // Only Azure blob addresses go to the signing service, as in the panel.
     assert.match(python, /endswith\("\.blob\.core\.windows\.net"\)/);
     const notebook = JSON.parse(buildStacScript(pc, SEARCH, "notebook").text);
