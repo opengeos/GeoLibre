@@ -749,7 +749,7 @@ def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
         for pane in secondary_views:
             if not isinstance(pane, dict):
                 continue
-            for key in ("layerVisibility", "layerFilters"):
+            for key in ("layerVisibility", "layerStyles", "layerFilters"):
                 per_layer = pane.get(key)
                 if isinstance(per_layer, dict):
                     per_layer.pop(layer_id, None)

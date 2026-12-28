@@ -15,6 +15,12 @@ import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
 /** Filtered cluster data per source collection and filter, oldest first. */
 const clusteredFilterInputs = new WeakMap<FeatureCollection, Map<string, FeatureCollection>>();
 
+/**
+ * Most results kept per source collection. Well above the maps a page can hold,
+ * and a bound for results that hold few features or none.
+ */
+const MAX_CLUSTERED_FILTER_INPUTS = 64;
+
 /** Whether an expression reads `["zoom"]`, and so cannot be evaluated once. */
 export function expressionUsesZoom(node: unknown): boolean {
   if (!Array.isArray(node)) return false;
@@ -40,8 +46,8 @@ function sameFeatureList(left: Feature[], right: Feature[]): boolean {
  * cluster bubbles and counts. Results are cached per source object, so ordinary
  * sync ticks keep a stable data reference, also in a split view whose maps each
  * filter the layer their own way. The oldest go once the cached lists together
- * hold more than twice the source's features, so iterating on a filter does not
- * retain a copy of the dataset per attempt.
+ * hold more than twice the source's features (or there are too many of them), so
+ * iterating on a filter does not retain a copy of the dataset per attempt.
  *
  * Unlike a style-layer filter, which MapLibre re-evaluates against the live
  * camera, this runs once per sync, so `zoom` is passed in and joined to the
@@ -79,7 +85,7 @@ export function authoredClusterInput(layer: GeoLibreLayer, zoom: number): Featur
   let held = 0;
   for (const entry of cached.values()) held += entry.features.length;
   for (const [key, entry] of cached) {
-    if (held <= 2 * geojson.features.length) break;
+    if (held <= 2 * geojson.features.length && cached.size <= MAX_CLUSTERED_FILTER_INPUTS) break;
     cached.delete(key);
     held -= entry.features.length;
   }

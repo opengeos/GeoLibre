@@ -11,7 +11,9 @@ export function periodBounds(period: string): { start: string; end: string } {
   if (period.length === 4) return { start: `${period}-01-01`, end: `${period}-12-31` };
   if (period.length === 7) {
     const [year, month] = period.split("-").map(Number);
-    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    // `Date.UTC` reads the years 0 to 99 as 1900 to 1999, and the calendar
+    // repeats every 400 years.
+    const lastDay = new Date(Date.UTC(2000 + (year % 400), month, 0)).getUTCDate();
     return { start: `${period}-01`, end: `${period}-${lastDay}` };
   }
   return { start: period, end: period };

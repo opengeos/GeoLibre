@@ -139,8 +139,9 @@ export function syncLayer(
       // Data without real Z coordinates keeps the normal 2D render even if the
       // flag is set (e.g. a saved flag after a tool dropped the Z values), so
       // the flag never leaves a layer invisible; the Z scan is cached per
-      // GeoJSON object. The overlay sits on the primary map, so the other maps
-      // of a split view draw the layer flat.
+      // GeoJSON object. The overlay sits on the primary map, so every map
+      // without the external bridge (split-view panes, the overview map) draws
+      // the layer flat.
       if (
         allowExternalBridge &&
         styleValue(layer.style, "elevation3dEnabled") === true &&

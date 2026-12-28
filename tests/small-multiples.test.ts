@@ -93,6 +93,21 @@ describe("smallMultiplesOf", () => {
     ]);
   });
 
+  it("lists the exact values of an epoch field from the lowest", () => {
+    const early = profileOf([-100000000, -200000000]);
+    assert.deepEqual(
+      smallMultiplesOf(early, true).map((map) => title(map)),
+      ["-200000000", "-100000000"],
+    );
+  });
+
+  it("knows the leap day of a year before 100", () => {
+    const values = ["0000-02-28", "0000-02-29", "0000-03-01"];
+    const [february] = smallMultiplesOf(profileOf(values));
+    assert.equal(february.count, 2);
+    assert.equal(shown(february, values).length, 2);
+  });
+
   it("splits dates by month or day when a year or month holds them all", () => {
     assert.deepEqual(titles(["2024-11-03", "2024-02-10", "2024-02-20"]), ["Feb 2024", "Nov 2024"]);
     assert.deepEqual(titles(["2024-05-17T10:00:00Z", "2024-05-02"]), [

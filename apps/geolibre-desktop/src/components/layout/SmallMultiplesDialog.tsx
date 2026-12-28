@@ -110,11 +110,22 @@ function SmallMultiplesForm({
       },
     [layer, wantedField],
   );
-  const { fields, fieldsLoading, byField, loadingFields, sampledFromViewport, empty } =
-    useQuickFilterProfiles(profiledLayer, mapControllerRef, mapReadyGeneration, {
-      listFields: true,
-      everyFeature: true,
-    });
+  const {
+    fields: foundFields,
+    fieldsLoading,
+    byField,
+    loadingFields,
+    sampledFromViewport,
+    empty,
+  } = useQuickFilterProfiles(profiledLayer, mapControllerRef, mapReadyGeneration, {
+    listFields: true,
+    everyFeature: true,
+  });
+  // The field the maps show stays, though no feature in the loaded tiles has it.
+  const fields =
+    shown && shown.layerId === layer?.id && !fieldsLoading && !foundFields.includes(shown.field)
+      ? [...foundFields, shown.field]
+      : foundFields;
   const field = fields.includes(wantedField) ? wantedField : "";
   const profile = byField.get(field);
 
@@ -297,7 +308,7 @@ function SmallMultiplesForm({
             {!allFit &&
               ` ${t("smallMultiples.limit", {
                 max: number(MAX_SMALL_MULTIPLE_VALUES),
-                total: number(multiples.length),
+                total: multiples.length,
               })}`}
           </p>
           {sampledFromViewport && (

@@ -196,7 +196,8 @@ function resizeGrid(
 /**
  * A camera adjusted to small multiples in a grid of another size, so the maps
  * keep showing the same area. Only the longer side of the grid counts: every way
- * back to a single map then ends at the zoom it started from.
+ * back to a single map then ends at the zoom it started from. (Not from a view
+ * of the whole world: the zoom stops at 0 on the way out, so it ends closer in.)
  */
 function viewForGrid(
   view: MapViewState,
@@ -479,14 +480,14 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
           const key = filterKey(filter);
           const pane = reusable.get(key);
           reusable.delete(key);
-          return (
-            pane ?? {
-              id: uuidv4(),
-              view: { ...mapView },
-              layerVisibility: {},
-              layerFilters: { [layerId]: [filter] },
-            }
-          );
+          // A kept map's own camera shows once the maps stop moving together.
+          if (pane) return { ...pane, view: viewForGrid(pane.view, s.mapLayout, rows, cols) };
+          return {
+            id: uuidv4(),
+            view: { ...mapView },
+            layerVisibility: {},
+            layerFilters: { [layerId]: [filter] },
+          };
         }),
         isDirty: true,
       };

@@ -493,26 +493,29 @@ async function geojsonVtProtocolHandler(
   const [indexId, entry] = indexNamed(urlName) ?? [];
   if (indexId === undefined || !entry) return empty;
   const signal = abortController?.signal;
+  // Whether the address still leads here: an edit may have moved this map to a
+  // new index while other maps keep the old one.
+  const isCurrent = () => indexNamed(urlName)?.[1] === entry;
 
   const worker = tileWorker;
   if (!entry.index && entry.posted && worker) {
     // Wait for the layer's features to reach the worker, so the tile is cut
     // from this build rather than an earlier one.
     await entry.posted;
-    if (signal?.aborted || registry.get(indexId) !== entry) return empty;
+    if (signal?.aborted || !isCurrent()) return empty;
     const data = await worker.requestTile(indexId, z, x, y, signal);
     // If the layer was removed or replaced while the tile was in flight (e.g.
     // unregisterGeoJsonVtSource terminated the worker, or a new registration
     // superseded this entry), discard stale worker data and do not fall back to
     // building a synchronous index on the main thread for the stale entry.
-    if (registry.get(indexId) !== entry) return empty;
+    if (!isCurrent()) return empty;
     if (data) return { data };
     // The worker failed while the entry is still live: tile here from now on.
   }
 
   // MapLibre cancels tiles scrolled off-screen; skip the CPU-heavy encode when
   // the request was already aborted or the entry is no longer active.
-  if (signal?.aborted || registry.get(indexId) !== entry) return empty;
+  if (signal?.aborted || !isCurrent()) return empty;
   entry.index ??= entry.batchRef
     ? buildTileIndexFromBinary(entry.batchRef, entry)
     : entry.geojsonRef

@@ -119,6 +119,21 @@ describe("SmallMultiplesDialog", () => {
     );
   });
 
+  it("keeps the shown field and its maps when no loaded feature has it", () => {
+    useAppStore
+      .getState()
+      .setSmallMultiples("places", [
+        { id: "f", field: "zone", kind: "categorical", values: ["Harbor"] },
+      ]);
+    openDialog();
+    assert.equal(field().value, "zone");
+    assert.deepEqual(
+      boxes().map((box) => [labelOf(box), box.checked]),
+      [["Harbor", true]],
+    );
+    assert.equal(button(/Show 2 maps/).disabled, false);
+  });
+
   it("shows a hidden layer and the hidden groups it is in", () => {
     const group = { collapsed: false, opacity: 1, visible: false };
     useAppStore.setState({

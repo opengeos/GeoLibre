@@ -154,6 +154,19 @@ describe("setSmallMultiples", () => {
     assert.equal(store().primaryMapLabel, "Everything");
   });
 
+  it("zooms the maps that stay along with the grid, for when they stop moving together", () => {
+    store().setMapView({ zoom: 12 });
+    store().setSmallMultiples(layerId, kinds(3));
+    const kept = store().secondaryMapViews[0];
+    store().setSmallMultiples(layerId, kinds(12));
+    assert.equal(store().secondaryMapViews[0].id, kept.id);
+    assert.equal(store().secondaryMapViews[0].view.zoom, store().mapView.zoom);
+    // The grid keeps its size here, so nothing changes.
+    const panes = store().secondaryMapViews;
+    store().setSmallMultiples(layerId, kinds(12));
+    assert.deepEqual(store().secondaryMapViews, panes);
+  });
+
   it("ignores an unknown layer and an empty list", () => {
     const before = store();
     before.setSmallMultiples("missing", kinds(2));

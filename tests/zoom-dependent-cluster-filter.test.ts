@@ -127,4 +127,33 @@ describe("authoredClusterInput", () => {
     most(2);
     assert.equal(most(0) === first, false);
   });
+
+  it("lets go of old results that hold no features", () => {
+    // Results that keep the same features are one object, so the evicted key can
+    // only be told by its filter running again.
+    let runs = 0;
+    const features = layer.geojson!.features;
+    const watched = {
+      ...layer,
+      geojson: {
+        ...layer.geojson!,
+        get features() {
+          runs += 1;
+          return features;
+        },
+      },
+    };
+    const runsFor = (n: number) => {
+      const before = runs;
+      authoredClusterInput(
+        { ...watched, filterExpression: ["==", ["get", "n"], -1 - n] } as GeoLibreLayer,
+        5,
+      );
+      return runs - before;
+    };
+    runsFor(0);
+    assert.equal(runsFor(0), 0);
+    for (let n = 1; n <= 100; n += 1) runsFor(n);
+    assert.ok(runsFor(0) > 0);
+  });
 });

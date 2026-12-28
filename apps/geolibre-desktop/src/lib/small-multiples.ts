@@ -57,8 +57,10 @@ export function smallMultiplesOf(
 ): SmallMultiple[] {
   const { field, dateKind, periods = [], values, blankCount } = profile;
   const byDate = periods.length > 0 && !byValue;
-  // A range control is offered for a field that holds nothing but numbers.
-  const numeric = profile.availableKinds.includes("range");
+  // A range control is offered for a field that holds nothing but numbers, unless
+  // they read as epoch dates.
+  const numeric =
+    profile.availableKinds.includes("range") || dateKind === "epochS" || dateKind === "epochMs";
   const multiples = byDate
     ? periods.map(({ period, count }) =>
         multiple({ field, kind: "date", dateKind, ...periodBounds(period) }, count),
