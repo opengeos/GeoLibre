@@ -163,17 +163,21 @@ function twoSidedP(z: number): number {
   return 2 * (1 - normalCdf(Math.abs(z)));
 }
 
-/** Largest relative spread that rounding can give to equal sums. */
+/** Relative spread of equal values that were computed in different ways: 0.3 and 0.1 + 0.2. */
+const EQUAL_VALUES_TOLERANCE = 8 * Number.EPSILON;
+
+/** The same for sums, where every term adds its own rounding. */
 const EQUAL_SUMS_TOLERANCE = 1e-12;
 
 /**
- * Whether the values are all equal, or within a relative `tolerance` of each other.
+ * Whether the values are all within a relative `tolerance` of each other. True
+ * when there are none.
  *
  * Their variance does not tell: the mean of a hundred values of 0.1 is not 0.1
  * but 0.09999999999999998, so each of them is one (tiny) standard deviation above
  * it, and all of them come out as a hot spot.
  */
-function allEqual(values: ArrayLike<number>, tolerance = 0): boolean {
+function allEqual(values: ArrayLike<number>, tolerance = EQUAL_VALUES_TOLERANCE): boolean {
   let min = Infinity;
   let max = -Infinity;
   for (let i = 0; i < values.length; i++) {
@@ -1376,15 +1380,20 @@ interface MannKendall {
 const Z_SCORE_TIE_TOLERANCE = 1e-9;
 
 /**
- * The rank of each value, from 0. A value at most `tolerance` (an absolute
- * difference) above the next lower one shares its rank.
+ * The rank of each value, from 0. Values share a rank when they are at most
+ * `tolerance` (an absolute difference) above the lowest value with that rank.
  */
 function denseRanks(values: number[], tolerance: number): number[] {
   const order = values.map((_, index) => index).sort((a, b) => values[a] - values[b]);
   const ranks = new Array<number>(values.length).fill(0);
-  for (let i = 1; i < order.length; i++) {
-    const gap = values[order[i]] - values[order[i - 1]];
-    ranks[order[i]] = ranks[order[i - 1]] + (gap > tolerance ? 1 : 0);
+  let rank = 0;
+  let lowest = values[order[0]];
+  for (const index of order) {
+    if (values[index] - lowest > tolerance) {
+      rank++;
+      lowest = values[index];
+    }
+    ranks[index] = rank;
   }
   return ranks;
 }

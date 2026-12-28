@@ -203,8 +203,7 @@ describe("Getis-Ord Gi*", () => {
     assert.ok(messages.some((m) => m.includes("constant")));
   });
 
-  it("does not take large values that differ a little for a constant field", () => {
-    // Timestamps one millisecond apart.
+  it("does not treat timestamps one millisecond apart as constant", () => {
     const values = Array.from({ length: 20 }, (_, i) => 1.6e12 + (i < 10 ? 0 : 1));
     const { results } = run(getisOrdTool, gradientLine(values), { k: 2 });
     const z = results[0].geojson.features.map((f) => f.properties?.["v_gi_z"] as number);
@@ -219,6 +218,14 @@ describe("Getis-Ord Gi*", () => {
       assert.equal(results.length, 0, `${v}`);
       assert.ok(messages.some((m) => m.includes("constant")));
     }
+  });
+
+  it("does not make hot or cold spots of equal values that were rounded differently", () => {
+    // 0.1 + 0.2 is 0.30000000000000004.
+    const values = Array.from({ length: 100 }, (_, i) => (i < 50 ? 0.3 : 0.1 + 0.2));
+    const { messages, results } = run(getisOrdTool, gradientLine(values), { k: 8 });
+    assert.equal(results.length, 0);
+    assert.ok(messages.some((m) => m.includes("constant")));
   });
 });
 
@@ -1220,6 +1227,22 @@ describe("emerging hot spot (space-time cube)", () => {
     const middle = results[0].geojson.features.find((f) => f.properties?.total === 195);
     assert.equal(middle?.properties?.pattern, "Intensifying Hot Spot");
     assert.equal(middle?.properties?.mk_tau, 1);
+  });
+
+  it("does not lose a trend that is made of tiny steps", () => {
+    // The z-score rises by less than the tolerance for ties each day, but by more overall.
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 6; day++) {
+      const t = BASE + day * DAY_MS;
+      pts.push([0, 0, { t, w: 8 }], [0.4, 0.4, { t, w: 8 }], [0.2, 0.2, { t, w: 20 + day * 2e-8 }]);
+    }
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), {
+      ...cubeParams,
+      weightField: "w",
+    });
+    const middle = results[0].geojson.features.find((f) => (f.properties?.total as number) > 100);
+    assert.ok((middle?.properties?.mk_tau as number) >= 0.8);
+    assert.ok((middle?.properties?.mk_p as number) < 0.05);
   });
 
   it("counts features dropped for a missing/invalid weight in the skip tally", () => {
