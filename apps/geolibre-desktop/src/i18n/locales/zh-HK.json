@@ -4043,7 +4043,7 @@
       "pathStyle": "路徑樣式尋址（大多數 S3 兼容存儲）",
       "publicUrlBase": "公開 URL 基址（可選）",
       "publicUrlBaseHelp": "存儲桶對外公開提供服務的網址。設置後，S3 瀏覽器會通過公開 URL 添加圖層，因此共享的項目無需此連接即可加載。如果文件在此地址並未公開，或服務器不允許此應用的來源（CORS），則會加載失敗。Web 應用需要使用 https 地址。當此連接涵蓋多個存儲桶時，請用 {bucket} 代表存儲桶名稱。",
-      "publicUrlBaseInvalid": "請輸入不含用户名、密碼、查詢參數或片段的 http(s) URL。{bucket} 是唯一允許的佔位符。",
+      "publicUrlBaseInvalid": "請輸入不含用戶名、密碼、查詢參數或片段的 http(s) URL。{bucket} 是唯一允許的佔位符。",
       "publicUrlBaseInsecure": "瀏覽器會阻止此頁面訪問 http 地址。請使用 https 地址，或使用桌面應用。",
       "publicUrlBaseAmbiguous": "請在上方僅填寫一個存儲桶，或在 URL 中包含 {bucket}。在此之前不會使用此基址。",
       "allowAmbientCustomEndpoint": "允許此自定義端點使用環境中的 AWS 憑據",
