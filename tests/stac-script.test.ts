@@ -302,6 +302,15 @@ describe("buildStacScript", () => {
     assert.doesNotMatch(text, /Infinity|NaN/);
   });
 
+  it("refuses a login in the address fragment, and keeps downloads to http redirects", () => {
+    const withFragment = { ...API, searchUrl: "https://api.stac.test/search#access_token=abc" };
+    assert.throws(() => buildStacScript(withFragment, SEARCH, "python"), /password, token or key/);
+    const python = buildStacScript(API, SEARCH, "python").text;
+    assert.match(python, /class WebOnly\(urllib\.request\.HTTPRedirectHandler\)/);
+    assert.match(python, /with fetcher\.open\(href, timeout=60\)/);
+    assert.match(python, /\.get\("features"\) or \[\]/);
+  });
+
   it("refuses a login-like name in the address, as in the body", () => {
     for (const name of ["password", "client_secret", "api_key"]) {
       const url = `https://example.org/stac?${name}=x`;

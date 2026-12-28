@@ -2940,7 +2940,8 @@ function buildPanel(container: HTMLElement): () => void {
     const start = startField.input.value;
     const end = endField.input.value;
     const datetime = stacDateInterval(start, end);
-    // Load more carries on the search it continues, whatever the controls say by now.
+    // Load more keeps the cloud limit, sort and page size of the search it continues; the dates,
+    // collections, area and extra parameters are still read from the controls.
     const criteria = append
       ? pageCriteria
       : {

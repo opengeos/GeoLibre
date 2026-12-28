@@ -117,10 +117,13 @@ function looksLikeLogin(name: string): boolean {
   return words.some((word) => LOGIN_WORDS.has(word));
 }
 
-/** Whether an address has a query parameter whose name looks like a login. */
+/** Whether an address has a query or fragment parameter whose name looks like a login. */
 function addressHasLoginName(href: string): boolean {
   try {
-    return [...new URL(href).searchParams.keys()].some(looksLikeLogin);
+    const url = new URL(href);
+    // A fragment is written into the script as well, and can carry parameters the same way.
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    return [...url.searchParams.keys(), ...fragment.keys()].some(looksLikeLogin);
   } catch {
     return true;
   }
@@ -162,6 +165,7 @@ function pythonLines(
     "import re",
     "import shutil",
     "import tempfile",
+    "import urllib.error",
     "import urllib.request",
     "from concurrent.futures import ThreadPoolExecutor",
     signed
@@ -191,7 +195,16 @@ function pythonLines(
     "    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302",
     "",
     "",
+    "class WebOnly(urllib.request.HTTPRedirectHandler):",
+    "    # An asset download follows a redirect only to an http or https address.",
+    "    def redirect_request(self, req, fp, code, msg, headers, newurl):",
+    '        if not newurl.lower().startswith(("http://", "https://")):',
+    '            raise urllib.error.HTTPError(newurl, code, "redirect to a non-http address", headers, fp)',
+    "        return super().redirect_request(req, fp, code, msg, headers, newurl)",
+    "",
+    "",
     "opener = urllib.request.build_opener(KeepPost)",
+    "fetcher = urllib.request.build_opener(WebOnly)",
     "",
     "",
     "def post(url, body):",
@@ -301,7 +314,7 @@ function pythonLines(
           "            href = sign(href)",
         ]
       : []),
-    "        with urllib.request.urlopen(href, timeout=60) as response:",
+    "        with fetcher.open(href, timeout=60) as response:",
     '            expected = response.headers.get("Content-Length")',
     "            # A new temporary file of its own, written whole, then renamed over the destination (a re-run replaces its own earlier download).",
     '            handle, part = tempfile.mkstemp(dir=folder, suffix=".part")',
@@ -323,7 +336,7 @@ function pythonLines(
     "",
     "",
     '# The first page of results, as GeoLibre shows it. For more, follow the response\'s "next" link.',
-    'items = [item for item in post(SEARCH_URL, BODY).get("features", []) if isinstance(item, dict)]',
+    'items = [item for item in post(SEARCH_URL, BODY).get("features") or [] if isinstance(item, dict)]',
     'print(f"{len(items)} items")',
     "for item in items:",
     '    print(item.get("id"), (item.get("properties") or {}).get("datetime"))',
