@@ -1,0 +1,9 @@
+GeoLibre v3.16.0:
+- Route Animation camera views, new aircraft, and smooth MP4 export
+- Forecast winds as arrows or moving lines
+- Map a shared Google Sheet and refresh it
+- Find features most like the one you pick
+- Arrows sized by a value; feature rank in popups
+- Atlas booklets, virtual point clouds
+- Embed local GeoTIFFs in browser-saved projects
+- Faster start
