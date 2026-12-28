@@ -623,7 +623,7 @@ test("Export script saves the search the panel describes", async ({ page }) => {
 
   await page.getByLabel("Limit search to the current map extent").uncheck();
   await page.getByRole("checkbox", { name: /Max cloud/ }).check();
-  const menu = page.getByLabel(/Save this search as a script/);
+  const menu = page.getByLabel("Export script…");
   // The menu is in the results' bar: a search is exported once it has been seen to work.
   await expect(menu).toBeHidden();
   await page.getByRole("button", { name: "Search items" }).click();

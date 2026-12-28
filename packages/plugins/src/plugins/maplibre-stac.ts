@@ -1983,7 +1983,7 @@ function buildPanel(container: HTMLElement): () => void {
   // Export: one menu in the results' bar, so a search is exported once it has been seen to work.
   const exportSelect = el("select");
   exportSelect.title = labels.exportScriptHint;
-  exportSelect.setAttribute("aria-label", labels.exportScriptHint);
+  exportSelect.setAttribute("aria-label", labels.exportScript);
   exportSelect.hidden = true;
   const scriptKindLabels = {
     python: labels.exportScriptPython,

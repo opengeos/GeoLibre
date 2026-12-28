@@ -98,43 +98,50 @@ async function serve(posted: unknown[]): Promise<{ server: Server; base: string 
 const SEARCH = { collections: ["c"], limit: 5 } as StacSearchOptions;
 
 describe("the exported scripts, run", () => {
-  it(
-    "Python lists the items, follows a redirect, and downloads inside its folder",
-    { skip: python ? false : "no Python 3 on this machine" },
-    async () => {
-      const posted: unknown[] = [];
-      const { server, base } = await serve(posted);
-      const dir = mkdtempSync(join(tmpdir(), "stac-script-"));
-      try {
-        const connection = { url: `${base}/`, isApi: true, searchUrl: `${base}/old` };
-        const { text } = buildStacScript(connection, SEARCH, "python", { workers: 2 });
-        const out = join(dir, "downloads");
-        const edited = text
-          .replace("ASSETS = []", 'ASSETS = ["data"]')
-          .replace('OUTPUT_DIR = "stac-downloads"', `OUTPUT_DIR = ${JSON.stringify(out)}`);
-        assert.notEqual(edited, text, "the settings were found");
-        const file = join(dir, "stac-search.py");
-        writeFileSync(file, edited);
+  for (const kind of ["python", "notebook"] as const) {
+    it(
+      `${kind} lists the items, follows a redirect, and downloads inside its folder`,
+      { skip: python ? false : "no Python 3 on this machine" },
+      async () => {
+        const posted: unknown[] = [];
+        const { server, base } = await serve(posted);
+        const dir = mkdtempSync(join(tmpdir(), "stac-script-"));
+        try {
+          const connection = { url: `${base}/`, isApi: true, searchUrl: `${base}/old` };
+          const script = buildStacScript(connection, SEARCH, kind, { workers: 2 });
+          // The notebook's code cell is the same Python.
+          const text =
+            kind === "notebook"
+              ? (JSON.parse(script.text).cells[1].source as string[]).join("")
+              : script.text;
+          const out = join(dir, "downloads");
+          const edited = text
+            .replace("ASSETS = []", 'ASSETS = ["data"]')
+            .replace('OUTPUT_DIR = "stac-downloads"', `OUTPUT_DIR = ${JSON.stringify(out)}`);
+          assert.notEqual(edited, text, "the settings were found");
+          const file = join(dir, "stac-search.py");
+          writeFileSync(file, edited);
 
-        const result = await run(python as string, ["-I", file], { cwd: dir });
-        assert.equal(result.status, 0, result.stderr);
-        assert.match(result.stdout, /3 items/);
-        assert.match(result.stdout, /failed gone-3 data/);
+          const result = await run(python as string, ["-I", file], { cwd: dir });
+          assert.equal(result.status, 0, result.stderr);
+          assert.match(result.stdout, /3 items/);
+          assert.match(result.stdout, /failed gone-3 data/);
 
-        // The hostile id stays inside the folder, and the relative address was reached.
-        assert.equal(readFileSync(join(out, "c", "_evil", "data", "f1.tif"), "utf8"), "ONE");
-        assert.equal(readFileSync(join(out, "c", "ok-2", "data", "f2.tif"), "utf8"), "TWO22");
-        const names = readdirSync(dir, { recursive: true }).map(String);
-        assert.ok(!names.some((name) => name.endsWith(".part")), "no half file is left");
-        assert.ok(!names.some((name) => name.includes("evil") && !name.startsWith("downloads")));
-        // The redirect kept the POST and its body.
-        assert.deepEqual((posted[0] as { collections: string[] }).collections, ["c"]);
-      } finally {
-        server.close();
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
+          // The hostile id stays inside the folder, and the relative address was reached.
+          assert.equal(readFileSync(join(out, "c", "_evil", "data", "f1.tif"), "utf8"), "ONE");
+          assert.equal(readFileSync(join(out, "c", "ok-2", "data", "f2.tif"), "utf8"), "TWO22");
+          const names = readdirSync(dir, { recursive: true }).map(String);
+          assert.ok(!names.some((name) => name.endsWith(".part")), "no half file is left");
+          assert.ok(!names.some((name) => name.includes("evil") && !name.startsWith("downloads")));
+          // The redirect kept the POST and its body.
+          assert.deepEqual((posted[0] as { collections: string[] }).collections, ["c"]);
+        } finally {
+          server.close();
+          rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    );
+  }
 
   it(
     "bash posts the body through a redirect and prints the search",

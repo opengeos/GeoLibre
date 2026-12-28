@@ -87,6 +87,19 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Words that, in a member name, mark a login. */
+const LOGIN_WORDS = new Set([
+  "key",
+  "token",
+  "pwd",
+  "auth",
+  "authorization",
+  "sig",
+  "signature",
+  "apikey",
+  "sas",
+]);
+
 /**
  * Whether a member name looks like a login. The names a signed address carries (`isCredentialName`)
  * and the ones a request body is likely to: a password, a secret, an authorization.
@@ -101,19 +114,6 @@ function looksLikeLogin(name: string): boolean {
     .split(/[^a-z]+/);
   return words.some((word) => LOGIN_WORDS.has(word));
 }
-
-/** Words that, in a member name, mark a login. */
-const LOGIN_WORDS = new Set([
-  "key",
-  "token",
-  "pwd",
-  "auth",
-  "authorization",
-  "sig",
-  "signature",
-  "apikey",
-  "sas",
-]);
 
 /** Whether an address has a query parameter whose name looks like a login. */
 function addressHasLoginName(href: string): boolean {
@@ -283,7 +283,7 @@ function pythonLines(
     ...(signed ? ["        href = sign(href)"] : []),
     "        with urllib.request.urlopen(href, timeout=60) as response:",
     '            expected = response.headers.get("Content-Length")',
-    "            # A new file of its own (never an existing one), written whole, then renamed.",
+    "            # A new temporary file of its own, written whole, then renamed over the destination (a re-run replaces its own earlier download).",
     '            handle, part = tempfile.mkstemp(dir=folder, suffix=".part")',
     '            with os.fdopen(handle, "wb") as out:',
     "                shutil.copyfileobj(response, out)",
