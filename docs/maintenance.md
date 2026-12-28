@@ -1847,7 +1847,7 @@ render when a deployment configures one.
 | --------------------- | ------------------------- | ----------------- |
 | `rawBytes`            | 3 MiB, minified           | ~2.2 MB           |
 | `gzipBytes`           | 900 KiB, gzip level 9     | ~680 kB           |
-| `firstView.rawBytes`  | 7 MiB, minified           | ~6.96 MiB         |
+| `firstView.rawBytes`  | 7.25 MiB, minified        | ~7.0 MiB          |
 | `firstView.gzipBytes` | 2.25 MiB, gzip level 9    | ~2.22 MiB         |
 
 The first-view budgets are the measured size rounded up to the next quarter
