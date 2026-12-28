@@ -246,7 +246,9 @@ describe("buildStacScript", () => {
     );
     assert.match(text, /except ValueError as error:\n            print\(f"skipped/);
     assert.match(text, /os\.replace\(part, path\)/);
+    assert.match(text, /if inside:/);
     assert.match(text, /os\.remove\(part\)/);
+    assert.match(text, /path \+ "\.part" in taken/);
   });
 
   it("refuses the names a request body uses for a login", () => {
