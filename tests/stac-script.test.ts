@@ -233,6 +233,10 @@ describe("buildStacScript", () => {
     assert.match(text, /def safe\(text\):/);
     assert.match(text, /safe\(item_id\)/);
     assert.match(text, /name = safe\(/);
+    // A failed file is isolated: the folder is made inside the try, and no half file is left.
+    assert.match(text, /try:\n        os\.makedirs/);
+    assert.match(text, /os\.replace\(part, path\)/);
+    assert.match(text, /os\.remove\(part\)/);
   });
 
   it("refuses a search only a GET request answered", () => {

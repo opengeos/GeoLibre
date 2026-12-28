@@ -3155,6 +3155,10 @@ function buildPanel(container: HTMLElement): () => void {
     exportSelect.value = "";
     const last = lastSearch;
     if (!connection || !last || !isStacScriptKind(kind)) return;
+    // A search or a new catalog while the file is being saved owns the status line by then.
+    const generation = searchGeneration;
+    const catalog = connection;
+    const current = () => generation === searchGeneration && catalog === connection;
     try {
       const script = buildStacScript(connection, last.options, kind, {
         request: last.request,
@@ -3171,9 +3175,9 @@ function buildPanel(container: HTMLElement): () => void {
           mimeType: script.mimeType,
         },
       );
-      if (saved) setStatus(labels.exportScriptSaved(script.fileName));
+      if (saved && current()) setStatus(labels.exportScriptSaved(script.fileName));
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+      if (current()) setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     }
   });
   vpcButton.addEventListener("click", async () => {
