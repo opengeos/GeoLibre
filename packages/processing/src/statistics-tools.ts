@@ -1770,17 +1770,25 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
 
     // Queen-contiguity neighbor offsets on the fishnet (self added in the loop).
     const gi = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    // How far the rounding of the totals can move the z-scores of a cell.
+    const zRounding = new Float64Array(nCells);
     for (let s = 0; s < timeSteps; s++) {
       const slice = cube[s];
       // Constant slice (e.g. all empty) → z = 0 everywhere. It is constant when one
       // number is within the rounding of every total.
       let low = -Infinity;
       let high = Infinity;
+      let largest = 0;
       for (let i = 0; i < nCells; i++) {
+        largest = Math.max(largest, rounding[s][i]);
         low = Math.max(low, slice[i] - rounding[s][i]);
         high = Math.min(high, slice[i] + rounding[s][i]);
       }
       if (low <= high) continue;
+      // Gi* doesn't change when all values shift by the same number. Around 0 the sums
+      // below lose nothing when the values are large and close together.
+      const shift = slice[0];
+      for (let i = 0; i < nCells; i++) slice[i] -= shift;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
       let sum = 0;
       for (let i = 0; i < nCells; i++) sum += slice[i];
@@ -1805,7 +1813,13 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
             }
           }
           const denom = std * Math.sqrt((nCells * w - w * w) / (nCells - 1));
-          gi[s][i] = denom > 0 ? (localSum - mean * w) / denom : 0;
+          if (!(denom > 0)) continue;
+          const z = (localSum - mean * w) / denom;
+          gi[s][i] = z;
+          // The local sum and the mean of w cells can each be off by w times the largest
+          // rounding, and the standard deviation by that rounding.
+          const error = (2 * w * largest) / denom + (Math.abs(z) * largest) / std;
+          zRounding[i] = Math.max(zRounding[i], error);
         }
       }
     }
@@ -1820,7 +1834,9 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         if (!cellHasEvent[i]) continue;
         const zSeries: number[] = [];
         for (let s = 0; s < timeSteps; s++) zSeries.push(gi[s][i]);
-        const mk = mannKendall(denseRanks(zSeries, Z_SCORE_TIE_TOLERANCE));
+        // Both of two z-scores can be off.
+        const tolerance = Math.max(Z_SCORE_TIE_TOLERANCE, 2 * zRounding[i]);
+        const mk = mannKendall(denseRanks(zSeries, tolerance));
         const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
         patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
         const cellWest = minLon + col * cellLon;

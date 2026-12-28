@@ -1223,6 +1223,25 @@ describe("emerging hot spot (space-time cube)", () => {
     assert.deepEqual(run5x5(0, [1e15, 1e15, -2e15]), patterns);
   });
 
+  it("finds the same trends when the weights of a day all shift", () => {
+    const patterns = [0, 1e6, 1e8].map((shift) => {
+      const pts: Array<[number, number, Record<string, unknown>]> = [];
+      for (let day = 0; day < 10; day++)
+        for (let cell = 0; cell < 25; cell++) {
+          const w = shift * (1 + day / 9) + ((2 * cell * cell) % 9) / 10 + (cell < 8 ? 1 : 0);
+          const lonLat = [(cell % 5) * 0.05, Math.floor(cell / 5) * 0.05] as const;
+          pts.push([...lonLat, { t: BASE + day * DAY_MS, w }]);
+        }
+      const params = { ...cubeParams, weightField: "w" };
+      const { results } = run(emergingHotSpotTool, pointLayer(pts), params);
+      return results[0].geojson.features.map((f) => f.properties?.pattern as string);
+    });
+    assert.ok(patterns[0].includes("Persistent Hot Spot"));
+    assert.deepEqual(patterns[1], patterns[0]);
+    // The weights themselves are rounded here, by more than the usual tolerance.
+    assert.deepEqual(patterns[2], patterns[0]);
+  });
+
   it("finds no pattern when the weights of a cell cancel out", () => {
     // 0.1 + 0.2 - 0.3 is 5.6e-17, next to cells that add up to exactly 0.
     const pts: Array<[number, number, Record<string, unknown>]> = [];
