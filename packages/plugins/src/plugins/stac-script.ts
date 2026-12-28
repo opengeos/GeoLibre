@@ -191,7 +191,7 @@ function pythonLines(
     '            raise urllib.error.HTTPError(newurl, code, "redirect to a non-http address", headers, fp)',
     "        if self.keep_method and code in (307, 308):",
     "            return urllib.request.Request(",
-    "                newurl, data=req.data, headers=dict(req.header_items()), method=req.get_method()",
+    "                newurl, data=req.data, headers=dict(req.headers), method=req.get_method()",
     "            )",
     "        # Python 3.9 and 3.10 refuse a 308 here; it is a 307 for a GET.",
     "        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, newurl)",
