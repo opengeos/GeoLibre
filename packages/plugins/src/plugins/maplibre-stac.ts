@@ -3069,6 +3069,8 @@ function buildPanel(container: HTMLElement): () => void {
   const connectCatalog = async (): Promise<StacConnection | undefined> => {
     const url = urlField.input.value.trim();
     setDisabled(connectButton, true);
+    // A pending save must not write its status over this connection's.
+    searchGeneration += 1;
     setStatus(labels.connecting);
     try {
       connection = await connectStac(url, fetch, controller.signal);
