@@ -50,8 +50,12 @@ describe("slugifyKey", () => {
   it("gives one key for the same word however it is encoded or capitalized", () => {
     assert.equal(slugifyKey("Größe".normalize("NFD")), "größe");
     assert.equal(slugifyKey("İSİM"), "isim");
-    // "İ" with a dot below, composed and decomposed.
-    assert.equal(slugifyKey("\u0130\u0323"), slugifyKey("I\u0323\u0307"));
+    // "İ" with a dot below, composed and decomposed, is a capital "ị".
+    assert.equal(slugifyKey("\u0130\u0323"), "\u1ecb");
+    assert.equal(slugifyKey("I\u0323\u0307"), "\u1ecb");
+    // A Greek word keeps the "ς" it is spelled with at its end.
+    assert.equal(slugifyKey("Είδος"), "είδος");
+    assert.equal(slugifyKey("ΥΨΟΣ ΔΕΝΤΡΟΥ"), "υψος_δεντρου");
   });
 
   it("ignores the invisible mark that many emoji end in", () => {
@@ -59,6 +63,9 @@ describe("slugifyKey", () => {
     assert.equal(slugifyKey("✏️"), "field");
     assert.equal(slugifyKey("✏️ Note"), "note");
     assert.equal(slugifyKey("1️⃣ Name"), "1_name");
+    assert.equal(slugifyKey("Note\ufe0f"), "note");
+    // A Chinese letter can be followed by one that picks its shape.
+    assert.equal(slugifyKey("葛\u{e0100}城"), "葛城");
   });
 
   it("falls back to 'field' for empty/symbol-only labels", () => {

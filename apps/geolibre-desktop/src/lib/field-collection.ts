@@ -206,8 +206,10 @@ export function collectionMetadata(
   };
 }
 
+// Invisible characters that only pick the look of the one before, as in many emoji.
+const VARIATION_SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 // A run of digits and letters of any script, each letter with its accents or vowel
-// signs. Other marks are left out: many emoji end in an invisible one (U+FE0F).
+// signs.
 const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
 
 /**
@@ -217,10 +219,12 @@ const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
  */
 export function slugifyKey(label: string, taken: Iterable<string> = []): string {
   const text = label
-    .normalize("NFC")
+    .replace(VARIATION_SELECTOR_RE, "")
+    .normalize("NFD")
     .toLowerCase()
-    // The Turkish "İ" lowercases to "i" plus a combining dot.
-    .replace(/i\u0307/g, "i")
+    // The Turkish "İ" lowercases to "i" plus a combining dot, which can come after
+    // other marks.
+    .replace(/i(\p{M}*?)\u0307/gu, "i$1")
     .normalize("NFC");
   const base = text.match(KEY_WORD_RE)?.join("_") ?? "field";
   const used = new Set(taken);
