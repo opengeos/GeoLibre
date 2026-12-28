@@ -5,7 +5,7 @@ import {
   extrusionBaseValue,
   extrusionColorValue,
   extrusionHeightValue,
-  getLayerFeatureCount,
+  hasLayerVectorData,
   isVectorColorExpression,
   vectorCircleColorValue,
   vectorFillColorValue,
@@ -507,15 +507,24 @@ function withControlDataMetadata(
   return next;
 }
 
+/** Whether two metadata records differ in nothing but what follows from the data. */
+function onlyControlDataChanged(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): boolean {
+  return recordsEqual(withControlDataMetadata(before, after), after);
+}
+
 /**
  * Makes the store layers describe the data the control holds again after an
  * undo or redo, which brings back the description from before a reload but not
- * the data.
+ * the data. It runs while the sync is suspended too: it does not call into the
+ * control, and a refresh that is given up ends without a sync.
  */
 function keepControlDataMetadata(): void {
   const control = syncedControl;
   // A layer with a geometry reader draws the features that the step restored.
-  if (!control || isVectorStoreSyncSuspended() || geometryReaders.has(control)) return;
+  if (!control || geometryReaders.has(control)) return;
   const infos = new Map(control.getLayers().map((info) => [info.id, info]));
   for (const layer of useAppStore.getState().layers) {
     const info = infos.get(layer.id);
@@ -535,7 +544,8 @@ function keepControlDataMetadata(): void {
  *
  * A change in what the control read from the data alone, as after a reload, is
  * no undo step: undoing it would not bring the old data back. On an engine that
- * draws the features from the store, it is one if it replaces features.
+ * draws the features from the store, it is one if it replaces a collection, also
+ * an empty one, which the undo history counts as loaded.
  *
  * @param control - The vector control to mirror.
  * @param options - `preserveLayerIds` names store layers that must survive this
@@ -643,13 +653,13 @@ export function syncVectorLayersToStore(
       const isEdit =
         adoptedReplay ||
         existing.type !== layer.type ||
-        (geojsonChanged && getLayerFeatureCount(existing) > 0) ||
+        (geojsonChanged && hasLayerVectorData(existing)) ||
         (geometryReader !== undefined && !recordsEqual({ ...existing.style }, { ...style })) ||
         existing.visible !== visible ||
         existing.opacity !== opacity ||
         existing.sourcePath !== sourcePath ||
         !recordsEqual(existing.source, source) ||
-        !recordsEqual(withControlDataMetadata(existing.metadata, metadata), metadata);
+        !onlyControlDataChanged(existing.metadata, metadata);
       if (isEdit || geojsonChanged || !recordsEqual(existing.metadata, metadata)) {
         const write = () =>
           useAppStore.getState().updateLayer(layer.id, {

@@ -1663,6 +1663,19 @@ describe("syncVectorLayersToStore and the undo history", () => {
     describesReload();
   });
 
+  it("describes the reloaded data after an undo while the sync is suspended", () => {
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+    report(reloaded);
+
+    // Another layer's refresh holds the suspension, and may end without a sync.
+    runWithVectorStoreSyncSuspended(() => undo());
+
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().metadata.featureCount, 300);
+    assert.deepEqual(layer().metadata.nativeLayerIds, reloaded.layerIds);
+  });
+
   it("does not bring back or drop layers when it follows an undo", () => {
     open(createVectorStoreLayer(infos[0]!));
     useAppStore.getState().addLayer(createVectorStoreLayer(vectorInfo({ id: "failed" })));
@@ -1707,5 +1720,28 @@ describe("syncVectorLayersToStore and the undo history", () => {
     undo();
     assert.equal(layer().geojson, replaced);
     assert.equal(layer().metadata.featureCount, 2);
+  });
+
+  it("records a reload that fills a layer the globe has loaded without features", () => {
+    const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
+    let drawn = empty;
+    setVectorGeometryReader(control, () => drawn);
+    const saved = createVectorStoreLayer(infos[0]!);
+    open({
+      ...saved,
+      type: "geojson",
+      source: { ...saved.source, type: "geojson" },
+      geojson: empty,
+    });
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+
+    drawn = { ...empty, features: [{ type: "Feature", properties: {}, geometry: null }] } as never;
+    report({ featureCount: 1 });
+
+    // Without a step of its own, undoing the rename would empty the layer.
+    assert.equal(steps(), 2);
+    undo();
+    assert.equal(layer().geojson, empty);
+    assert.equal(layer().name, "Renamed");
   });
 });
