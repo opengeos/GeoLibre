@@ -3024,7 +3024,8 @@ function buildPanel(container: HTMLElement): () => void {
         pageCriteria = criteria;
         lastSearch = { options: searchOptions, request, viaGet };
         // An API's search can be written down once it has answered.
-        exportSelect.hidden = !connection.isApi;
+        // A search only a GET request answered cannot be written as a script, so offer none.
+        exportSelect.hidden = !connection.isApi || viaGet;
       }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
@@ -3094,7 +3095,7 @@ function buildPanel(container: HTMLElement): () => void {
       releaseFilter.wrap.style.display =
         browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
-      // Shown once a search has answered, and gone when the results are cleared.
+      // Hidden until a search of this catalog has answered; the search shows it.
       exportSelect.hidden = true;
       renderSection.hidden = false;
       clearSearchResults(false);

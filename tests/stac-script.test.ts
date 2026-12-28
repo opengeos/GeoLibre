@@ -219,6 +219,22 @@ describe("buildStacScript", () => {
     }
   });
 
+  it("refuses a login nested in a parameter, but not the names a filter uses", () => {
+    const nested = { ...SEARCH, additional: { query: { token: { eq: "x" } } } };
+    assert.throws(() => buildStacScript(API, nested, "bash"), /"token"/);
+    const listed = { ...SEARCH, additional: { filter: { args: [{ apikey: 1 }] } } };
+    assert.throws(() => buildStacScript(API, listed, "python"), /"apikey"/);
+    // The cloud filter the panel adds has "op", "args" and "property" and is written.
+    assert.match(buildStacScript(API, SEARCH, "bash").text, /eo:cloud_cover/);
+  });
+
+  it("keeps downloaded names inside the output folder", () => {
+    const text = buildStacScript(API, SEARCH, "python").text;
+    assert.match(text, /def safe\(text\):/);
+    assert.match(text, /safe\(item_id\)/);
+    assert.match(text, /name = safe\(/);
+  });
+
   it("refuses a search only a GET request answered", () => {
     assert.throws(
       () => buildStacScript(API, SEARCH, "bash", { viaGet: true }),

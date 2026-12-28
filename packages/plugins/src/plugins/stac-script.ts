@@ -86,6 +86,25 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The first member name, at any depth, that looks like a password, token or key. */
+function credentialKey(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const found = credentialKey(entry);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, entry] of Object.entries(value)) {
+      if (isCredentialName(key)) return key;
+      const found = credentialKey(entry);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
 /** The most threads a script is told to download with, as in the panel. */
 const MAX_SCRIPT_WORKERS = 16;
 
@@ -103,6 +122,7 @@ function pythonLines(
   return [
     "import json",
     "import os",
+    "import re",
     "import shutil",
     "import urllib.request",
     "from concurrent.futures import ThreadPoolExecutor",
@@ -142,10 +162,15 @@ function pythonLines(
         ]
       : []),
     "",
+    "def safe(text):",
+    "    # Names come from the catalog: keep them to one plain path part inside OUTPUT_DIR.",
+    '    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text)).strip(".") or "_"',
+    "",
+    "",
     "def download(job):",
     "    item_id, key, href = job",
-    "    name = os.path.basename(urlparse(href).path) or key",
-    "    path = os.path.join(OUTPUT_DIR, item_id, name)",
+    "    name = safe(os.path.basename(urlparse(href).path) or key)",
+    "    path = os.path.join(OUTPUT_DIR, safe(item_id), name)",
     "    os.makedirs(os.path.dirname(path), exist_ok=True)",
     "    try:",
     ...(signed ? ["        href = sign(href)"] : []),
@@ -159,13 +184,14 @@ function pythonLines(
     'items = post(SEARCH_URL, BODY).get("features", [])',
     'print(f"{len(items)} items")',
     "for item in items:",
-    '    print(item["id"], item["properties"].get("datetime"))',
+    '    print(item.get("id"), (item.get("properties") or {}).get("datetime"))',
     "",
     "jobs = [",
-    '    (item["id"], key, item["assets"][key]["href"])',
+    '    (item.get("id", "item"), key, asset["href"])',
     "    for item in items",
     "    for key in ASSETS",
-    '    if key in item.get("assets", {}) and item["assets"][key]["href"].startswith("http")',
+    '    for asset in [(item.get("assets") or {}).get(key)]',
+    '    if asset and str(asset.get("href", "")).startswith("http")',
     "]",
     "if jobs:",
     "    with ThreadPoolExecutor(max_workers=WORKERS) as pool:",
@@ -359,7 +385,7 @@ export function buildStacScript(
     );
   }
   const body = known.request ?? stacSearchRequest(options);
-  const secret = Object.keys(body).find(isCredentialName);
+  const secret = credentialKey(body);
   if (secret !== undefined) {
     throw new LocalizedError(
       "stacScript.errors.credentialField",
