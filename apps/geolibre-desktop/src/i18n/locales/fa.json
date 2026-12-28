@@ -5677,7 +5677,7 @@
       "pinToCompareHint": "یک عارضه را برای سنجاق کردن انتخاب کنید، سپس برای مقایسه، نشانگر را روی عوارض دیگر همان لایه ببرید.",
       "pinToCompareUnsupported": "مقایسهٔ عوارض روی نقشه‌های MapLibre، Mapbox و ArcGIS کار می‌کند.",
       "stopComparing": "توقف مقایسه",
-      "findSimilarEllipsis": "یافتن عوارض مشابه...",
+      "findSimilarEllipsis": "یافتن عوارض مشابه…",
       "invertSelection": "وارونه کردن انتخاب",
       "clearSelection": "پاک کردن انتخاب",
       "exportSelection": "خروجی عوارض انتخاب‌شده به‌عنوان لایه",

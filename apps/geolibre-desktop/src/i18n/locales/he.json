@@ -5787,7 +5787,7 @@
       "pinToCompareHint": "יש לבחור ישות אחת כדי להצמיד אותה, ואז להעביר את העכבר מעל ישויות אחרות בשכבתה כדי להשוות.",
       "pinToCompareUnsupported": "השוואת ישויות פועלת במפות MapLibre, Mapbox ו-ArcGIS.",
       "stopComparing": "הפסקת השוואה",
-      "findSimilarEllipsis": "חיפוש ישויות דומות...",
+      "findSimilarEllipsis": "חיפוש ישויות דומות…",
       "invertSelection": "היפוך בחירה",
       "clearSelection": "נקה בחירה",
       "exportSelection": "ייצא ישויות נבחרות כשכבה",
