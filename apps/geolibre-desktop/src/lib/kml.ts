@@ -28,6 +28,12 @@ interface KmlStyle {
   // that the spec has no key for, so it is round-tripped here and wired into
   // circle-opacity by the map package.
   "marker-opacity"?: number;
+  /**
+   * `<PolyStyle><outline>0</outline>`. Applied by `placemarkProperties` and
+   * never emitted: it hides the border of polygons only, while the same style
+   * can be shared with lines.
+   */
+  noOutline?: true;
   /** Archive-relative/remote KML icon reference, resolved by `resolveKmlFeatureIcons`. */
   [KML_ICON_HREF_PROPERTY]?: string;
 }
@@ -76,7 +82,7 @@ export function parseKmlText(text: string): FeatureCollection {
       type: "Feature",
       geometry,
       properties: {
-        ...placemarkProperties(placemark, styles, styleMaps),
+        ...placemarkProperties(placemark, geometry, styles, styleMaps),
         ...(folders.length > 0 ? { [KML_FOLDER_PATH_PROPERTY]: folders } : {}),
         ...(time ? { [KML_TIME_PROPERTY]: time } : {}),
       },
@@ -424,6 +430,7 @@ function numberOr(value: string | undefined | null, fallback: number): number {
 
 function placemarkProperties(
   placemark: Element,
+  geometry: Geometry,
   styles: Map<string, KmlStyle>,
   styleMaps: Map<string, string>,
 ): GeoJsonProperties {
@@ -438,8 +445,15 @@ function placemarkProperties(
     if (!(key in properties)) properties[key] = value;
   }
 
-  const style = resolvePlacemarkStyle(placemark, styles, styleMaps);
+  const { noOutline, ...style } = resolvePlacemarkStyle(placemark, styles, styleMaps);
+  if (noOutline && isPolygonal(geometry)) style["stroke-opacity"] = 0;
   return { ...properties, ...style };
+}
+
+function isPolygonal(geometry: Geometry): boolean {
+  return geometry.type === "GeometryCollection"
+    ? geometry.geometries.every(isPolygonal)
+    : geometry.type === "Polygon";
 }
 
 function resolvePlacemarkStyle(
@@ -520,6 +534,7 @@ function styleFromElement(element: Element): KmlStyle {
     } else if (!filled) {
       style["fill-opacity"] = 0;
     }
+    if (childText(polyStyle, "outline") === "0") style.noOutline = true;
   }
 
   const iconStyle = directChild(element, "IconStyle");
