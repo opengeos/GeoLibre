@@ -1151,7 +1151,7 @@ export class PluginManager {
       /**
        * Plugins switched on in this project that `state` does not list yet,
        * because they are still loading. They stay on, unless the map was
-       * replaced under them.
+       * replaced or changed its engine under them.
        */
       keepLoading?: readonly string[];
     } = {},
