@@ -1200,6 +1200,42 @@ describe("emerging hot spot (space-time cube)", () => {
     }
   });
 
+  it("keeps a hot spot that is small next to a large common weight", () => {
+    const run5x5 = (offset: number) => {
+      const pts: Array<[number, number, Record<string, unknown>]> = [];
+      for (let day = 0; day < 6; day++)
+        for (let row = 0; row < 5; row++)
+          for (let col = 0; col < 5; col++) {
+            const middle = Math.abs(row - 2) <= 1 && Math.abs(col - 2) <= 1;
+            const w = offset + (middle ? 0.5 : 0);
+            pts.push([col * 0.05, row * 0.05, { t: BASE + day * DAY_MS, w }]);
+          }
+      const params = { ...cubeParams, weightField: "w" };
+      const { results } = run(emergingHotSpotTool, pointLayer(pts), params);
+      return results[0].geojson.features.map((f) => f.properties?.pattern as string);
+    };
+    const patterns = run5x5(1e12);
+    assert.ok(patterns.includes("Persistent Hot Spot"));
+    assert.deepEqual(patterns, run5x5(0));
+  });
+
+  it("finds no pattern when the weights of a cell cancel out", () => {
+    // 0.1 + 0.2 - 0.3 is 5.6e-17, next to cells that add up to exactly 0.
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 5; day++)
+      for (let row = 0; row < 5; row++)
+        for (let col = 0; col < 5; col++)
+          for (const w of row === 2 && col === 2 ? [0.1, 0.2, -0.3] : [0.3, -0.3])
+            pts.push([col * 0.05, row * 0.05, { t: BASE + day * DAY_MS, w }]);
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), {
+      ...cubeParams,
+      weightField: "w",
+    });
+    for (const { properties } of results[0].geojson.features) {
+      assert.equal(properties?.pattern, "No Pattern Detected");
+    }
+  });
+
   it("finds no trend in a cell that is equally hot in every step", () => {
     // Eight events a day in the middle cell and one in each of two corners. One more
     // moves along the edge, which only changes the order the sums are added up in.
@@ -1312,6 +1348,9 @@ describe("composite score normalization", () => {
     assert.deepEqual(normalizeFieldValues([7, 7, 7], "min-max"), [0.5, 0.5, 0.5]);
     assert.deepEqual(normalizeFieldValues([7, 7, 7], "z-score"), [0.5, 0.5, 0.5]);
     assert.deepEqual(normalizeFieldValues([0.1, 0.1, 0.1], "z-score"), [0.5, 0.5, 0.5]);
+    for (const method of ["min-max", "z-score"] as const) {
+      assert.deepEqual(normalizeFieldValues([0.3, 0.1 + 0.2], method), [0.5, 0.5]);
+    }
   });
 
   it("keeps missing values missing", () => {

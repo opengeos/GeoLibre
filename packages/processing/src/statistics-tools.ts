@@ -166,25 +166,24 @@ function twoSidedP(z: number): number {
 /** Relative spread of equal values that were computed in different ways: 0.3 and 0.1 + 0.2. */
 const EQUAL_VALUES_TOLERANCE = 8 * Number.EPSILON;
 
-/** The same for sums, where every term adds its own rounding. */
-const EQUAL_SUMS_TOLERANCE = 1e-12;
-
 /**
- * Whether the values are all within a relative `tolerance` of each other. True
- * when there are none.
+ * Whether the values are all equal, apart from rounding. True when there are
+ * none. `magnitude` is the size of the numbers they were computed from, which
+ * sets how far apart rounding can put them: by default the largest value itself.
  *
  * Their variance does not tell: the mean of a hundred values of 0.1 is not 0.1
  * but 0.09999999999999998, so each of them is one (tiny) standard deviation above
  * it, and all of them come out as a hot spot.
  */
-function allEqual(values: ArrayLike<number>, tolerance = EQUAL_VALUES_TOLERANCE): boolean {
+function allEqual(values: ArrayLike<number>, magnitude?: number): boolean {
   let min = Infinity;
   let max = -Infinity;
   for (let i = 0; i < values.length; i++) {
     if (values[i] < min) min = values[i];
     if (values[i] > max) max = values[i];
   }
-  return max - min <= tolerance * Math.max(Math.abs(min), Math.abs(max));
+  const size = magnitude ?? Math.max(Math.abs(min), Math.abs(max));
+  return max - min <= EQUAL_VALUES_TOLERANCE * size;
 }
 
 /**
@@ -1744,6 +1743,13 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
 
     // Aggregate events into the cube: cube[step][cell] = summed count/weight.
     const cube: Float64Array[] = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    // Every addition rounds in proportion to the sum it gives, so the running sums
+    // of a bin, added up, bound the rounding in its total. For a bin with one event that
+    // is the event itself, so large weights that differ a little stay different.
+    const runningSums: Float64Array[] = Array.from(
+      { length: timeSteps },
+      () => new Float64Array(nCells),
+    );
     const cellTotal = new Float64Array(nCells);
     // Presence is tracked separately from the summed weight: with a signed
     // weight field (a delta, an anomaly) a cell's events can sum to zero or a
@@ -1756,6 +1762,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       const cell = row * cols + col;
       const step = Math.min(timeSteps - 1, Math.max(0, Math.floor((e.time - minTime) / stepMs)));
       cube[step][cell] += e.weight;
+      runningSums[step][cell] += Math.abs(cube[step][cell]);
       cellTotal[cell] += e.weight;
       cellHasEvent[cell] = 1;
     }
@@ -1765,7 +1772,9 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
     for (let s = 0; s < timeSteps; s++) {
       const slice = cube[s];
       // Constant slice (e.g. all empty) → z = 0 everywhere.
-      if (allEqual(slice, EQUAL_SUMS_TOLERANCE)) continue;
+      let magnitude = 0;
+      for (const size of runningSums[s]) if (size > magnitude) magnitude = size;
+      if (allEqual(slice, magnitude)) continue;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
       let sum = 0;
       for (let i = 0; i < nCells; i++) sum += slice[i];
@@ -1773,7 +1782,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       let sq = 0;
       for (let i = 0; i < nCells; i++) sq += (slice[i] - mean) ** 2;
       const std = Math.sqrt(sq / nCells);
-      if (std === 0) continue;
+      if (std === 0) continue; // the squares of tiny weights can underflow to 0
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < cols; col++) {
           const i = row * cols + col;
@@ -1971,10 +1980,9 @@ export function normalizeFieldValues(
       if (value < min) min = value;
       if (value > max) max = value;
     }
-    normalized =
-      max === min
-        ? values.map((value) => (value === null ? null : 0.5))
-        : values.map((value) => (value === null ? null : (value - min) / (max - min)));
+    normalized = allEqual(present)
+      ? values.map((value) => (value === null ? null : 0.5))
+      : values.map((value) => (value === null ? null : (value - min) / (max - min)));
   }
   if (direction === "lower") {
     return normalized.map((value) => (value === null ? null : 1 - value));
