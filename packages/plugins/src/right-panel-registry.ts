@@ -257,6 +257,25 @@ export function openRightPanel(id: string): boolean {
 }
 
 /**
+ * Give `id` its place in the rail of its dock without making it the active
+ * panel. Returns false if no panel with that id is registered.
+ */
+export function addRightPanelToRail(id: string): boolean {
+  const panel = registry.get(id);
+  if (!panel) return false;
+  if (visibleIds.has(id)) return true;
+  visibleIds.add(id);
+  panelDocks.set(id, normalizeDock(panel.dock));
+  emit();
+  return true;
+}
+
+/** The plugin that owns the active panel, or null when none is expanded. */
+export function getExpandedRightPanelOwner(): string | null {
+  return activeId === null || collapsed ? null : (owners.get(activeId) ?? null);
+}
+
+/**
  * Collapse the active panel to its rail without closing it. The panel keeps the
  * dock (it stays the active panel); the rail is just a narrow strip. No-op
  * unless `id` is the active panel and currently expanded.

@@ -772,19 +772,48 @@ export function listPluginArchivesFromFile(): Promise<InstalledWebPlugin[]> {
 const toggledActivations = new WeakMap<Promise<boolean>, number>();
 
 /**
- * The plugins the user switched on in the open project that are still loading.
- * The project does not list them yet, because `toggle` saves a choice only once
- * the plugin has mounted, so a restore in the meantime has to be told to keep
- * them.
+ * The `projectLoadCount` whose plugins were restored last. Unlike
+ * `projectGeneration`, a peer's edit in a shared session leaves it alone.
+ */
+let restoredProject: number | null = null;
+
+/**
+ * The plugins `toggle` switched on or off before the open project's plugins
+ * were restored, oldest choice first, with the `projectLoadCount` they belong
+ * to. Saving one right away would make the few plugins that are on so far the
+ * project's whole list.
+ */
+const heldChoices = new Map<string, number>();
+
+/**
+ * The plugins the user switched on or off in the open project that the project
+ * does not know about yet: those still loading, and those that settled before
+ * the project's plugins were restored. A restore has to be told to keep them.
  *
  * @returns The ids of those plugins.
  */
-export function loadingPluginChoices(): string[] {
+export function unsavedPluginChoices(): string[] {
   const { projectLoadCount } = useAppStore.getState();
-  return manager.list().flatMap(({ id }) => {
+  const held = [...heldChoices].flatMap(([id, project]) =>
+    project === projectLoadCount ? [id] : [],
+  );
+  const loading = manager.list().flatMap(({ id }) => {
     const pending = manager.pendingActivation(id);
     return pending && toggledActivations.get(pending) === projectLoadCount ? [id] : [];
   });
+  return [...new Set([...held, ...loading])];
+}
+
+/**
+ * Notes that the open project's plugins are restored, and saves the choices
+ * that waited for it together with them.
+ */
+export function savePluginChoicesAfterRestore(): void {
+  const { projectLoadCount, setProjectPlugins } = useAppStore.getState();
+  restoredProject = projectLoadCount;
+  const waiting = [...heldChoices.values()].includes(projectLoadCount);
+  heldChoices.clear();
+  if (waiting) setProjectPlugins(projectPluginStateSnapshot());
 }
 
 export function usePluginRegistry() {
@@ -814,7 +843,14 @@ export function usePluginRegistry() {
           const { mapLayout, setMapGrid } = useAppStore.getState();
           if (mapLayout.rows * mapLayout.cols > 1) setMapGrid(1, 1);
         }
-        persistProjectPluginState(before);
+        const { projectLoadCount } = useAppStore.getState();
+        if (restoredProject === projectLoadCount) {
+          persistProjectPluginState(before);
+        } else if (JSON.stringify(projectPluginStateSnapshot()) !== before) {
+          // Delete first, so the newest choice comes last.
+          heldChoices.delete(id);
+          heldChoices.set(id, projectLoadCount);
+        }
       };
       // Plugin controls are imperative MapLibre code, so a throw here escapes
       // React's error boundaries. Contain it so one bad plugin can't break the
@@ -824,12 +860,16 @@ export function usePluginRegistry() {
         manager.toggle(id, appApi);
         const pending = manager.pendingActivation(id);
         if (pending) {
-          toggledActivations.set(pending, useAppStore.getState().projectLoadCount);
+          const project = useAppStore.getState().projectLoadCount;
+          toggledActivations.set(pending, project);
           // Wait for the actual mount before changing the layout or saving its
-          // settings. A failed or cancelled lazy import leaves the grid intact.
+          // settings. A failed or cancelled lazy import leaves the grid intact,
+          // and a project opened in the meantime does not get the choice.
           void pending
             .then((activated) => {
-              if (activated) persistSettledToggle();
+              if (activated && useAppStore.getState().projectLoadCount === project) {
+                persistSettledToggle();
+              }
             })
             .catch((error: unknown) => reportPluginError(id, "toggle", error));
           return;
