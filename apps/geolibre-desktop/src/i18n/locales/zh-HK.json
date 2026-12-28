@@ -1528,7 +1528,7 @@
       "file": "分隔文本文件",
       "fileFilter": "CSV / TSV / TXT / Excel",
       "urlPlaceholder": "https://example.com/data.csv",
-      "urlHelp": "也可以使用 Google Sheets 表格的鏈接，前提是該表格已共享給“知道鏈接的任何人”。",
+      "urlHelp": "也可以使用 Google Sheets 表格的鏈接，前提是該表格已共享給“知道連結的任何人”。",
       "retrieving": "正在獲取...",
       "retrieveColumns": "獲取字段",
       "delimiter": "分隔符",
@@ -1559,7 +1559,7 @@
       "geocodeStopped_other": "地理編碼器拒絕了一個請求（HTTP {{status}}），因此有 {{count}} 行未發送，並以無位置的形式添加。請稍後重試。"
     },
     "googleSheets": {
-      "notShared": "無法讀取此 Google Sheets 表格。請在 Google Sheets 中選擇“共享”，並將“常規訪問權限”設為“知道鏈接的任何人”。如果已如此設置，請檢查是否允許查看者下載該表格。",
+      "notShared": "無法讀取此 Google Sheets 表格。請在 Google Sheets 中選擇“共用”，並將“一般存取權”設為“知道連結的任何人”。如果已如此設置，請檢查是否允許查看者下載該表格。",
       "tabMissing": "該 Google Sheets 表格中沒有鏈接所指向的工作表標籤頁。請在 Google Sheets 中打開所需的標籤頁，然後使用其自身的鏈接添加。",
       "notFound": "找不到此 Google Sheets 表格。它可能已被刪除，或者鏈接不完整。",
       "unreachable": "無法連接到 Google Sheets。請檢查您的互聯網連接，然後重試。"
