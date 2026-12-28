@@ -159,6 +159,10 @@ describe("global Moran's I", () => {
     });
     assert.ok(constant.messages.some((m) => m.includes("constant")));
 
+    // The mean of ten values of 0.1 is not 0.1, so their variance is not 0.
+    const decimals = run(globalMoransITool, gradientLine(new Array(10).fill(0.1)), { k: 2 });
+    assert.ok(decimals.messages.some((m) => m.includes("constant")));
+
     const tooFew = run(globalMoransITool, gradientLine([1, 2]), { k: 1 });
     assert.ok(tooFew.messages.some((m) => m.includes("at least 3")));
   });
@@ -197,6 +201,16 @@ describe("Getis-Ord Gi*", () => {
     ]);
     const { messages } = run(getisOrdTool, layer, { k: 2 });
     assert.ok(messages.some((m) => m.includes("constant")));
+  });
+
+  it("does not make hot or cold spots of a constant decimal", () => {
+    for (const v of [0.1, 0.7, -3.3]) {
+      const { messages, results } = run(getisOrdTool, gradientLine(new Array(100).fill(v)), {
+        k: 8,
+      });
+      assert.equal(results.length, 0, `${v}`);
+      assert.ok(messages.some((m) => m.includes("constant")));
+    }
   });
 });
 
@@ -241,6 +255,13 @@ describe("local Moran's I (LISA)", () => {
     const middle = results[0].geojson.features.find((f) => f.properties?.["v"] === 0);
     assert.equal(middle?.properties?.["v_lisa_p"], 1);
     assert.equal(middle?.properties?.["v_lisa_cluster"], "Not significant");
+  });
+
+  it("errors when the value field is a constant decimal", () => {
+    const layer = gradientLine(new Array(10).fill(0.1));
+    const { messages, results } = run(localMoransITool, layer, { k: 2, permutations: 99 });
+    assert.equal(results.length, 0);
+    assert.ok(messages.some((m) => m.includes("constant")));
   });
 
   it("does not flag a value that differs from the mean only by rounding", () => {
@@ -1139,6 +1160,60 @@ describe("emerging hot spot (space-time cube)", () => {
     assert.ok(fc.features.every((f) => (f.properties?.total as number) < 0));
   });
 
+  it("finds no pattern when every cell has the same decimal weight", () => {
+    const grid = (weights: (row: number, col: number) => number[]) => {
+      const pts: Array<[number, number, Record<string, unknown>]> = [];
+      for (let day = 0; day < 5; day++)
+        for (let row = 0; row < 5; row++)
+          for (let col = 0; col < 5; col++)
+            for (const w of weights(row, col))
+              pts.push([col * 0.05, row * 0.05, { t: BASE + day * DAY_MS, w }]);
+      return pointLayer(pts);
+    };
+    for (const layer of [
+      grid(() => [0.1]),
+      // 0.1 + 0.2 is 0.30000000000000004.
+      grid((row, col) => (row === 2 && col === 2 ? [0.1, 0.2] : [0.3])),
+    ]) {
+      const { results } = run(emergingHotSpotTool, layer, { ...cubeParams, weightField: "w" });
+      const cells = results[0].geojson.features;
+      assert.equal(cells.length, 25);
+      for (const { properties } of cells) {
+        assert.equal(properties?.pattern, "No Pattern Detected");
+        assert.equal(properties?.final_gi_z, 0);
+      }
+    }
+  });
+
+  it("finds no trend in a cell that is equally hot in every step", () => {
+    // Eight events a day in the middle cell and one in each of two corners. One more
+    // moves along the edge, which only changes the order the sums are added up in.
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 6; day++) {
+      const t = BASE + day * DAY_MS;
+      pts.push([0, 0, { t }], [0.4, 0.4, { t }], [0.4, 0.05 * (day + 1), { t }]);
+      for (let i = 0; i < 8; i++) pts.push([0.2, 0.2, { t }]);
+    }
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), cubeParams);
+    const middle = results[0].geojson.features.find((f) => f.properties?.total === 48);
+    assert.equal(middle?.properties?.pattern, "Persistent Hot Spot");
+    assert.equal(middle?.properties?.mk_tau, 0);
+    assert.equal(middle?.properties?.mk_p, 1);
+  });
+
+  it("still finds the trend of a cell that gets hotter", () => {
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 6; day++) {
+      const t = BASE + day * DAY_MS;
+      for (let i = 0; i < 8; i++) pts.push([0, 0, { t }], [0.4, 0.4, { t }]);
+      for (let i = 0; i < 20 + 5 * day; i++) pts.push([0.2, 0.2, { t }]);
+    }
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), cubeParams);
+    const middle = results[0].geojson.features.find((f) => f.properties?.total === 195);
+    assert.equal(middle?.properties?.pattern, "Intensifying Hot Spot");
+    assert.equal(middle?.properties?.mk_tau, 1);
+  });
+
   it("counts features dropped for a missing/invalid weight in the skip tally", () => {
     const layer = spaceTimeLayer();
     // Give only some features a numeric weight; the rest are dropped as skipped.
@@ -1205,6 +1280,7 @@ describe("composite score normalization", () => {
   it("gives a field with no spread the neutral 0.5", () => {
     assert.deepEqual(normalizeFieldValues([7, 7, 7], "min-max"), [0.5, 0.5, 0.5]);
     assert.deepEqual(normalizeFieldValues([7, 7, 7], "z-score"), [0.5, 0.5, 0.5]);
+    assert.deepEqual(normalizeFieldValues([0.1, 0.1, 0.1], "z-score"), [0.5, 0.5, 0.5]);
   });
 
   it("keeps missing values missing", () => {

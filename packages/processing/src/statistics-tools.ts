@@ -163,6 +163,26 @@ function twoSidedP(z: number): number {
   return 2 * (1 - normalCdf(Math.abs(z)));
 }
 
+/** Largest relative spread that rounding can give to equal values. */
+const EQUAL_VALUES_TOLERANCE = 1e-12;
+
+/**
+ * Whether the values are all equal, apart from rounding.
+ *
+ * Their variance does not tell: the mean of a hundred values of 0.1 is not 0.1
+ * but 0.09999999999999998, so each of them is one (tiny) standard deviation above
+ * it, and all of them come out as a hot spot.
+ */
+function allEqual(values: ArrayLike<number>): boolean {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  return max - min <= EQUAL_VALUES_TOLERANCE * Math.max(Math.abs(min), Math.abs(max));
+}
+
 /**
  * Area-weighted centroid of a polygon or multipolygon in lon/lat, holes
  * subtracted: the planar centroid GeoDa and PySAL use. Null when the area is
@@ -668,7 +688,7 @@ export const globalMoransITool: ProcessingAlgorithm = {
     const mean = sample.values.reduce((a, b) => a + b, 0) / n;
     const z = sample.values.map((v) => v - mean);
     const m2 = z.reduce((acc, zi) => acc + zi * zi, 0);
-    if (m2 === 0) {
+    if (allEqual(sample.values)) {
       ctx.log("Error: the value field is constant; Moran's I is undefined.");
       return;
     }
@@ -773,7 +793,7 @@ export const localMoransITool: ProcessingAlgorithm = {
     const mean = sample.values.reduce((a, b) => a + b, 0) / n;
     const z = sample.values.map((v) => v - mean);
     const m2 = z.reduce((acc, zi) => acc + zi * zi, 0) / n;
-    if (m2 === 0) {
+    if (allEqual(sample.values)) {
       ctx.log("Error: the value field is constant; LISA is undefined.");
       return;
     }
@@ -886,7 +906,7 @@ export const getisOrdTool: ProcessingAlgorithm = {
     const mean = x.reduce((a, b) => a + b, 0) / n;
     const variance = x.reduce((acc, v) => acc + (v - mean) ** 2, 0) / n;
     const s = Math.sqrt(variance);
-    if (s === 0) {
+    if (allEqual(x)) {
       ctx.log("Error: the value field is constant; Gi* is undefined.");
       return;
     }
@@ -1349,6 +1369,24 @@ interface MannKendall {
 }
 
 /**
+ * Largest gap between two Gi* z-scores that still counts as equal. A cell that is
+ * just as hot in two steps gets the same z-score, but the sums behind it round
+ * differently when the other events lie in other cells.
+ */
+const Z_SCORE_TIE_TOLERANCE = 1e-9;
+
+/** The rank of each value, from 0, where values within `tolerance` share one. */
+function denseRanks(values: number[], tolerance: number): number[] {
+  const order = values.map((_, index) => index).sort((a, b) => values[a] - values[b]);
+  const ranks = new Array<number>(values.length).fill(0);
+  for (let i = 1; i < order.length; i++) {
+    const gap = values[order[i]] - values[order[i - 1]];
+    ranks[order[i]] = ranks[order[i - 1]] + (gap > tolerance ? 1 : 0);
+  }
+  return ranks;
+}
+
+/**
  * Mann-Kendall trend test on an ordered series, with the standard tie
  * correction to the variance of S and the continuity correction on Z. Returns
  * S, Kendall's tau (S over the number of pairs), the normal Z, and its
@@ -1714,6 +1752,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
     const gi = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
     for (let s = 0; s < timeSteps; s++) {
       const slice = cube[s];
+      if (allEqual(slice)) continue; // constant slice (e.g. all empty) → z = 0 everywhere
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
       let sum = 0;
       for (let i = 0; i < nCells; i++) sum += slice[i];
@@ -1721,7 +1760,6 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       let sq = 0;
       for (let i = 0; i < nCells; i++) sq += (slice[i] - mean) ** 2;
       const std = Math.sqrt(sq / nCells);
-      if (std === 0) continue; // constant slice (e.g. all empty) → z = 0 everywhere
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < cols; col++) {
           const i = row * cols + col;
@@ -1753,7 +1791,7 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         if (!cellHasEvent[i]) continue;
         const zSeries: number[] = [];
         for (let s = 0; s < timeSteps; s++) zSeries.push(gi[s][i]);
-        const mk = mannKendall(zSeries);
+        const mk = mannKendall(denseRanks(zSeries, Z_SCORE_TIE_TOLERANCE));
         const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
         patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
         const cellWest = minLon + col * cellLon;
@@ -1904,10 +1942,9 @@ export function normalizeFieldValues(
     const mean = present.reduce((acc, value) => acc + value, 0) / n;
     const variance = present.reduce((acc, value) => acc + (value - mean) ** 2, 0) / n;
     const sd = Math.sqrt(variance);
-    normalized =
-      sd === 0
-        ? values.map((value) => (value === null ? null : 0.5))
-        : values.map((value) => (value === null ? null : normalCdf((value - mean) / sd)));
+    normalized = allEqual(present)
+      ? values.map((value) => (value === null ? null : 0.5))
+      : values.map((value) => (value === null ? null : normalCdf((value - mean) / sd)));
   } else {
     // Looped rather than spread: a composite score is not capped at
     // MAX_WEIGHTS_FEATURES the way the weights-based tools are, and spreading a
