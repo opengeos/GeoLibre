@@ -1200,23 +1200,27 @@ describe("emerging hot spot (space-time cube)", () => {
     }
   });
 
-  it("keeps a hot spot that is small next to a large common weight", () => {
-    const run5x5 = (offset: number) => {
+  it("keeps a hot spot that is small next to large weights", () => {
+    const run5x5 = (offset: number, corner = [offset]) => {
       const pts: Array<[number, number, Record<string, unknown>]> = [];
       for (let day = 0; day < 6; day++)
         for (let row = 0; row < 5; row++)
           for (let col = 0; col < 5; col++) {
             const middle = Math.abs(row - 2) <= 1 && Math.abs(col - 2) <= 1;
-            const w = offset + (middle ? 0.5 : 0);
-            pts.push([col * 0.05, row * 0.05, { t: BASE + day * DAY_MS, w }]);
+            for (const w of row + col === 0 ? corner : [offset + (middle ? 0.5 : 0)])
+              pts.push([col * 0.05, row * 0.05, { t: BASE + day * DAY_MS, w }]);
           }
       const params = { ...cubeParams, weightField: "w" };
       const { results } = run(emergingHotSpotTool, pointLayer(pts), params);
       return results[0].geojson.features.map((f) => f.properties?.pattern as string);
     };
-    const patterns = run5x5(1e12);
-    assert.ok(patterns.includes("Persistent Hot Spot"));
-    assert.deepEqual(patterns, run5x5(0));
+    const patterns = run5x5(0);
+    assert.equal(patterns[12], "Persistent Hot Spot");
+    assert.deepEqual(run5x5(1e12), patterns);
+    // Here the mean of the cells is rounded too, but the middle is still found.
+    assert.equal(run5x5(1e15)[12], "Persistent Hot Spot");
+    // These cancel out exactly, so they say nothing about the other cells.
+    assert.deepEqual(run5x5(0, [1e15, 1e15, -2e15]), patterns);
   });
 
   it("finds no pattern when the weights of a cell cancel out", () => {
@@ -1233,6 +1237,7 @@ describe("emerging hot spot (space-time cube)", () => {
     });
     for (const { properties } of results[0].geojson.features) {
       assert.equal(properties?.pattern, "No Pattern Detected");
+      assert.equal(properties?.final_gi_z, 0);
     }
   });
 

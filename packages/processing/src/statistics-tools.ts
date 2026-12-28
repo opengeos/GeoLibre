@@ -167,23 +167,21 @@ function twoSidedP(z: number): number {
 const EQUAL_VALUES_TOLERANCE = 8 * Number.EPSILON;
 
 /**
- * Whether the values are all equal, apart from rounding. True when there are
- * none. `magnitude` is the size of the numbers they were computed from, which
- * sets how far apart rounding can put them: by default the largest value itself.
+ * Whether the values are all equal, apart from a few rounding steps. True when
+ * there are none.
  *
  * Their variance does not tell: the mean of a hundred values of 0.1 is not 0.1
  * but 0.09999999999999998, so each of them is one (tiny) standard deviation above
  * it, and all of them come out as a hot spot.
  */
-function allEqual(values: ArrayLike<number>, magnitude?: number): boolean {
+function allEqual(values: ArrayLike<number>): boolean {
   let min = Infinity;
   let max = -Infinity;
   for (let i = 0; i < values.length; i++) {
     if (values[i] < min) min = values[i];
     if (values[i] > max) max = values[i];
   }
-  const size = magnitude ?? Math.max(Math.abs(min), Math.abs(max));
-  return max - min <= EQUAL_VALUES_TOLERANCE * size;
+  return max - min <= EQUAL_VALUES_TOLERANCE * Math.max(Math.abs(min), Math.abs(max));
 }
 
 /**
@@ -1743,10 +1741,8 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
 
     // Aggregate events into the cube: cube[step][cell] = summed count/weight.
     const cube: Float64Array[] = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
-    // Every addition rounds in proportion to the sum it gives, so the running sums
-    // of a bin, added up, bound the rounding in its total. For a bin with one event that
-    // is the event itself, so large weights that differ a little stay different.
-    const runningSums: Float64Array[] = Array.from(
+    // How far rounding can put each of these totals from the true one.
+    const rounding: Float64Array[] = Array.from(
       { length: timeSteps },
       () => new Float64Array(nCells),
     );
@@ -1761,8 +1757,13 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       const row = Math.min(rows - 1, Math.max(0, Math.floor((e.lat - minLat) / cellLat)));
       const cell = row * cols + col;
       const step = Math.min(timeSteps - 1, Math.max(0, Math.floor((e.time - minTime) / stepMs)));
-      cube[step][cell] += e.weight;
-      runningSums[step][cell] += Math.abs(cube[step][cell]);
+      const before = cube[step][cell];
+      const after = before + e.weight;
+      cube[step][cell] = after;
+      // A weight is rounded when it is read, and a sum when it is stored, except that
+      // adding to 0 is exact. Each step is off by at most half a unit in the last place.
+      const rounded = Math.abs(e.weight) + (before === 0 ? 0 : Math.abs(after));
+      rounding[step][cell] += (Number.EPSILON / 2) * rounded;
       cellTotal[cell] += e.weight;
       cellHasEvent[cell] = 1;
     }
@@ -1771,10 +1772,15 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
     const gi = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
     for (let s = 0; s < timeSteps; s++) {
       const slice = cube[s];
-      // Constant slice (e.g. all empty) → z = 0 everywhere.
-      let magnitude = 0;
-      for (const size of runningSums[s]) if (size > magnitude) magnitude = size;
-      if (allEqual(slice, magnitude)) continue;
+      // Constant slice (e.g. all empty) → z = 0 everywhere. It is constant when one
+      // number is within the rounding of every total.
+      let low = -Infinity;
+      let high = Infinity;
+      for (let i = 0; i < nCells; i++) {
+        low = Math.max(low, slice[i] - rounding[s][i]);
+        high = Math.min(high, slice[i] + rounding[s][i]);
+      }
+      if (low <= high) continue;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
       let sum = 0;
       for (let i = 0; i < nCells; i++) sum += slice[i];
