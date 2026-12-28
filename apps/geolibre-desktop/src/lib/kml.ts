@@ -82,7 +82,7 @@ export function parseKmlText(text: string): FeatureCollection {
       type: "Feature",
       geometry,
       properties: {
-        ...placemarkProperties(placemark, geometry, styles, styleMaps),
+        ...placemarkProperties(placemark, styles, styleMaps),
         ...(folders.length > 0 ? { [KML_FOLDER_PATH_PROPERTY]: folders } : {}),
         ...(time ? { [KML_TIME_PROPERTY]: time } : {}),
       },
@@ -430,7 +430,6 @@ function numberOr(value: string | undefined | null, fallback: number): number {
 
 function placemarkProperties(
   placemark: Element,
-  geometry: Geometry,
   styles: Map<string, KmlStyle>,
   styleMaps: Map<string, string>,
 ): GeoJsonProperties {
@@ -446,14 +445,30 @@ function placemarkProperties(
   }
 
   const { noOutline, ...style } = resolvePlacemarkStyle(placemark, styles, styleMaps);
-  if (noOutline && isPolygonal(geometry)) style["stroke-opacity"] = 0;
+  if (noOutline && drawsOnlyPolygonBorders(placemark)) style["stroke-opacity"] = 0;
   return { ...properties, ...style };
 }
 
-function isPolygonal(geometry: Geometry): boolean {
-  return geometry.type === "GeometryCollection"
-    ? geometry.geometries.every(isPolygonal)
-    : geometry.type === "Polygon";
+/**
+ * Whether every line a placemark draws is the border of a `<Polygon>`. Reads
+ * the KML elements, not the parsed geometry, where a standalone `<LinearRing>`
+ * is a polygon too although KML draws it as a line. A MultiGeometry that mixes
+ * polygons and lines is one feature with one stroke, so its borders are kept
+ * rather than hiding its lines.
+ */
+function drawsOnlyPolygonBorders(placemark: Element): boolean {
+  const names = geometryNames(placemark);
+  return (
+    names.includes("polygon") && !names.includes("linestring") && !names.includes("linearring")
+  );
+}
+
+/** Lowercase child element names, with those of MultiGeometry containers inlined. */
+function geometryNames(parent: Element): string[] {
+  return Array.from(parent.children).flatMap((child) => {
+    const name = child.localName.toLowerCase();
+    return name === "multigeometry" ? geometryNames(child) : [name];
+  });
 }
 
 function resolvePlacemarkStyle(
@@ -527,14 +542,14 @@ function styleFromElement(element: Element): KmlStyle {
   const polyStyle = directChild(element, "PolyStyle");
   if (polyStyle) {
     const color = parseKmlColor(childText(polyStyle, "color"));
-    const filled = childText(polyStyle, "fill") !== "0";
+    const filled = !isKmlFalse(childText(polyStyle, "fill"));
     if (color) {
       style.fill = color.color;
       style["fill-opacity"] = filled ? color.opacity : 0;
     } else if (!filled) {
       style["fill-opacity"] = 0;
     }
-    if (childText(polyStyle, "outline") === "0") style.noOutline = true;
+    if (isKmlFalse(childText(polyStyle, "outline"))) style.noOutline = true;
   }
 
   const iconStyle = directChild(element, "IconStyle");
@@ -550,6 +565,11 @@ function styleFromElement(element: Element): KmlStyle {
   }
 
   return style;
+}
+
+/** Whether a KML boolean (`xsd:boolean`: `0`/`1`/`false`/`true`) is present and false. */
+function isKmlFalse(value: string | undefined): boolean {
+  return value === "0" || value === "false";
 }
 
 /**
