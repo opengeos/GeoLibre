@@ -525,6 +525,7 @@ export function TopToolbar({
             onResetPitch={() => mapControllerRef.current?.resetPitch()}
             onResetPitchBearing={() => mapControllerRef.current?.resetNorthPitch()}
             onSetView={() => dialogs.setSetViewOpen(true)}
+            onSmallMultiples={() => dialogs.setSmallMultiplesOpen(true)}
             // `readView()`, not `getMap()`: both hand-offs only need a camera, which
             // every engine reports, and the MapLibre escape hatch is `null` on the
             // globe — which would have made these silently do nothing now that the

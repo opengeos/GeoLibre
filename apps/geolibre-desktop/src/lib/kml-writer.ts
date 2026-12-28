@@ -218,8 +218,15 @@ function styleKml(properties: GeoJsonProperties): string | null {
   }
 
   const fillColor = kmlColor(properties.fill, properties["fill-opacity"], 0.6);
-  if (fillColor) {
-    sections.push(`<PolyStyle><color>${fillColor}</color></PolyStyle>`);
+  // A hidden border may come without a stroke color, and so without a LineStyle
+  // whose alpha could hide it. KML draws the border unless `<outline>` says not to.
+  const hiddenOutline = opacityByte(properties["stroke-opacity"]) === "00";
+  if (fillColor || hiddenOutline) {
+    const values = [
+      fillColor ? `<color>${fillColor}</color>` : "",
+      hiddenOutline ? "<outline>0</outline>" : "",
+    ];
+    sections.push(`<PolyStyle>${values.join("")}</PolyStyle>`);
   }
 
   if (sections.length === 0) return null;

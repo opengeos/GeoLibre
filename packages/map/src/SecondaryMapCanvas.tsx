@@ -41,7 +41,8 @@ export interface SecondaryMapCanvasProps {
  * Each pane may override which layers are visible: a layer's effective
  * visibility here is `secondaryMapViews[i].layerVisibility[layerId]` when set,
  * otherwise the primary map's `layer.visible`. This lets different panes show
- * different layers over the same data.
+ * different layers over the same data, and `layerFilters` lets them show
+ * different features of the same layer.
  *
  * Camera synchronization is intentionally routed through the global `mapView`:
  * when `mapLayout.syncView` is on, this pane mirrors the global camera (which the
@@ -81,17 +82,19 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   const entryView = entry?.view;
   const layerVisibility = entry?.layerVisibility;
   const layerStyles = entry?.layerStyles;
+  const layerFilters = entry?.layerFilters;
 
-  // The shared layers with this pane's per-layer visibility and style overrides
-  // applied (skipped when `syncLayers` locks all panes to the primary map).
+  // The shared layers with this pane's filters applied, and its per-layer
+  // visibility and style overrides (skipped when `syncLayers` locks all panes to
+  // the primary map).
   const paneLayers = useMemo<GeoLibreLayer[]>(
     () =>
       applySecondaryPaneOverrides(
         layers,
-        layerVisibility ? { layerVisibility, layerStyles } : undefined,
+        layerVisibility ? { layerVisibility, layerStyles, layerFilters } : undefined,
         syncLayers,
       ),
-    [layers, layerVisibility, layerStyles, syncLayers],
+    [layers, layerVisibility, layerStyles, layerFilters, syncLayers],
   );
 
   // Create the map exactly once. The deps are intentionally empty; everything

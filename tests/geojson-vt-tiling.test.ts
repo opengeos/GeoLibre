@@ -63,6 +63,18 @@ function pointGrid(count: number): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features };
 }
 
+/** The points in the tile that covers all of {@link pointGrid}, clusters counted in full. */
+async function pointsInTile(template: string): Promise<number> {
+  const url = template.replace("{z}/{x}/{y}", "0/0/0");
+  const { data } = await protocolHandler()({ url }, new AbortController());
+  const tile = new VectorTile(new Pbf(new Uint8Array(data))).layers.data;
+  let total = 0;
+  for (let index = 0; index < tile.length; index += 1) {
+    total += Number(tile.feature(index).properties.point_count ?? 1);
+  }
+  return total;
+}
+
 // Unique id per layer keeps the module-level tile-index registry from leaking
 // state between tests if one throws before its cleanup runs.
 let layerIdCounter = 0;
@@ -285,6 +297,61 @@ describe("syncLayer tiled path", () => {
       ).filter((value): value is number => typeof value === "number");
 
       assert.deepEqual(clusterCounts, [includedCount]);
+    } finally {
+      unregisterGeoJsonVtSource(id);
+    }
+  });
+
+  it("refreshes every map of a split view after an edit, at the same tile address", async () => {
+    const maps = [makeMap(), makeMap()];
+    const id = `split-edit-${layerIdCounter++}`;
+    const addresses = () =>
+      maps.map(({ sources }) => (sources.get(`source-${id}`)?.tiles as string[])[0]);
+    try {
+      const layer = largeLayer(LARGE_VECTOR_FEATURE_THRESHOLD + 1, id);
+      for (const { map } of maps) syncLayer(map as never, layer);
+      const before = addresses();
+      const edited = { ...layer, geojson: pointGrid(LARGE_VECTOR_FEATURE_THRESHOLD + 2) };
+      for (const { map } of maps) syncLayer(map as never, edited);
+      for (const { calls } of maps) {
+        assert.equal(calls.filter(({ method }) => method === "addSource").length, 2);
+      }
+      // Layer Swipe copies the main map's source once, address included.
+      assert.deepEqual(addresses(), before);
+      for (const address of before) {
+        assert.equal(await pointsInTile(address), LARGE_VECTOR_FEATURE_THRESHOLD + 2);
+      }
+    } finally {
+      unregisterGeoJsonVtSource(id);
+    }
+  });
+
+  it("clusters the points each map of a split view keeps, without rebuilding on every sync", async () => {
+    const id = `split-clusters-${layerIdCounter++}`;
+    const layer = largeLayer(LARGE_VECTOR_FEATURE_THRESHOLD + 1, id, { pointRenderer: "cluster" });
+    for (const [index, feature] of layer.geojson!.features.entries()) {
+      feature.properties = { kind: index % 4 === 0 ? "ferry" : "rail" };
+    }
+    const maps = ["rail", "ferry"].map((kind) => ({
+      ...makeMap(),
+      layer: {
+        ...layer,
+        quickFilters: [{ id: kind, field: "kind", kind: "categorical" as const, values: [kind] }],
+      },
+    }));
+    const pointCount = ({ sources }: (typeof maps)[number]) =>
+      pointsInTile((sources.get(`source-${id}`)?.tiles as string[])[0]);
+    try {
+      for (let sync = 0; sync < 2; sync += 1) {
+        for (const { map, layer: narrowed } of maps) syncLayer(map as never, narrowed);
+      }
+      const total = layer.geojson!.features.length;
+      const ferries = Math.ceil(total / 4);
+      assert.equal(await pointCount(maps[0]), total - ferries);
+      assert.equal(await pointCount(maps[1]), ferries);
+      for (const { calls } of maps) {
+        assert.equal(calls.filter((call) => call.method === "addSource").length, 1);
+      }
     } finally {
       unregisterGeoJsonVtSource(id);
     }
