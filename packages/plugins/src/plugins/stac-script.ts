@@ -8,6 +8,7 @@
  */
 import { LocalizedError } from "../localized-error";
 import { stacSearchRequest, type StacConnection, type StacSearchOptions } from "./stac-api";
+import { clampParallelDownloads } from "./stac-downloads";
 import { hasCredential, isCredentialName } from "./vpc-file";
 
 /** The kinds of script that can be written. */
@@ -86,6 +87,19 @@ function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
+/**
+ * Whether a member name looks like a login. The names a signed address carries (`isCredentialName`)
+ * and the ones a request body is likely to: a password, a secret, an authorization.
+ */
+function looksLikeLogin(name: string): boolean {
+  return (
+    isCredentialName(name) ||
+    /password|passwd|secret|^pwd$|^auth(orization)?$|bearer|credential|(access|private)[_-]?key|(id|refresh)[_-]?token/i.test(
+      name,
+    )
+  );
+}
+
 /** The first member name, at any depth, that looks like a password, token or key. */
 function credentialKey(value: unknown): string | undefined {
   if (Array.isArray(value)) {
@@ -97,16 +111,13 @@ function credentialKey(value: unknown): string | undefined {
   }
   if (value && typeof value === "object") {
     for (const [key, entry] of Object.entries(value)) {
-      if (isCredentialName(key)) return key;
+      if (looksLikeLogin(key)) return key;
       const found = credentialKey(entry);
       if (found !== undefined) return found;
     }
   }
   return undefined;
 }
-
-/** The most threads a script is told to download with, as in the panel. */
-const MAX_SCRIPT_WORKERS = 16;
 
 /**
  * The Python that makes the search with the standard library alone: it posts the body, lists the
@@ -118,7 +129,7 @@ function pythonLines(
   signed: boolean,
   workers: number,
 ): string[] {
-  const count = Math.min(MAX_SCRIPT_WORKERS, Math.max(1, Math.round(workers) || 1));
+  const count = clampParallelDownloads(workers);
   return [
     "import json",
     "import os",
@@ -129,7 +140,8 @@ function pythonLines(
     signed ? "from urllib.parse import quote, urlparse" : "from urllib.parse import urlparse",
     "",
     `SEARCH_URL = ${JSON.stringify(searchUrl)}`,
-    `BODY = ${pythonLiteral(body)}`,
+    // Through JSON, as the panel posts it: a number JSON cannot hold (Infinity) is null there.
+    `BODY = ${pythonLiteral(JSON.parse(JSON.stringify(body)))}`,
     "",
     '# Asset keys to download, such as ["visual", "B04"]. Left empty, the items are only listed.',
     "ASSETS = []",
@@ -164,19 +176,42 @@ function pythonLines(
     "",
     "def safe(text):",
     "    # Names come from the catalog: keep them to one plain path part inside OUTPUT_DIR.",
-    '    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text)).strip(".") or "_"',
+    '    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text or "")).strip(".") or "_"',
+    "",
+    "",
+    "ROOT = os.path.realpath(OUTPUT_DIR)",
+    "taken = set()",
+    "",
+    "",
+    "def plan(item, key, href):",
+    "    # One folder per collection, item and asset key; a name that repeats gets a number.",
+    "    name = safe(os.path.basename(urlparse(href).path) or key)",
+    '    folder = os.path.join(OUTPUT_DIR, safe(item.get("collection")), safe(item.get("id")), safe(key))',
+    "    path = os.path.join(folder, name)",
+    "    number = 1",
+    "    while path in taken:",
+    "        number += 1",
+    '        path = os.path.join(folder, f"{number}-{name}")',
+    "    taken.add(path)",
+    "    return path",
     "",
     "",
     "def download(job):",
-    "    item_id, key, href = job",
-    "    name = safe(os.path.basename(urlparse(href).path) or key)",
-    "    path = os.path.join(OUTPUT_DIR, safe(item_id), name)",
+    "    item_id, key, href, path = job",
     '    part = path + ".part"  # written whole, then renamed, so no half file is left',
     "    try:",
     "        os.makedirs(os.path.dirname(path), exist_ok=True)",
+    "        # Never write through a link that leads out of the output folder.",
+    "        for target in (path, part):",
+    "            if os.path.commonpath([ROOT, os.path.realpath(target)]) != ROOT:",
+    '                raise ValueError("outside the output folder")',
     ...(signed ? ["        href = sign(href)"] : []),
     '        with urllib.request.urlopen(href, timeout=60) as response, open(part, "wb") as out:',
+    '            expected = response.headers.get("Content-Length")',
     "            shutil.copyfileobj(response, out)",
+    "        size = os.path.getsize(part)",
+    "        if expected is not None and size != int(expected):",
+    '            raise IOError(f"got {size} of {expected} bytes")',
     "        os.replace(part, path)",
     '        return f"saved {path}"',
     "    except Exception as error:  # one failed file should not stop the others",
@@ -193,13 +228,17 @@ function pythonLines(
     "for item in items:",
     '    print(item.get("id"), (item.get("properties") or {}).get("datetime"))',
     "",
-    "jobs = [",
-    '    (item.get("id", "item"), key, asset["href"])',
-    "    for item in items",
-    "    for key in ASSETS",
-    '    for asset in [(item.get("assets") or {}).get(key)]',
-    '    if asset and str(asset.get("href", "")).startswith("http")',
-    "]",
+    "jobs = []",
+    "for item in items:",
+    "    for key in ASSETS:",
+    '        asset = (item.get("assets") or {}).get(key)',
+    '        href = str(asset.get("href", "")) if asset else ""',
+    '        if not href.startswith("http"):',
+    "            continue",
+    "        try:",
+    '            jobs.append((item.get("id"), key, href, plan(item, key, href)))',
+    "        except ValueError as error:",
+    "            print(f\"skipped {item.get('id')} {key}: {error}\")",
     "if jobs:",
     "    with ThreadPoolExecutor(max_workers=WORKERS) as pool:",
     "        for message in pool.map(download, jobs):",

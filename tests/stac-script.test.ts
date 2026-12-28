@@ -231,12 +231,39 @@ describe("buildStacScript", () => {
   it("keeps downloaded names inside the output folder", () => {
     const text = buildStacScript(API, SEARCH, "python").text;
     assert.match(text, /def safe\(text\):/);
-    assert.match(text, /safe\(item_id\)/);
+    assert.match(text, /safe\(item\.get\("id"\)\)/);
     assert.match(text, /name = safe\(/);
+    // One folder per collection, item and asset, and a link out of the folder is refused.
+    assert.match(text, /safe\(item\.get\("collection"\)\), safe\(item\.get\("id"\)\), safe\(key\)/);
+    assert.match(text, /commonpath\(\[ROOT, os\.path\.realpath\(target\)\]\)/);
+    // A short transfer is not kept.
+    assert.match(text, /Content-Length/);
     // A failed file is isolated: the folder is made inside the try, and no half file is left.
     assert.match(text, /try:\n        os\.makedirs/);
     assert.match(text, /os\.replace\(part, path\)/);
     assert.match(text, /os\.remove\(part\)/);
+  });
+
+  it("refuses the names a request body uses for a login", () => {
+    for (const name of [
+      "password",
+      "client_secret",
+      "Authorization",
+      "access_key",
+      "refresh_token",
+    ]) {
+      const body = { ...SEARCH, additional: { nested: { [name]: "x" } } };
+      for (const kind of ["python", "notebook", "r", "rust", "bash"] as const) {
+        assert.throws(() => buildStacScript(API, body, kind), /password, token or key/, name);
+      }
+    }
+  });
+
+  it("writes a number JSON cannot hold as the null the panel posts", () => {
+    const huge = { ...SEARCH, additional: { extra: Number.POSITIVE_INFINITY } };
+    const text = buildStacScript(API, huge, "python").text;
+    assert.match(text, /"extra": None,/);
+    assert.doesNotMatch(text, /Infinity|NaN/);
   });
 
   it("refuses a search only a GET request answered", () => {
