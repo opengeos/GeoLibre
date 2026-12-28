@@ -201,6 +201,8 @@ describe("buildStacScript", () => {
     assert.match(python, /def sign\(href\):/);
     assert.match(python, /api\/sas\/v1\/sign\?href=/);
     assert.match(python, /        href = sign\(href\)/);
+    // Only Azure blob addresses go to the signing service, as in the panel.
+    assert.match(python, /endswith\("\.blob\.core\.windows\.net"\)/);
     const notebook = JSON.parse(buildStacScript(pc, SEARCH, "notebook").text);
     assert.match(notebook.cells[1].source.join(""), /def sign\(href\):/);
   });

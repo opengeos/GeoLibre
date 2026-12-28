@@ -293,7 +293,14 @@ function pythonLines(
     "        os.makedirs(folder, exist_ok=True)",
     "        if not inside(folder):",
     '            raise ValueError("outside the output folder")',
-    ...(signed ? ["        href = sign(href)"] : []),
+    ...(signed
+      ? [
+          "        # Only Azure blob addresses are signed, as the panel does; any other host is left alone.",
+          '        host = urlparse(href).hostname or ""',
+          '        if href.startswith("https://") and host.endswith(".blob.core.windows.net"):',
+          "            href = sign(href)",
+        ]
+      : []),
     "        with urllib.request.urlopen(href, timeout=60) as response:",
     '            expected = response.headers.get("Content-Length")',
     "            # A new temporary file of its own, written whole, then renamed over the destination (a re-run replaces its own earlier download).",
