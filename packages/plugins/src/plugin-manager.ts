@@ -1145,7 +1145,16 @@ export class PluginManager {
   restoreProjectState(
     state: ProjectPluginState | null,
     app: GeoLibreAppAPI,
-    options: { resetMissingSettings?: boolean; mapReplaced?: boolean } = {},
+    options: {
+      resetMissingSettings?: boolean;
+      mapReplaced?: boolean;
+      /**
+       * Plugins switched on in this project that `state` does not list yet,
+       * because they are still loading. They stay on, unless the map was
+       * replaced under them.
+       */
+      keepLoading?: readonly string[];
+    } = {},
   ): void {
     const restorePass = ++this.restorePass;
     const renderer = app.getMapRenderer?.() ?? "maplibre";
@@ -1197,6 +1206,8 @@ export class PluginManager {
       ...(state?.activePluginIds ??
         Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
       ...pendingSessions,
+      // Last, so the newest choice wins its exclusive group.
+      ...(options.keepLoading ?? []).filter((id) => this.activationResults.has(id)),
     ];
     const targetActive = new Set<string>();
     const exclusiveTargets = new Map<string, string>();

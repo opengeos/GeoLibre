@@ -764,6 +764,29 @@ export function listPluginArchivesFromFile(): Promise<InstalledWebPlugin[]> {
   return isTauriRuntime() ? listInstalledDesktopPlugins() : listInstalledWebPlugins();
 }
 
+/**
+ * The `projectLoadCount` at which `toggle` started each activation. The key is
+ * the promise `pendingActivation` returns, which a plugin loses when it is
+ * switched off again.
+ */
+const toggledActivations = new WeakMap<Promise<boolean>, number>();
+
+/**
+ * The plugins the user switched on in the open project that are still loading.
+ * The project does not list them yet, because `toggle` saves a choice only once
+ * the plugin has mounted, so a restore in the meantime has to be told to keep
+ * them.
+ *
+ * @returns The ids of those plugins.
+ */
+export function loadingPluginChoices(): string[] {
+  const { projectLoadCount } = useAppStore.getState();
+  return manager.list().flatMap(({ id }) => {
+    const pending = manager.pendingActivation(id);
+    return pending && toggledActivations.get(pending) === projectLoadCount ? [id] : [];
+  });
+}
+
 export function usePluginRegistry() {
   const effectsPreviewApp = useRef<ReturnType<typeof createAppAPI> | null>(null);
   useSyncExternalStore(
@@ -801,6 +824,7 @@ export function usePluginRegistry() {
         manager.toggle(id, appApi);
         const pending = manager.pendingActivation(id);
         if (pending) {
+          toggledActivations.set(pending, useAppStore.getState().projectLoadCount);
           // Wait for the actual mount before changing the layout or saving its
           // settings. A failed or cancelled lazy import leaves the grid intact.
           void pending

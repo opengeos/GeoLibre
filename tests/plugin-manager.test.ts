@@ -854,6 +854,99 @@ describe("PluginManager async activation", () => {
   });
 });
 
+describe("PluginManager restore while a chosen plugin is loading", () => {
+  /** Registers "catalog", whose activation settles when `finish` is called. */
+  function loadingCatalog(manager: PluginManager, patch: Partial<GeoLibrePlugin> = {}) {
+    let finish!: (mounted: boolean) => void;
+    const loaded = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    manager.register(testPlugin({ id: "catalog", activate: () => loaded, ...patch }));
+    return finish;
+  }
+
+  it("keeps it on beside the default plugins", async () => {
+    const manager = new PluginManager();
+    let teardowns = 0;
+    manager.register(testPlugin({ id: "layer-control", activeByDefault: true }));
+    const finish = loadingCatalog(manager, {
+      deactivate: () => {
+        teardowns += 1;
+      },
+    });
+
+    const activation = manager.activate("catalog", app);
+    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    finish(true);
+
+    assert.equal(await activation, true);
+    assert.equal(teardowns, 0);
+    assert.deepEqual(manager.getProjectState().activePluginIds, ["layer-control", "catalog"]);
+  });
+
+  it("lets it win its exclusive group over the plugin the project lists", async () => {
+    const manager = new PluginManager();
+    const finish = loadingCatalog(manager, { exclusiveGroup: "stac-browser" });
+    manager.register(testPlugin({ id: "sibling", exclusiveGroup: "stac-browser" }));
+
+    const activation = manager.activate("catalog", app);
+    manager.restoreProjectState(
+      { manifestUrls: [], activePluginIds: ["sibling"], mapControlPositions: {}, settings: {} },
+      app,
+      { keepLoading: ["catalog"] },
+    );
+    finish(true);
+
+    assert.equal(await activation, true);
+    assert.deepEqual(manager.getProjectState().activePluginIds, ["catalog"]);
+  });
+
+  it("still rolls it back when it fails to load", async () => {
+    const manager = new PluginManager();
+    const finish = loadingCatalog(manager);
+
+    const activation = manager.activate("catalog", app);
+    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    assert.equal(manager.isActive("catalog"), true);
+    finish(false);
+
+    assert.equal(await activation, false);
+    assert.equal(manager.isActive("catalog"), false);
+  });
+
+  it("still switches it off when the map was replaced or changed its engine", async () => {
+    for (const [engine, mapReplaced] of [
+      ["maplibre", true],
+      ["mapbox", false],
+    ] as const) {
+      const manager = new PluginManager();
+      const finish = loadingCatalog(manager, { engines: ["maplibre", "mapbox"] });
+      manager.restoreProjectState(null, app);
+
+      const activation = manager.activate("catalog", app);
+      const nextApp = { getMapRenderer: () => engine } as GeoLibreAppAPI;
+      manager.restoreProjectState(null, nextApp, { mapReplaced, keepLoading: ["catalog"] });
+      finish(true);
+
+      assert.equal(await activation, false);
+      assert.equal(manager.isActive("catalog"), false);
+    }
+  });
+
+  it("does not bring back one that a policy disabled", async () => {
+    const manager = new PluginManager();
+    const finish = loadingCatalog(manager);
+
+    const activation = manager.activate("catalog", app);
+    manager.setDisabledPlugins(["catalog"], app);
+    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    finish(true);
+
+    assert.equal(await activation, false);
+    assert.equal(manager.isActive("catalog"), false);
+  });
+});
+
 describe("PluginManager toolbar menu scoping", () => {
   afterEach(() => __resetToolbarMenuRegistryForTests());
 
