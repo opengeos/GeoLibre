@@ -37,6 +37,7 @@ import {
   type GeoLibreProject,
   type IndicatorAggregation,
   type LayerGroup,
+  type LayerQuickFilter,
   type LayerStyle,
   type LegendConfig,
   type LegendCustomEntry,
@@ -107,6 +108,7 @@ import {
   scrubSecondaryPaneLayerVisibility,
   scrubStorymapLayerRefs,
 } from "./store/layer-removal";
+import { normalizeQuickFilters } from "./quick-filters";
 import { normalizeSecondaryLayerStyleOverride } from "./secondary-pane";
 import { normalizeGeocodingLocator } from "./geocoding";
 import {
@@ -2022,11 +2024,17 @@ export function normalizeMapLayout(value: unknown): MapGridLayout | null {
   const cols = clamp(Math.floor(normalizeNumber(candidate.cols, 1)), 1, MAX_MAP_GRID_DIM);
   if (rows * cols <= 1) return null;
   const syncLayers = normalizeBoolean(candidate.syncLayers, false);
+  const emptyCells = clamp(
+    Math.floor(normalizeNumber(candidate.emptyCells, 0)),
+    0,
+    rows * cols - 1,
+  );
   return {
     rows,
     cols,
     syncView: normalizeBoolean(candidate.syncView, DEFAULT_MAP_GRID_LAYOUT.syncView),
     ...(syncLayers ? { syncLayers: true } : {}),
+    ...(emptyCells > 0 ? { emptyCells } : {}),
   };
 }
 
@@ -2072,6 +2080,7 @@ export function normalizeSecondaryMapViews(value: unknown): SecondaryMapView[] |
         : undefined;
     /* eslint-enable local/no-renderer-kind-checks */
     const layerStyles = normalizeLayerStyles(candidate.layerStyles);
+    const layerFilters = normalizeLayerFilters(candidate.layerFilters);
     views.push({
       id,
       view: normalizeMapViewState(candidate.view),
@@ -2079,9 +2088,19 @@ export function normalizeSecondaryMapViews(value: unknown): SecondaryMapView[] |
       ...(viewKind ? { viewKind } : {}),
       layerVisibility: normalizeLayerVisibility(candidate.layerVisibility),
       ...(layerStyles ? { layerStyles } : {}),
+      ...(layerFilters ? { layerFilters } : {}),
     });
   }
   return views.length > 0 ? views : null;
+}
+
+/** Coerce an untrusted per-layer filter map into `Record<string, LayerQuickFilter[]>`. */
+function normalizeLayerFilters(value: unknown): Record<string, LayerQuickFilter[]> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const entries = Object.entries(value)
+    .map(([layerId, filters]) => [layerId, normalizeQuickFilters(filters)] as const)
+    .filter(([, filters]) => filters.length > 0);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** Coerce an untrusted per-layer visibility map into `Record<string, boolean>`. */
@@ -2193,9 +2212,10 @@ export function isDefaultOverviewMapConfig(config: OverviewMapConfig): boolean {
 
 /**
  * Reconcile a parsed grid layout with its secondary panes so the store invariant
- * holds: `secondaryMapViews.length === rows * cols - 1`. Surplus panes are
- * dropped; missing panes are filled by cloning the primary map. A null/absent
- * layout (or a 1x1 grid) collapses to the single-map default.
+ * holds: `secondaryMapViews.length === rows * cols - 1 - emptyCells`. Surplus
+ * panes are dropped; missing panes are filled by cloning the primary map, except
+ * in the cells the layout says are empty. A null/absent layout (or a 1x1 grid)
+ * collapses to the single-map default.
  */
 export function resolveMapGrid(
   layout: MapGridLayout | null,
@@ -2205,11 +2225,11 @@ export function resolveMapGrid(
   if (!layout) {
     return { mapLayout: { ...DEFAULT_MAP_GRID_LAYOUT }, secondaryMapViews: [] };
   }
-  const desired = layout.rows * layout.cols - 1;
-  let views = secondaryViews ?? [];
-  if (views.length > desired) {
-    views = views.slice(0, desired);
-  } else if (views.length < desired) {
+  const { emptyCells = 0, ...grid } = layout;
+  const room = grid.rows * grid.cols - 1;
+  let views = (secondaryViews ?? []).slice(0, room);
+  const desired = room - emptyCells;
+  if (views.length < desired) {
     const seen = new Set(views.map((v) => v.id));
     const additions: SecondaryMapView[] = [];
     for (let i = views.length; i < desired; i++) {
@@ -2227,7 +2247,12 @@ export function resolveMapGrid(
     }
     views = [...views, ...additions];
   }
-  return { mapLayout: layout, secondaryMapViews: views };
+  // A file that lists a pane for a cell it calls empty keeps the pane.
+  const empty = room - views.length;
+  return {
+    mapLayout: empty > 0 ? { ...grid, emptyCells: empty } : grid,
+    secondaryMapViews: views,
+  };
 }
 
 /** A 3- or 6-digit hex color, the only widget color format we persist. */
@@ -3726,7 +3751,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   const blankBackgroundColor = normalizeBlankBackgroundColor(project.blankBackgroundColor);
   const basemapLabelLanguage = normalizeBasemapLabelLanguage(project.basemapLabelLanguage);
   // Reconcile the (possibly hand-edited or programmatic) grid so the store's
-  // invariant `secondaryMapViews.length === rows * cols - 1` always holds.
+  // invariant on the number of secondary panes always holds (see resolveMapGrid).
   const mapView = normalizeMapViewState(project.mapView);
   const { mapLayout, secondaryMapViews: rawSecondaryMapViews } = resolveMapGrid(
     normalizeMapLayout(project.mapLayout),
@@ -3763,10 +3788,8 @@ export function applyProjectToStore(project: GeoLibreProject): {
     for (const id of Object.keys(pane.layerVisibility)) {
       allReferencedIds.add(id);
     }
-    if (pane.layerStyles) {
-      for (const id of Object.keys(pane.layerStyles)) {
-        allReferencedIds.add(id);
-      }
+    for (const id of Object.keys({ ...pane.layerStyles, ...pane.layerFilters })) {
+      allReferencedIds.add(id);
     }
   }
   const rawOverviewMap = normalizeOverviewMapConfig(project.overviewMap) ?? {

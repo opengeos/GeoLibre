@@ -117,7 +117,7 @@ const TEST_MAP_METHODS = [
 
 declare global {
   interface Window {
-    /** The primary canvas's live map, once `bindMapLibreMap` has run. */
+    /** The live map that `bindMapLibreMap` last bound: the primary one, unless told otherwise. */
     __geolibreTestMap?: TestMapHandle;
   }
 }
@@ -144,11 +144,14 @@ interface HookLike {
  *
  * Resolves once the handle is stashed. The Mapbox specs do the same thing
  * against their own engine (`bindMapboxMap`, defined locally in each).
+ *
+ * @param page - The page to bind the map on.
+ * @param selector - The map's container; defaults to the primary map's.
  */
-export async function bindMapLibreMap(page: Page): Promise<void> {
+export async function bindMapLibreMap(page: Page, selector = ".maplibregl-map"): Promise<void> {
   await page.waitForFunction(
-    (methods: readonly string[]) => {
-      const container = document.querySelector(".maplibregl-map");
+    ({ selector, methods }: { selector: string; methods: readonly string[] }) => {
+      const container = document.querySelector(selector);
       if (!container) return false;
       const fiberKey = Object.keys(container).find((key) => key.startsWith("__reactFiber"));
       if (!fiberKey) return false;
@@ -179,7 +182,7 @@ export async function bindMapLibreMap(page: Page): Promise<void> {
       }
       return false;
     },
-    TEST_MAP_METHODS as readonly string[],
+    { selector, methods: TEST_MAP_METHODS },
   );
 }
 

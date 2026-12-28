@@ -749,9 +749,10 @@ def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
         for pane in secondary_views:
             if not isinstance(pane, dict):
                 continue
-            vis = pane.get("layerVisibility")
-            if isinstance(vis, dict):
-                vis.pop(layer_id, None)
+            for key in ("layerVisibility", "layerStyles", "layerFilters"):
+                per_layer = pane.get(key)
+                if isinstance(per_layer, dict):
+                    per_layer.pop(layer_id, None)
 
 
 def _drop_swipe_reference(project: dict[str, Any], layer: dict[str, Any]) -> None:

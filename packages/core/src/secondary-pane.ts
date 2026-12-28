@@ -1,11 +1,12 @@
 /**
- * Pure helpers for resolving per-pane layer overrides in split-view maps and
- * dataset selection in the overview map / minimap (issue #4139).
+ * Pure helpers for resolving per-pane layer overrides and filters in split-view
+ * maps, and dataset selection in the overview map / minimap (issue #4139).
  */
 import { applyGroupEffects } from "./layer-groups";
 import type {
   GeoLibreLayer,
   LayerGroup,
+  LayerQuickFilter,
   OverviewMapConfig,
   SecondaryLayerStyleOverride,
   SecondaryMapView,
@@ -96,21 +97,58 @@ export function hasSecondaryLayerOverride(
   return false;
 }
 
+/** The last layer each pane's filter list narrowed, and the result. */
+const lastFiltered = new WeakMap<
+  readonly LayerQuickFilter[],
+  { layer: GeoLibreLayer; filtered: GeoLibreLayer }
+>();
+
 /**
- * Apply a secondary pane's per-layer visibility and style overrides to the
- * shared `layers` array.
+ * Add a pane's filters to a layer's own Quick Filters, which every renderer
+ * already compiles. An unchanged layer gives the same object back, and its
+ * combined list stays the same array while the layer's own list does, so a
+ * color change does not make a renderer filter the data again.
+ */
+function withPaneFilters(layer: GeoLibreLayer, filters: LayerQuickFilter[]): GeoLibreLayer {
+  const last = lastFiltered.get(filters);
+  if (last?.layer === layer) return last.filtered;
+  const quickFilters =
+    last && last.layer.quickFilters === layer.quickFilters
+      ? last.filtered.quickFilters
+      : [...(layer.quickFilters ?? []), ...filters];
+  const filtered = { ...layer, quickFilters };
+  lastFiltered.set(filters, { layer, filtered });
+  return filtered;
+}
+
+/**
+ * Apply a secondary pane's per-layer visibility and style overrides, and its
+ * layer filters, to the shared `layers` array.
  *
- * When `syncLayers` is true (or `pane` is absent), returns `layers` unchanged
- * so all panes stay locked to the primary map's visibility and styling.
+ * When `syncLayers` is true, the overrides are skipped so all panes stay locked
+ * to the primary map's visibility and styling; the filters still apply.
  * Preserves per-layer object identity whenever an individual layer has no
  * effective change, keeping downstream diffing cheap.
  */
 export function applySecondaryPaneOverrides(
   layers: GeoLibreLayer[],
-  pane: Pick<SecondaryMapView, "layerVisibility" | "layerStyles"> | undefined,
+  pane: Pick<SecondaryMapView, "layerVisibility" | "layerStyles" | "layerFilters"> | undefined,
   syncLayers = false,
 ): GeoLibreLayer[] {
-  if (!pane || syncLayers) return layers;
+  if (!pane) return layers;
+  const { layerFilters } = pane;
+  const shown = syncLayers ? layers : applyVisibilityAndStyle(layers, pane);
+  if (!layerFilters || !shown.some((layer) => Object.hasOwn(layerFilters, layer.id))) return shown;
+  return shown.map((layer) =>
+    Object.hasOwn(layerFilters, layer.id) ? withPaneFilters(layer, layerFilters[layer.id]) : layer,
+  );
+}
+
+/** The visibility and style half of {@link applySecondaryPaneOverrides}. */
+function applyVisibilityAndStyle(
+  layers: GeoLibreLayer[],
+  pane: Pick<SecondaryMapView, "layerVisibility" | "layerStyles">,
+): GeoLibreLayer[] {
   const { layerVisibility, layerStyles } = pane;
   const hasVisibility = Object.keys(layerVisibility).length > 0;
   const hasStyles = Boolean(layerStyles && Object.keys(layerStyles).length > 0);

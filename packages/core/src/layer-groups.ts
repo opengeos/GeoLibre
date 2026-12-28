@@ -615,6 +615,29 @@ export function effectiveLayerRenderState(
 }
 
 /**
+ * The hidden groups a layer sits in, innermost first. Any of them keeps the
+ * layer off the map whatever its own setting, so showing it means showing them.
+ *
+ * @param layer The layer to look up.
+ * @param groups Group definitions.
+ * @returns The groups, or none when only the layer's own setting decides.
+ */
+export function hiddenLayerGroups(
+  layer: Pick<GeoLibreLayer, "groupId">,
+  groups: LayerGroup[],
+): LayerGroup[] {
+  // The visited set ends the walk if a damaged project has groups that contain each other.
+  const visited = new Set<LayerGroup>();
+  let group = groups.find((entry) => entry.id === layer.groupId);
+  while (group && !visited.has(group)) {
+    visited.add(group);
+    const { parentId } = group;
+    group = parentId ? groups.find((entry) => entry.id === parentId) : undefined;
+  }
+  return [...visited].filter((entry) => !entry.visible);
+}
+
+/**
  * Indices, in store order, of every layer that belongs to `groupId`.
  *
  * @param layers Flat layer list.

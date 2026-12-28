@@ -23,6 +23,13 @@ export interface QuickFilterValueCount {
   count: number;
 }
 
+/** How many inspected features have a date in one year, month or day. */
+export interface QuickFilterPeriodCount {
+  /** The leading part of the ISO date: `2024`, `2024-05` or `2024-05-17`. */
+  period: string;
+  count: number;
+}
+
 /** What a single field looks like, and which controls suit it. */
 export interface QuickFilterFieldProfile {
   field: string;
@@ -62,6 +69,11 @@ export interface QuickFilterFieldProfile {
   dateKind?: QuickFilterDateKind;
   minDate?: string;
   maxDate?: string;
+  /**
+   * A date field's values counted by year, oldest first, or by month or day
+   * when they all fall in one year or month.
+   */
+  periods?: QuickFilterPeriodCount[];
   /** Features inspected, and how many of them carried a value for this field. */
   sampled: number;
   present: number;
@@ -185,6 +197,45 @@ function isoDay(ms: number): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString().slice(0, 10);
 }
 
+function addCount<K>(counts: Map<K, number>, key: K, count: number): void {
+  counts.set(key, (counts.get(key) ?? 0) + count);
+}
+
+const DAY_MS = 86_400_000;
+
+/** Epoch values counted by UTC day, as a date filter compares them. */
+function epochDays(values: readonly number[], msPerUnit: number): Map<string, number> {
+  const counts = new Map<number, number>();
+  for (const value of values) addCount(counts, Math.floor((value * msPerUnit) / DAY_MS), 1);
+  const days = new Map<string, number>();
+  for (const [dayNumber, count] of counts) {
+    const day = isoDay(dayNumber * DAY_MS);
+    // A year past 9999 has a longer ISO form, and no such number is a real date.
+    if (day?.[4] === "-") days.set(day, count);
+  }
+  return days;
+}
+
+/**
+ * Days grouped into the longest periods (years, then months) that tell any of
+ * them apart, each counted as the date filter for that period matches it. A day
+ * that its month does not have (2024-02-30) is within the year but no month.
+ */
+function groupDays(days: ReadonlyMap<string, number>): QuickFilterPeriodCount[] {
+  let periods = new Map<string, number>();
+  for (const length of [4, 7, 10]) {
+    periods = new Map();
+    for (const [day, count] of days) {
+      const exists = isoDay(Date.parse(`${day}T00:00:00Z`)) === day;
+      if (exists || length === 4) addCount(periods, day.slice(0, length), count);
+    }
+    if (periods.size > 1) break;
+  }
+  return [...periods]
+    .map(([period, count]) => ({ period, count }))
+    .sort((a, b) => (a.period < b.period ? -1 : 1));
+}
+
 interface FieldTally {
   present: number;
   strings: number;
@@ -195,6 +246,8 @@ interface FieldTally {
   others: number;
   isoDates: number;
   isoDateTimes: number;
+  /** ISO values per `YYYY-MM-DD`, the part of the text a date filter compares. */
+  isoDays: Map<string, number>;
   min: number;
   max: number;
   minEpochMs: number;
@@ -222,6 +275,7 @@ function newTally(): FieldTally {
     others: 0,
     isoDates: 0,
     isoDateTimes: 0,
+    isoDays: new Map(),
     min: Number.POSITIVE_INFINITY,
     max: Number.NEGATIVE_INFINITY,
     minEpochMs: Number.POSITIVE_INFINITY,
@@ -266,6 +320,10 @@ function tallyValue(tally: FieldTally, value: unknown): void {
       if (Number.isFinite(ms)) {
         if (isDateOnly) tally.isoDates += 1;
         else tally.isoDateTimes += 1;
+        // The filter compares the text as it is, so a leading space keeps a value
+        // out of every period.
+        const day = value.slice(0, 10);
+        if (ISO_DATE_ONLY.test(day)) addCount(tally.isoDays, day, 1);
         tally.minEpochMs = Math.min(tally.minEpochMs, ms);
         tally.maxEpochMs = Math.max(tally.maxEpochMs, ms);
       }
@@ -387,6 +445,11 @@ function profileFromTally(
         : "epochS";
     profile.minDate = isoDay(tally.minEpochMs);
     profile.maxDate = isoDay(tally.maxEpochMs);
+    profile.periods = groupDays(
+      isIsoDate
+        ? tally.isoDays
+        : epochDays(tally.numericValues ?? [], profile.dateKind === "epochS" ? 1000 : 1),
+    );
   }
   return profile;
 }

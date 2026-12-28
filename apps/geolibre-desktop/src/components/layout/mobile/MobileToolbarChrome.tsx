@@ -208,6 +208,7 @@ export function MobileToolbarChrome({
       onResetPitch,
       onResetPitchBearing,
       onOpenProcessing: () => useAppStore.getState().setProcessingOpen(true),
+      onOpenSmallMultiples: () => dialogs.setSmallMultiplesOpen(true),
       onOpenManagePlugins: () => dialogs.setManagePluginsOpen(true),
       onOpenSettings: () => openSettingsSection("layout"),
       onOpenDiagnostics,

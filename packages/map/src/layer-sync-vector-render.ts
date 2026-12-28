@@ -219,10 +219,9 @@ export function syncGeoJsonVtLayer(
 
   ensureGeoJsonVtProtocol();
 
-  // (Re)build the tile index when the data or clustering config changed. A
-  // rebuild also means cached tiles are stale, so drop the source to force
-  // MapLibre to refetch them.
-  const rebuilt = registerGeoJsonVtSource(
+  // (Re)build the tile index when the data or clustering config changed. Cached
+  // tiles are stale then, so drop the source to force MapLibre to refetch them.
+  const stale = registerGeoJsonVtSource(
     layer.id,
     sourceData,
     {
@@ -235,8 +234,8 @@ export function syncGeoJsonVtLayer(
 
   const existing = map.getSource(src) as maplibregl.Source | undefined;
   // The source must be recreated when switching in from the inline geojson path
-  // (different source type) or when the index was rebuilt.
-  if (existing && (existing.type !== "vector" || rebuilt)) {
+  // (different source type) or when its tiles are stale.
+  if (existing && (existing.type !== "vector" || stale)) {
     removeGeoJsonRenderLayers(map, layer.id);
     map.removeSource(src);
     forgetGeoJsonSourceClusterState(map, src);
@@ -245,7 +244,7 @@ export function syncGeoJsonVtLayer(
   if (!map.getSource(src)) {
     map.addSource(src, {
       type: "vector",
-      tiles: [geojsonVtTileUrl(layer.id)],
+      tiles: [geojsonVtTileUrl(layer.id, map)],
       minzoom: 0,
       maxzoom: TILE_MAX_ZOOM,
     });

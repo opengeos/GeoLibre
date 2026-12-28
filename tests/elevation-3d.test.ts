@@ -109,6 +109,20 @@ describe("syncLayer with elevation3dEnabled", () => {
     assert.ok(layers.size > 0);
   });
 
+  it("draws the layer flat on a secondary map, which has no deck.gl overlay", () => {
+    const { map, sources, layers } = makeMap();
+    syncLayer(
+      map as never,
+      geojsonLayer({
+        style: { ...DEFAULT_LAYER_STYLE, elevation3dEnabled: true },
+      }),
+      undefined,
+      false,
+    );
+    assert.equal(sources.size, 1);
+    assert.ok(layers.size > 0);
+  });
+
   it("keeps the 2D render when the flag is set but the data has no Z values", () => {
     const { map, sources, layers } = makeMap();
     syncLayer(

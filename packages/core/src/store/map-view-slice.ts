@@ -24,6 +24,8 @@ import {
   DEFAULT_PRIMARY_RENDERER,
   DEFAULT_PROJECT_PREFERENCES,
   MAX_MAP_GRID_DIM,
+  MAX_SMALL_MULTIPLES,
+  type LayerQuickFilter,
   type MapGridLayout,
   type MapRendererKind,
   type MapViewState,
@@ -32,6 +34,7 @@ import {
   type SecondaryLayerStyleOverride,
   type SecondaryMapView,
 } from "../types";
+import { compileQuickFilter } from "../quick-filters";
 import {
   normalizeSecondaryLayerStyleOverride,
   normalizeSecondaryOverrideColor,
@@ -178,6 +181,55 @@ function fitGrid(total: number, preferredCols: number): { rows: number; cols: nu
   return best ? { rows: best.rows, cols: best.cols } : { rows: 1, cols: 1 };
 }
 
+/** The layout with a new size, noting the cells that `total` maps leave empty. */
+function resizeGrid(
+  layout: MapGridLayout,
+  rows: number,
+  cols: number,
+  total = rows * cols,
+): MapGridLayout {
+  const { emptyCells: _previous, ...rest } = layout;
+  const emptyCells = rows * cols - total;
+  return { ...rest, rows, cols, ...(emptyCells > 0 ? { emptyCells } : {}) };
+}
+
+/**
+ * A camera adjusted to small multiples in a grid of another size, so the maps
+ * keep showing the same area. Only the longer side of the grid counts: every way
+ * back to a single map then ends at the zoom it started from. (Not from a view
+ * of the whole world: the zoom stops at 0 on the way out, so it ends closer in.)
+ */
+function viewForGrid(
+  view: MapViewState,
+  from: MapGridLayout,
+  rows: number,
+  cols: number,
+): MapViewState {
+  const shrink = Math.max(rows, cols) / Math.max(from.rows, from.cols);
+  if (shrink === 1) return view;
+  return { ...view, zoom: Math.max(0, view.zoom - Math.log2(shrink)) };
+}
+
+/** The cameras once a grid that may hold small multiples has another size. */
+function viewsForGrid(
+  { mapView, mapLayout, secondaryMapViews }: AppState,
+  panes: SecondaryMapView[],
+  rows: number,
+  cols: number,
+): Pick<AppState, "mapView" | "secondaryMapViews"> {
+  // An ordinary split view keeps its zoom, as each of its maps is a map of its own.
+  if (!secondaryMapViews.some((pane) => pane.layerFilters)) {
+    return { mapView, secondaryMapViews: panes };
+  }
+  return {
+    mapView: viewForGrid(mapView, mapLayout, rows, cols),
+    secondaryMapViews: panes.map((pane) => ({
+      ...pane,
+      view: viewForGrid(pane.view, mapLayout, rows, cols),
+    })),
+  };
+}
+
 export interface MapViewSlice {
   mapView: MapViewState;
   basemapStyleUrl: string;
@@ -194,8 +246,8 @@ export interface MapViewSlice {
    */
   mapLayout: MapGridLayout;
   /**
-   * Secondary map panes (everything past the primary pane). The store keeps
-   * exactly `rows * cols - 1` entries in sync with `mapLayout`.
+   * Secondary map panes (everything past the primary pane). The store keeps one
+   * entry per remaining cell of `mapLayout`, less its `emptyCells`.
    */
   secondaryMapViews: SecondaryMapView[];
   /** User-entered label for the primary pane (shown only in multi-map mode). */
@@ -218,6 +270,23 @@ export interface MapViewSlice {
    * clone the primary map's current camera and basemap.
    */
   setMapGrid: (rows: number, cols: number) => void;
+  /**
+   * Show a layer as small multiples: the primary map keeps every feature, and
+   * each filter gets a synchronized map of its own beside it. Replaces the
+   * current split view, but a map that already shows one of the filters stays as
+   * it is. The camera zooms out as the maps shrink, so the area in view stays the
+   * same, and in again when the grid gets smaller or gives way to a single map.
+   * Filters past {@link MAX_SMALL_MULTIPLES} are dropped.
+   *
+   * @param layerId - The layer to filter (no-op if unknown).
+   * @param filters - One filter per map (no-op if empty).
+   * @param portrait - The maps share a space that is taller than it is wide.
+   */
+  setSmallMultiples: (
+    layerId: string,
+    filters: readonly LayerQuickFilter[],
+    portrait?: boolean,
+  ) => void;
   /** Toggle synchronized camera across all panes. */
   setSyncView: (syncView: boolean) => void;
   /** Toggle locked layer visibility and styling across all split-view panes. */
@@ -241,6 +310,8 @@ export interface MapViewSlice {
   ) => void;
   /** Clear both visibility and style overrides for a single layer in one secondary pane. */
   clearSecondaryLayerOverride: (id: string, layerId: string) => void;
+  /** Drop a layer's filters in one secondary pane, so the pane shows all of it again. */
+  clearSecondaryLayerFilters: (id: string, layerId: string) => void;
   /** Reset one secondary pane's layer visibility and style overrides to mirror the primary map. */
   mirrorPrimaryLayersToPane: (id: string) => void;
   /** Reset all secondary panes' layer visibility and style overrides to mirror the primary map. */
@@ -375,12 +446,49 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
         secondaryMapViews = [...secondaryMapViews, ...additions];
       }
       return {
-        mapLayout: {
-          ...s.mapLayout,
-          rows: clampedRows,
-          cols: clampedCols,
-        },
-        secondaryMapViews,
+        ...viewsForGrid(s, secondaryMapViews, clampedRows, clampedCols),
+        mapLayout: resizeGrid(s.mapLayout, clampedRows, clampedCols),
+        isDirty: true,
+      };
+    }),
+  setSmallMultiples: (layerId, filters, portrait = false) =>
+    set((s) => {
+      const shown = filters.slice(0, MAX_SMALL_MULTIPLES - 1);
+      if (shown.length === 0 || !s.layers.some((layer) => layer.id === layerId)) return s;
+      const total = shown.length + 1;
+      // Up to three maps go side by side (or stacked); more form a block.
+      const longSide = total <= 3 ? total : Math.ceil(Math.sqrt(total));
+      const shortSide = Math.ceil(total / longSide);
+      const [rows, cols] = portrait ? [longSide, shortSide] : [shortSide, longSide];
+      const mapView = viewForGrid(s.mapView, s.mapLayout, rows, cols);
+
+      const filterKey = (filter: LayerQuickFilter) => JSON.stringify(compileQuickFilter(filter));
+      const reusable = new Map<string, SecondaryMapView>();
+      for (const pane of s.secondaryMapViews) {
+        const paneFilters = pane.layerFilters?.[layerId];
+        if (paneFilters?.length === 1) reusable.set(filterKey(paneFilters[0]), pane);
+      }
+      return {
+        mapView,
+        // A label typed for an earlier comparison ("Before") does not fit the map
+        // that shows everything.
+        primaryMapLabel: s.secondaryMapViews.some((pane) => pane.layerFilters)
+          ? s.primaryMapLabel
+          : "",
+        mapLayout: { ...resizeGrid(s.mapLayout, rows, cols, total), syncView: true },
+        secondaryMapViews: shown.map((filter) => {
+          const key = filterKey(filter);
+          const pane = reusable.get(key);
+          reusable.delete(key);
+          // A kept map's own camera shows once the maps stop moving together.
+          if (pane) return { ...pane, view: viewForGrid(pane.view, s.mapLayout, rows, cols) };
+          return {
+            id: uuidv4(),
+            view: { ...mapView },
+            layerVisibility: {},
+            layerFilters: { [layerId]: [filter] },
+          };
+        }),
         isDirty: true,
       };
     }),
@@ -393,10 +501,9 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
     set((s) => {
       const normalized = Boolean(syncLayers);
       if (Boolean(s.mapLayout.syncLayers) === normalized) return s;
+      const { syncLayers: _previous, ...rest } = s.mapLayout;
       return {
-        mapLayout: normalized
-          ? { ...s.mapLayout, syncLayers: true }
-          : { rows: s.mapLayout.rows, cols: s.mapLayout.cols, syncView: s.mapLayout.syncView },
+        mapLayout: normalized ? { ...rest, syncLayers: true } : rest,
         isDirty: true,
       };
     }),
@@ -521,6 +628,18 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       });
       if (!changed) return s;
       return { secondaryMapViews, isDirty: true };
+    }),
+  clearSecondaryLayerFilters: (id, layerId) =>
+    set((s) => {
+      const pane = s.secondaryMapViews.find((candidate) => candidate.id === id);
+      if (!pane?.layerFilters || !Object.hasOwn(pane.layerFilters, layerId)) return s;
+      const { layerFilters, ...rest } = pane;
+      const { [layerId]: _dropped, ...kept } = layerFilters;
+      const next = Object.keys(kept).length > 0 ? { ...rest, layerFilters: kept } : rest;
+      return {
+        secondaryMapViews: s.secondaryMapViews.map((other) => (other === pane ? next : other)),
+        isDirty: true,
+      };
     }),
   mirrorPrimaryLayersToPane: (id) =>
     set((s) => {
@@ -655,8 +774,8 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       const total = secondaryMapViews.length + 1;
       const { rows, cols } = fitGrid(total, s.mapLayout.cols);
       return {
-        secondaryMapViews,
-        mapLayout: { ...s.mapLayout, rows, cols },
+        ...viewsForGrid(s, secondaryMapViews, rows, cols),
+        mapLayout: resizeGrid(s.mapLayout, rows, cols, total),
         isDirty: true,
       };
     }),
