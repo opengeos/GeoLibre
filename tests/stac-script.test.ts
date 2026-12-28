@@ -247,7 +247,10 @@ describe("buildStacScript", () => {
       text.indexOf("commonpath") < text.indexOf("os.makedirs"),
       "checked before any folder",
     );
-    assert.match(text, /except ValueError as error:\n            print\(f"skipped/);
+    assert.match(
+      text,
+      /except Exception as error:  # an item that is not shaped as expected is skipped\n            print\(f"skipped/,
+    );
     assert.match(text, /os\.replace\(part, path\)/);
     // The temporary file is a new one of the job's own, and only that one is removed.
     assert.match(text, /tempfile\.mkstemp\(dir=folder, suffix="\.part"\)/);
@@ -262,6 +265,12 @@ describe("buildStacScript", () => {
       "Authorization",
       "access_key",
       "refresh_token",
+      "api-key",
+      "x-api-key",
+      "Ocp-Apim-Subscription-Key",
+      "auth_token",
+      "authToken",
+      "private_token",
     ]) {
       const body = { ...SEARCH, additional: { nested: { [name]: "x" } } };
       for (const kind of ["python", "notebook", "r", "rust", "bash"] as const) {
@@ -308,6 +317,32 @@ describe("buildStacScript", () => {
     assert.match(text, /not an http address/);
     assert.match(text, /\(con\|prn\|aux\|nul\|com\[1-9\]\|lpt\[1-9\]\)/);
     assert.match(text, /path\.casefold\(\) in taken/);
+  });
+
+  it("does not mistake an ordinary name for a login", () => {
+    const ordinary = { ...SEARCH, additional: { keywords: ["a"], monkey: 1, author: "x" } };
+    assert.match(buildStacScript(API, ordinary, "bash").text, /"keywords"/);
+  });
+
+  it("skips any item shaped unexpectedly instead of stopping", () => {
+    const text = buildStacScript(API, SEARCH, "python").text;
+    assert.match(text, /if isinstance\(item, dict\)/);
+    assert.match(text, /except Exception as error:  # an item that is not shaped as expected/);
+  });
+
+  it("refuses a search address that is not http or https", () => {
+    for (const searchUrl of ["file:///etc/passwd", "ftp://example.org/search"]) {
+      assert.throws(
+        () =>
+          buildStacScript(
+            { url: "https://example.org/stac", isApi: true, searchUrl },
+            SEARCH,
+            "bash",
+          ),
+        /not an http or https address/,
+        searchUrl,
+      );
+    }
   });
 
   it("refuses a search only a GET request answered", () => {

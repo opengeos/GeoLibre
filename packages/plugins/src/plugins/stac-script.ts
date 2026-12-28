@@ -92,13 +92,28 @@ function shellWord(text: string): string {
  * and the ones a request body is likely to: a password, a secret, an authorization.
  */
 function looksLikeLogin(name: string): boolean {
-  return (
-    isCredentialName(name) ||
-    /password|passwd|secret|^pwd$|^auth(orization)?$|bearer|credential|(access|private)[_-]?key|(id|refresh)[_-]?token/i.test(
-      name,
-    )
-  );
+  if (isCredentialName(name)) return true;
+  if (/password|passwd|secret|credential|bearer/i.test(name)) return true;
+  // By whole words, so "api-key", "x-api-key" and "authToken" are caught and "keywords" is not.
+  const words = name
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z]+/);
+  return words.some((word) => LOGIN_WORDS.has(word));
 }
+
+/** Words that, in a member name, mark a login. */
+const LOGIN_WORDS = new Set([
+  "key",
+  "token",
+  "pwd",
+  "auth",
+  "authorization",
+  "sig",
+  "signature",
+  "apikey",
+  "sas",
+]);
 
 /** Whether an address has a query parameter whose name looks like a login. */
 function addressHasLoginName(href: string): boolean {
@@ -288,7 +303,7 @@ function pythonLines(
     "",
     "",
     '# The first page of results, as GeoLibre shows it. For more, follow the response\'s "next" link.',
-    'items = post(SEARCH_URL, BODY).get("features", [])',
+    'items = [item for item in post(SEARCH_URL, BODY).get("features", []) if isinstance(item, dict)]',
     'print(f"{len(items)} items")',
     "for item in items:",
     '    print(item.get("id"), (item.get("properties") or {}).get("datetime"))',
@@ -296,16 +311,16 @@ function pythonLines(
     "jobs = []",
     "for item in items:",
     "    for key in ASSETS:",
-    '        asset = (item.get("assets") or {}).get(key)',
-    "        if not asset:",
-    "            continue",
     "        try:",
+    '            asset = (item.get("assets") or {}).get(key)',
+    "            if not asset:",
+    "                continue",
     "            href = reachable(item, asset)",
     '            if not href.startswith("http"):',
     "                print(f\"skipped {item.get('id')} {key}: not an http address\")",
     "                continue",
     '            jobs.append((item.get("id"), key, href, plan(item, key, href)))',
-    "        except ValueError as error:",
+    "        except Exception as error:  # an item that is not shaped as expected is skipped",
     "            print(f\"skipped {item.get('id')} {key}: {error}\")",
     "if jobs:",
     "    with ThreadPoolExecutor(max_workers=WORKERS) as pool:",
@@ -490,6 +505,13 @@ export function buildStacScript(
     throw new LocalizedError(
       "stacScript.errors.noSearch",
       "This catalog has no search to ask, so its search cannot be written as a script.",
+    );
+  }
+  // A script reads whatever address it is given: file: or ftp: are not a search to repeat.
+  if (!/^https?:\/\//i.test(searchUrl)) {
+    throw new LocalizedError(
+      "stacScript.errors.notHttp",
+      "The catalog's search address is not an http or https address, so it is not written as a script.",
     );
   }
   if (

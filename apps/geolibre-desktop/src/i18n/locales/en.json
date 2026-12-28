@@ -7019,6 +7019,7 @@
       "credential": "The catalog address carries a password, token or key. A script would share it, so none is written.",
       "directionControl": "The search holds a text-direction control character, which would make the script read differently from what it does.",
       "tooLarge": "The search is too large to write as a script. Use a smaller search area.",
+      "notHttp": "The catalog's search address is not an http or https address, so it is not written as a script.",
       "credentialField": "The search has \"{{field}}\", which looks like a password, token or key. A script would share it, so none is written.",
       "getOnly": "This catalog answered the search only as a GET request, which a script does not repeat yet."
     }

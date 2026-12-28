@@ -3025,7 +3025,8 @@ function buildPanel(container: HTMLElement): () => void {
         lastSearch = { options: searchOptions, request, viaGet };
         // An API's search can be written down once it has answered.
         // A search only a GET request answered cannot be written as a script, so offer none.
-        exportSelect.hidden = !connection.isApi || viaGet;
+        // Offered with results to look at: the results bar is the place that shows they are real.
+        exportSelect.hidden = !connection.isApi || viaGet || !arrived.length;
       }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
