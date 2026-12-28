@@ -99,7 +99,12 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
-import { buildStacScript, isStacScriptKind, STAC_SCRIPT_KINDS } from "./stac-script";
+import {
+  buildStacScript,
+  isStacScriptKind,
+  STAC_SCRIPT_KINDS,
+  type StacScriptKind,
+} from "./stac-script";
 import { buildVpc, hasCredential } from "./vpc-file";
 import { mapWithLimit, TILE_SIGNING_CONCURRENCY } from "./lidar-tiles";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
@@ -1979,19 +1984,20 @@ function buildPanel(container: HTMLElement): () => void {
   exportSelect.title = labels.exportScriptHint;
   exportSelect.setAttribute("aria-label", labels.exportScript);
   exportSelect.hidden = true;
-  const scriptKindLabels = {
+  // Typed by kind, so a new kind in STAC_SCRIPT_KINDS fails to compile until it has a label.
+  const scriptKindLabels: Record<StacScriptKind, string> = {
     python: labels.exportScriptPython,
     notebook: labels.exportScriptNotebook,
     r: labels.exportScriptR,
     rust: labels.exportScriptRust,
     bash: labels.exportScriptBash,
   };
-  for (const [value, title] of [
-    ["", labels.exportScript],
-    ...STAC_SCRIPT_KINDS.map((kind) => [kind, scriptKindLabels[kind]] as const),
-  ] as const) {
-    const option = el("option", title);
-    option.value = value;
+  const exportPlaceholder = el("option", labels.exportScript);
+  exportPlaceholder.value = "";
+  exportSelect.append(exportPlaceholder);
+  for (const kind of STAC_SCRIPT_KINDS) {
+    const option = el("option", scriptKindLabels[kind]);
+    option.value = kind;
     exportSelect.append(option);
   }
   searchActions.append(searchButton, clearResultsButton);

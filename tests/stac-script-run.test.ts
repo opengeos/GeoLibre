@@ -98,6 +98,17 @@ async function serve(posted: unknown[]): Promise<{ server: Server; base: string 
 const SEARCH = { collections: ["c"], limit: 5 } as StacSearchOptions;
 
 describe("the exported scripts, run", () => {
+  // The tests below skip without an interpreter, which would leave CI green and hollow. The
+  // Linux runners have both, so there a missing one is a failure, not a skip.
+  it(
+    "finds Python, bash and curl where CI runs the tests",
+    { skip: process.env.CI && process.platform === "linux" ? false : "not a Linux CI run" },
+    () => {
+      assert.ok(python, "python3 is not on this runner, so the Python run tests would skip");
+      assert.ok(bash, "bash and curl are not on this runner, so the bash run test would skip");
+    },
+  );
+
   for (const kind of ["python", "notebook"] as const) {
     it(
       `${kind} lists the items, follows a redirect, and downloads inside its folder`,

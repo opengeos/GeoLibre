@@ -316,6 +316,10 @@ describe("buildStacScript", () => {
       /class WebRedirects[\s\S]*?non-http address[\s\S]*?class KeepPost\(WebRedirects\)/,
     );
     assert.match(python, /307 if code == 308 else code/);
+    // A redirect to another host must not carry the first host's Host header: copy the request's
+    // own headers, not its unredirected ones.
+    assert.match(python, /headers=dict\(req\.headers\)/);
+    assert.doesNotMatch(python, /header_items\(\)/);
     // Relative links are read against the address that answered, after any redirect.
     assert.match(python, /reply, ANSWERED_AT = post\(SEARCH_URL, BODY\)/);
     assert.match(python, /urljoin\(ANSWERED_AT, own\[0\]\)/);
