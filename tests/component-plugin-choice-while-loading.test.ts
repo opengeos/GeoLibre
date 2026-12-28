@@ -14,13 +14,15 @@ const { rendererCapabilities } = await import("@geolibre/map");
 const ID = "made-up-catalog";
 const NO_PLUGINS = { manifestUrls: [], activePluginIds: [], mapControlPositions: {}, settings: {} };
 const manager = getPluginManager();
-const mapControllerRef = {
-  current: {
-    kind: "maplibre",
-    capabilities: rendererCapabilities("maplibre"),
+/** An engine that is still without a map when `map` is null. */
+const engineWith = (map: object | null) =>
+  ({
+    kind: "mapbox",
+    capabilities: rendererCapabilities("mapbox"),
     getMap: () => null,
-  } as unknown as MapEngine,
-};
+    getMapboxMap: () => map,
+  }) as unknown as MapEngine;
+const mapControllerRef = { current: engineWith(null) };
 const app = createAppAPI(mapControllerRef);
 const enforceViewerPlugins = () => {};
 
@@ -84,7 +86,10 @@ function renderPlugins() {
 const saved = () => useAppStore.getState().projectPlugins?.activePluginIds;
 
 describe("a plugin chosen while its code is still loading", () => {
-  afterEach(() => manager.unregister(ID, app));
+  afterEach(() => {
+    manager.unregister(ID, app);
+    mapControllerRef.current = engineWith(null);
+  });
 
   it("stays on through the first restore, and is saved once it has loaded", async () => {
     const plugins = renderPlugins();
@@ -142,6 +147,29 @@ describe("a plugin chosen while its code is still loading", () => {
     await plugins.arrive();
     assert.equal(manager.isActive(ID), false);
     assert.deepEqual(saved(), []);
+  });
+
+  it("is switched off when its map was replaced before the first restore", async () => {
+    mapControllerRef.current = engineWith({});
+    const plugins = renderPlugins();
+    plugins.toggle();
+    mapControllerRef.current = engineWith({});
+    plugins.restore();
+    assert.equal(manager.isActive(ID), false);
+
+    await plugins.arrive();
+    assert.equal(manager.isActive(ID), false);
+    assert.deepEqual(saved(), []);
+  });
+
+  it("stays on when it was chosen before the map was there", async () => {
+    const plugins = renderPlugins();
+    plugins.toggle();
+    mapControllerRef.current = engineWith({});
+    plugins.restore();
+    await plugins.arrive();
+    assert.equal(manager.isActive(ID), true);
+    assert.deepEqual(saved(), [ID]);
   });
 
   it("is not saved to a project opened before it has loaded", async () => {
