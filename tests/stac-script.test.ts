@@ -239,7 +239,12 @@ describe("buildStacScript", () => {
     // A short transfer is not kept.
     assert.match(text, /Content-Length/);
     // A failed file is isolated: the folder is made inside the try, and no half file is left.
-    assert.match(text, /try:\n        os\.makedirs/);
+    assert.match(text, /try:\n        # Never write through/);
+    assert.ok(
+      text.indexOf("commonpath") < text.indexOf("os.makedirs"),
+      "checked before any folder",
+    );
+    assert.match(text, /except ValueError as error:\n            print\(f"skipped/);
     assert.match(text, /os\.replace\(part, path\)/);
     assert.match(text, /os\.remove\(part\)/);
   });
