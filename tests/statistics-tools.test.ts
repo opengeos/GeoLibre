@@ -203,6 +203,14 @@ describe("Getis-Ord Gi*", () => {
     assert.ok(messages.some((m) => m.includes("constant")));
   });
 
+  it("does not take large values that differ a little for a constant field", () => {
+    // Timestamps one millisecond apart.
+    const values = Array.from({ length: 20 }, (_, i) => 1.6e12 + (i < 10 ? 0 : 1));
+    const { results } = run(getisOrdTool, gradientLine(values), { k: 2 });
+    const z = results[0].geojson.features.map((f) => f.properties?.["v_gi_z"] as number);
+    assert.ok(z[0] < -1 && z[19] > 1, `${z}`);
+  });
+
   it("does not make hot or cold spots of a constant decimal", () => {
     for (const v of [0.1, 0.7, -3.3]) {
       const { messages, results } = run(getisOrdTool, gradientLine(new Array(100).fill(v)), {
