@@ -106,9 +106,11 @@ const LOGIN_WORDS = new Set([
  */
 function looksLikeLogin(name: string): boolean {
   if (isCredentialName(name)) return true;
-  if (/password|passwd|secret|credential|bearer/i.test(name)) return true;
+  if (/password|passwd|passphrase|passcode|secret|credential|bearer/i.test(name)) return true;
   // Compounds written as one lower-case word, which the word split below cannot see.
   if (/(access|private|api)[_-]?key|(id|refresh|access|auth)[_-]?token/i.test(name)) return true;
+  // A name that simply ends in key or token (sessiontoken, clientkey), except words such as monkey.
+  if (/(?<!mon|don|tur|hoc|joc|whis)(?:key|token)$/i.test(name)) return true;
   // By whole words, so "api-key", "x-api-key" and "authToken" are caught and "keywords" is not.
   const words = name
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -346,7 +348,8 @@ function pythonLines(
     'items = [item for item in reply.get("features") or [] if isinstance(item, dict)]',
     'print(f"{len(items)} items")',
     "for item in items:",
-    '    print(item.get("id"), (item.get("properties") or {}).get("datetime"))',
+    '    properties = item.get("properties")',
+    '    print(item.get("id"), properties.get("datetime") if isinstance(properties, dict) else None)',
     "",
     "jobs = []",
     "for item in items:",
@@ -492,11 +495,10 @@ function rustScript(searchUrl: string, body: Record<string, unknown>): string {
 /** A shell script that posts the body to the search endpoint with curl. */
 function bash(searchUrl: string, body: Record<string, unknown>): string {
   const json = JSON.stringify(body, null, 2);
-  // The body is read by `<<'DELIMITER'`, which ends at a line holding only the delimiter; one that
-  // no line of the body equals keeps the body whole, whatever is in it.
-  const lines = new Set(json.split("\n"));
-  let delimiter = "GEOLIBRE_STAC_BODY";
-  for (let n = 2; lines.has(delimiter); n += 1) delimiter = `GEOLIBRE_STAC_BODY_${n}`;
+  // The body is read by `<<'DELIMITER'`, which ends at a line holding only the delimiter. A fixed
+  // one is safe: the body is an object printed with two-space indents and JSON escapes every
+  // newline inside a string, so no line of it can be the delimiter, whatever is in it.
+  const delimiter = "GEOLIBRE_STAC_BODY";
   return [
     "#!/usr/bin/env bash",
     "# STAC search exported from GeoLibre: the request its STAC panel sends to the catalog.",
@@ -532,7 +534,7 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
  * @returns The script and a name for its file.
  * @throws A {@link LocalizedError} when the search cannot be written as a script: a static
  *   catalog (it has no search), an address that carries a login, text that reads differently from
- *   what it does, a field the script kind cannot carry, or a script too large.
+ *   what it does, or a script too large.
  */
 export function buildStacScript(
   connection: Pick<StacConnection, "url" | "isApi" | "searchUrl">,

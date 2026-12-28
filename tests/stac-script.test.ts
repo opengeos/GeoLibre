@@ -147,11 +147,11 @@ describe("buildStacScript", () => {
     assert.deepEqual(bashBody(text), stacSearchRequest(SEARCH));
   });
 
-  it("picks a heredoc delimiter that no line of the body can end", () => {
+  it("keeps a body whole in the bash heredoc, whatever a value says", () => {
     const sneaky = { collections: ["x"], additional: { note: "GEOLIBRE_STAC_BODY" } };
     const { text } = buildStacScript(API, sneaky as StacSearchOptions, "bash");
     assert.deepEqual(bashBody(text), stacSearchRequest(sneaky as StacSearchOptions));
-    // Lines of the body are indented JSON, so none equals the delimiter; the first is used.
+    // Lines of the body are indented JSON, so none equals the delimiter, which is fixed.
     assert.match(text, /<<'GEOLIBRE_STAC_BODY'/);
   });
 
@@ -275,6 +275,11 @@ describe("buildStacScript", () => {
       "auth_token",
       "authToken",
       "private_token",
+      "sessiontoken",
+      "apitoken",
+      "clientkey",
+      "sastoken",
+      "passphrase",
       "refreshtoken",
       "idtoken",
       "accesskey",
@@ -360,7 +365,10 @@ describe("buildStacScript", () => {
   });
 
   it("does not mistake an ordinary name for a login", () => {
-    const ordinary = { ...SEARCH, additional: { keywords: ["a"], monkey: 1, author: "x" } };
+    const ordinary = {
+      ...SEARCH,
+      additional: { keywords: ["a"], monkey: 1, turkey: 2, hockey: 3, author: "x" },
+    };
     assert.match(buildStacScript(API, ordinary, "bash").text, /"keywords"/);
   });
 

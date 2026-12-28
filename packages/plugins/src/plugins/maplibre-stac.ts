@@ -2336,14 +2336,12 @@ function buildPanel(container: HTMLElement): () => void {
   const combineRow = el("div");
   combineRow.style.cssText = `${style.row}flex-wrap:wrap;`;
   combineRow.append(pointCloudButton, vpcButton);
-  for (const select of [exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect]) {
-    select.style.cssText = pickStyle;
-  }
-  pickRow.append(exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect);
+  const pickMenus = [exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect];
+  for (const select of pickMenus) select.style.cssText = pickStyle;
+  pickRow.append(...pickMenus);
   // The row has nothing to show, and takes no space, while every menu in it is hidden.
   const syncPickRow = (): void => {
-    const menus = [exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect];
-    pickRow.style.display = menus.every((menu) => menu.hidden) ? "none" : "flex";
+    pickRow.style.display = pickMenus.every((menu) => menu.hidden) ? "none" : "flex";
   };
   selectionBar.append(selectAllRow, pickRow, combineRow, downloadRow, progressRow);
 
