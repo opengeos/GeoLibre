@@ -1722,6 +1722,30 @@ describe("syncVectorLayersToStore and the undo history", () => {
     assert.equal(layer().metadata.featureCount, 2);
   });
 
+  it("keeps the features of a tiled layer that reach the globe after an edit", () => {
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    const exported: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry }],
+    };
+    let drawn: FeatureCollection | undefined;
+    setVectorGeometryReader(control, () => drawn);
+    open(createVectorStoreLayer(infos[0]!));
+    report({});
+    assert.equal(layer().type, "vector-tiles");
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+
+    drawn = exported;
+    report({});
+    assert.equal(layer().type, "geojson");
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().type, "geojson");
+    assert.equal(layer().geojson, exported);
+  });
+
   it("records a reload that fills a layer the globe has loaded without features", () => {
     const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
     let drawn = empty;
@@ -1735,7 +1759,8 @@ describe("syncVectorLayersToStore and the undo history", () => {
     });
     useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
 
-    drawn = { ...empty, features: [{ type: "Feature", properties: {}, geometry: null }] } as never;
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    drawn = { ...empty, features: [{ type: "Feature", properties: {}, geometry }] };
     report({ featureCount: 1 });
 
     // Without a step of its own, undoing the rename would empty the layer.

@@ -518,7 +518,7 @@ function onlyControlDataChanged(
 /**
  * Makes the store layers describe the data the control holds again after an
  * undo or redo, which brings back the description from before a reload but not
- * the data. It runs while the sync is suspended too: it does not call into the
+ * the data. It runs while the sync is suspended too: it only reads from the
  * control, and a refresh that is given up ends without a sync.
  */
 function keepControlDataMetadata(): void {
@@ -650,17 +650,21 @@ export function syncVectorLayersToStore(
       }
 
       const geojsonChanged = geometryReader !== undefined && existing.geojson !== layer.geojson;
+      // The globe turns a tiled record into a GeoJSON one once its features have
+      // arrived, so the type alone is no edit. A render mode picked in the panel
+      // also changes `metadata.vectorState`.
+      const typeChanged =
+        existing.type !== layer.type || existing.source.type !== layer.source.type;
       const isEdit =
         adoptedReplay ||
-        existing.type !== layer.type ||
         (geojsonChanged && hasLayerVectorData(existing)) ||
         (geometryReader !== undefined && !recordsEqual({ ...existing.style }, { ...style })) ||
         existing.visible !== visible ||
         existing.opacity !== opacity ||
         existing.sourcePath !== sourcePath ||
-        !recordsEqual(existing.source, source) ||
+        !recordsEqual({ ...existing.source, type: source.type }, source) ||
         !onlyControlDataChanged(existing.metadata, metadata);
-      if (isEdit || geojsonChanged || !recordsEqual(existing.metadata, metadata)) {
+      if (isEdit || typeChanged || geojsonChanged || !recordsEqual(existing.metadata, metadata)) {
         const write = () =>
           useAppStore.getState().updateLayer(layer.id, {
             // Replace control-derived metadata wholesale so stale keys (bounds,
