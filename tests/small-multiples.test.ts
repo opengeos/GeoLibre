@@ -187,6 +187,19 @@ describe("smallMultiplesOf", () => {
     );
   });
 
+  it("keeps the dates that are shown when no feature has one", () => {
+    const [year] = smallMultiplesOf(profileOf(["2023-01-10", "2024-03-05"]));
+    for (const values of [[undefined], [null, ""]]) {
+      assert.deepEqual(
+        smallMultiplesOf(profileOf(values), false, [year.filter]).map((map) => [
+          title(map),
+          map.count,
+        ]),
+        [["2023", 0]],
+      );
+    }
+  });
+
   it("tells a year that is shown from its months, and dates from values", () => {
     const months = profileOf(["2024-01-10", "2024-03-05"]);
     const [year] = smallMultiplesOf(profileOf(["2024-01-10", "2023-03-05"])).slice(1);

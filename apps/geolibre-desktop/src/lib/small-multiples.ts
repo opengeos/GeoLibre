@@ -82,7 +82,9 @@ export function smallMultiplesOf(
   const listed = new Set(multiples.map(({ key }) => key));
   for (const filter of current) {
     const key = multipleKey(filter);
-    const fits = filter.includeBlank || (filter.kind === "date") === byDate;
+    const isDate = filter.kind === "date";
+    // A date stays too when no feature has one now, as in tiles without the field.
+    const fits = filter.includeBlank || isDate === byDate || (isDate && periods.length === 0);
     if (filter.field === field && fits && !listed.has(key)) {
       multiples.push({ key, filter, count: 0 });
     }

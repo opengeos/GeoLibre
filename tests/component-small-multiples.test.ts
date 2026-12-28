@@ -119,6 +119,26 @@ describe("SmallMultiplesDialog", () => {
     );
   });
 
+  it("keeps the shown years when no loaded feature has the field", () => {
+    useAppStore.getState().setSmallMultiples("places", [
+      {
+        id: "f",
+        field: "opened",
+        kind: "date",
+        dateKind: "iso",
+        start: "2023-01-01",
+        end: "2023-12-31",
+      },
+    ]);
+    openDialog();
+    assert.equal(field().value, "opened");
+    assert.deepEqual(
+      boxes().map((box) => [labelOf(box), box.checked]),
+      [["2023", true]],
+    );
+    assert.equal(button(/Show 2 maps/).disabled, false);
+  });
+
   it("keeps the shown field and its maps when no loaded feature has it", () => {
     useAppStore
       .getState()
