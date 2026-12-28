@@ -229,8 +229,9 @@ export class PluginManager {
   private activationResults = new Map<string, Promise<boolean>>();
   /**
    * What the last restore wants on if a pending activation fails: the plugin of
-   * the same exclusive group that the project lists, if any. Replaces the
-   * plugins the activation itself displaced.
+   * the same exclusive group that the project lists. An empty list means that it
+   * lists none, so nothing comes up. Without an entry, no restore ran since, and
+   * the plugins that the activation itself displaced come back.
    */
   private readonly restoredFallbacks = new WeakMap<Promise<boolean>, string[]>();
   private activating = new Set<string>();
