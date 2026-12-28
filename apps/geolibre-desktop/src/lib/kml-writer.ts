@@ -147,7 +147,8 @@ function propertyElement(properties: GeoJsonProperties, key: string): string | n
     : `<${key}>${xmlSafeText(value)}</${key}>`;
 }
 
-function extendedDataKml(feature: Feature): string | null {
+/** Attributes to write as ExtendedData: all but a primitive `name` or `description`. */
+function extendedDataEntries(feature: Feature): [string, unknown][] {
   const properties = feature.properties ?? {};
   const entries = Object.entries(properties).filter(
     ([key, value]) =>
@@ -165,11 +166,36 @@ function extendedDataKml(feature: Feature): string | null {
     }
     entries.unshift([idKey, feature.id]);
   }
-  if (entries.length === 0) return null;
-  const data = entries.map(
-    ([key, value]) =>
-      `<Data name="${xmlSafeText(key)}"><value>${xmlSafeText(propertyText(value))}</value></Data>`,
+  return entries;
+}
+
+/**
+ * The Schema that declares the attributes of a layer with a non-ASCII name, or
+ * null. GDAL (QGIS) replaces such letters in the name of a plain `<Data>` with
+ * "_", so names of equal length become one column. It keeps the names of a Schema.
+ */
+function schemaKml(features: Feature[]): string | null {
+  const names = new Set(features.flatMap((f) => extendedDataEntries(f).map(([name]) => name)));
+  if (![...names].some((name) => /[\u0080-\uffff]/.test(name))) return null;
+  const fields = Array.from(
+    names,
+    (name) => `  <SimpleField type="string" name="${xmlSafeText(name)}"></SimpleField>`,
   );
+  return `<Schema name="attributes" id="attributes">\n${fields.join("\n")}\n</Schema>`;
+}
+
+function extendedDataKml(feature: Feature, inSchema: boolean): string | null {
+  const data = extendedDataEntries(feature).map(([key, value]) => {
+    const [name, text] = [xmlSafeText(key), xmlSafeText(propertyText(value))];
+    return inSchema
+      ? `  <SimpleData name="${name}">${text}</SimpleData>`
+      : `<Data name="${name}"><value>${text}</value></Data>`;
+  });
+  if (data.length === 0) return null;
+  if (inSchema) {
+    data.unshift('<SchemaData schemaUrl="#attributes">');
+    data.push("</SchemaData>");
+  }
   return `<ExtendedData>\n${data.map((entry) => indentXml(entry, 2)).join("\n")}\n</ExtendedData>`;
 }
 
@@ -233,13 +259,13 @@ function styleKml(properties: GeoJsonProperties): string | null {
   return `<Style>${sections.join("")}</Style>`;
 }
 
-function featureKml(feature: Feature, style: string | null): string {
+function featureKml(feature: Feature, style: string | null, inSchema: boolean): string {
   const properties = feature.properties ?? {};
   const contents = [
     propertyElement(properties, "name"),
     propertyElement(properties, "description"),
     style,
-    extendedDataKml(feature),
+    extendedDataKml(feature, inSchema),
     feature.geometry ? geometryKml(feature.geometry) : null,
   ].filter((value): value is string => value !== null);
 
@@ -270,12 +296,17 @@ export function writeKml(geojson: FeatureCollection, documentName: string): stri
     indentXml(style.replace("<Style>", `<Style id="${id}">`), 4),
   );
 
+  const schema = schemaKml(geojson.features);
   const placemarks = geojson.features.map((feature, index) => {
     try {
       const style = featureStyles[index];
       const sharedStyleId = style ? sharedStyles.get(style) : undefined;
       return indentXml(
-        featureKml(feature, sharedStyleId ? `<styleUrl>#${sharedStyleId}</styleUrl>` : style),
+        featureKml(
+          feature,
+          sharedStyleId ? `<styleUrl>#${sharedStyleId}</styleUrl>` : style,
+          schema !== null,
+        ),
         4,
       );
     } catch (error) {
@@ -288,6 +319,7 @@ export function writeKml(geojson: FeatureCollection, documentName: string): stri
   const documentContents = [
     `    <name>${xmlSafeText(documentName)}</name>`,
     ...styleDefinitions,
+    ...(schema ? [indentXml(schema, 4)] : []),
     ...placemarks,
   ].join("\n");
   return [

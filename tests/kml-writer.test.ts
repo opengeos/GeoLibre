@@ -209,6 +209,38 @@ describe("writeKml", () => {
     assert.match(kml, /<Data name="geojson_feature_id_2"><value>source-id<\/value><\/Data>/);
   });
 
+  it("declares attributes in a Schema when a name is not plain ASCII", () => {
+    // GDAL reads both names as "____________" from <Data>, so one column was lost.
+    const layer = (properties: Record<string, unknown>[]): FeatureCollection => ({
+      type: "FeatureCollection",
+      features: properties.map((props) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: props,
+      })),
+    });
+    const kml = writeKml(layer([{ порода: "Дуб", "a<b": 1 }, { объект: "7" }]), "Trees");
+    const lines = kml.split("\n").map((line) => line.trim());
+    assert.deepEqual(
+      lines.filter((line) => /Schema|Simple|<Data/.test(line)),
+      [
+        '<Schema name="attributes" id="attributes">',
+        '<SimpleField type="string" name="порода"></SimpleField>',
+        '<SimpleField type="string" name="a&lt;b"></SimpleField>',
+        '<SimpleField type="string" name="объект"></SimpleField>',
+        "</Schema>",
+        '<SchemaData schemaUrl="#attributes">',
+        '<SimpleData name="порода">Дуб</SimpleData>',
+        '<SimpleData name="a&lt;b">1</SimpleData>',
+        "</SchemaData>",
+        '<SchemaData schemaUrl="#attributes">',
+        '<SimpleData name="объект">7</SimpleData>',
+        "</SchemaData>",
+      ],
+    );
+    assert.doesNotMatch(writeKml(layer([{ species: "Дуб" }]), "Деревья"), /Schema|SimpleData/);
+  });
+
   it("shares repeated styles while keeping per-feature references", () => {
     const kml = writeKml(
       {
