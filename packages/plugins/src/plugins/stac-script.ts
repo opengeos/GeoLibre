@@ -326,7 +326,7 @@ function pythonLines(
     "    for key in ASSETS:",
     "        try:",
     '            asset = (item.get("assets") or {}).get(key)',
-    "            if not asset:",
+    '            if not asset or not asset.get("href"):',
     "                continue",
     "            href = reachable(item, asset)",
     '            if not href.startswith("http"):',
@@ -425,7 +425,7 @@ function rustLiteral(text: string): string {
 function rScript(searchUrl: string, body: Record<string, unknown>): string {
   return [
     "# STAC search exported from GeoLibre: the request its STAC panel sends to the catalog.",
-    '# Install the client first:  install.packages("httr2")   (needs R 4.1, for the pipe and raw strings)',
+    '# Install the client first:  install.packages("httr2")   (needs R 4.1 for the native pipe; raw strings need 4.0)',
     "library(httr2)",
     "",
     `search_url <- ${rawString(searchUrl, "r")}`,

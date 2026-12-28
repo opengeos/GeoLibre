@@ -3023,12 +3023,11 @@ function buildPanel(container: HTMLElement): () => void {
       if (!append) {
         pageCriteria = criteria;
         lastSearch = { options: searchOptions, request, viaGet };
-        // An API's search can be written down once it has answered.
-        // A search only a GET request answered cannot be written as a script, so offer none.
-        // Offered with results to look at: the results bar is the place that shows they are real.
       }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
-      // Load more can bring the first results after an empty first page, so judge every page.
+      // An API's search can be written down once it has answered, but not one only a GET request
+      // answered. Offered with results to look at: the results bar shows they are real. Judged on
+      // every page, as Load more can bring the first results after an empty first page.
       if (lastSearch) {
         exportSelect.hidden = !connection.isApi || lastSearch.viaGet || !fetchedItems.length;
       }
@@ -3101,8 +3100,6 @@ function buildPanel(container: HTMLElement): () => void {
       releaseFilter.wrap.style.display =
         browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
-      // Hidden until a search of this catalog has answered; the search shows it.
-      exportSelect.hidden = true;
       renderSection.hidden = false;
       clearSearchResults(false);
       setStatus(connection.description || labels.connected);

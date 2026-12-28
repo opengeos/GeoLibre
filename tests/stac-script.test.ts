@@ -289,6 +289,8 @@ describe("buildStacScript", () => {
     assert.match(text, /http_error_308 = urllib\.request\.HTTPRedirectHandler\.http_error_302/);
     assert.match(text, /account_of\(asset\) or account_of\(item\.get\("properties"\)\)/);
     assert.match(text, /xarray:open_kwargs/);
+    // An asset with no address is skipped, not resolved to the item's own address.
+    assert.match(text, /if not asset or not asset\.get\("href"\):/);
   });
 
   it("writes a number JSON cannot hold as the null the panel posts", () => {
