@@ -5,6 +5,7 @@ import {
   extrusionBaseValue,
   extrusionColorValue,
   extrusionHeightValue,
+  getLayerFeatureCount,
   isVectorColorExpression,
   vectorCircleColorValue,
   vectorFillColorValue,
@@ -16,6 +17,7 @@ import {
   documentLocale,
   resolveLabelNumberLocale,
   runQuietly,
+  subscribeHistoryStep,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import type { PropertyValueSpecification } from "maplibre-gl";
@@ -88,6 +90,7 @@ export function setVectorGeometryReader(
 
 let syncedControl: VectorSyncableControl | null = null;
 let storeUnsubscribe: (() => void) | null = null;
+let historyUnsubscribe: (() => void) | null = null;
 // Guards the store subscriber against re-entrancy: store mutations made by
 // syncVectorLayersToStore fire the subscriber synchronously, which would
 // otherwise echo removeLayer calls back at the control for layers it
@@ -477,12 +480,62 @@ export function createVectorStoreLayer(
   };
 }
 
+// Metadata that follows from the data the control holds. It changes when a layer
+// is reloaded, while an edit in the control's panel always changes something
+// else as well. `embeddedGeoJSON` goes once a restore has replayed it.
+const CONTROL_DATA_METADATA_KEYS = [
+  "bounds",
+  "customLayerType",
+  "embeddedGeoJSON",
+  "featureCount",
+  "fields",
+  "geometryType",
+  "nativeLayerIds",
+  "sourceIds",
+] as const;
+
+/** Copy of `metadata` that describes the data as `current` does. */
+function withControlDataMetadata(
+  metadata: Record<string, unknown>,
+  current: Record<string, unknown>,
+): Record<string, unknown> {
+  const next = { ...metadata };
+  for (const key of CONTROL_DATA_METADATA_KEYS) {
+    if (key in current) next[key] = current[key];
+    else delete next[key];
+  }
+  return next;
+}
+
+/**
+ * Makes the store layers describe the data the control holds again after an
+ * undo or redo, which brings back the description from before a reload but not
+ * the data.
+ */
+function keepControlDataMetadata(): void {
+  const control = syncedControl;
+  // A layer with a geometry reader draws the features that the step restored.
+  if (!control || isVectorStoreSyncSuspended() || geometryReaders.has(control)) return;
+  const infos = new Map(control.getLayers().map((info) => [info.id, info]));
+  for (const layer of useAppStore.getState().layers) {
+    const info = infos.get(layer.id);
+    if (!info || !isVectorControlStoreLayer(layer)) continue;
+    const metadata = withControlDataMetadata(layer.metadata, createVectorStoreLayer(info).metadata);
+    if (recordsEqual(layer.metadata, metadata)) continue;
+    runQuietly(() => useAppStore.getState().updateLayer(layer.id, { metadata }));
+  }
+}
+
 /**
  * Diffs the control's layer list into the app store so the layer panel
  * lists control-managed vector layers. Adds new layers, drops store layers
  * whose vector layers are gone, and refreshes changed fields on existing
  * layers. The name is only seeded on creation so renames in the GeoLibre
  * layer panel survive later syncs.
+ *
+ * A change in what the control read from the data alone, as after a reload, is
+ * no undo step: undoing it would not bring the old data back. On an engine that
+ * draws the features from the store, it is one if it replaces features.
  *
  * @param control - The vector control to mirror.
  * @param options - `preserveLayerIds` names store layers that must survive this
@@ -586,42 +639,45 @@ export function syncVectorLayersToStore(
         metadata = { ...metadata, crsTransform: existing.metadata.crsTransform };
       }
 
-      if (
+      const geojsonChanged = geometryReader !== undefined && existing.geojson !== layer.geojson;
+      const isEdit =
         adoptedReplay ||
         existing.type !== layer.type ||
-        (geometryReader &&
-          (existing.geojson !== layer.geojson ||
-            !recordsEqual({ ...existing.style }, { ...style }))) ||
+        (geojsonChanged && getLayerFeatureCount(existing) > 0) ||
+        (geometryReader !== undefined && !recordsEqual({ ...existing.style }, { ...style })) ||
         existing.visible !== visible ||
         existing.opacity !== opacity ||
         existing.sourcePath !== sourcePath ||
         !recordsEqual(existing.source, source) ||
-        !recordsEqual(existing.metadata, metadata)
-      ) {
-        useAppStore.getState().updateLayer(layer.id, {
-          // Replace control-derived metadata wholesale so stale keys (bounds,
-          // featureCount, and loaded embeddedGeoJSON) cannot survive a layer
-          // being swapped out under the same id. Preserve the host-owned geometry
-          // edit flag and STAC access record so edits survive synchronization
-          // and protected URLs can be re-signed.
-          // The web Save flow re-materializes embeddedGeoJSON fresh from the
-          // control (getLayerGeoJSON), so it intentionally is not preserved.
-          metadata,
-          ...(geometryReader ? { style } : {}),
-          // An adopted layer handed back to the control drops its store copy:
-          // the control's own data is what renders from here on.
-          ...(geometryReader
-            ? { geojson: layer.geojson }
-            : sourceChanged || adoptedReplay
-              ? { geojson: undefined }
-              : {}),
-          opacity,
-          source,
-          sourcePath,
-          // A render-mode switch in the panel flips geojson <-> vector-tiles.
-          type: layer.type,
-          visible,
-        });
+        !recordsEqual(withControlDataMetadata(existing.metadata, metadata), metadata);
+      if (isEdit || geojsonChanged || !recordsEqual(existing.metadata, metadata)) {
+        const write = () =>
+          useAppStore.getState().updateLayer(layer.id, {
+            // Replace control-derived metadata wholesale so stale keys (bounds,
+            // featureCount, and loaded embeddedGeoJSON) cannot survive a layer
+            // being swapped out under the same id. Preserve the host-owned geometry
+            // edit flag and STAC access record so edits survive synchronization
+            // and protected URLs can be re-signed.
+            // The web Save flow re-materializes embeddedGeoJSON fresh from the
+            // control (getLayerGeoJSON), so it intentionally is not preserved.
+            metadata,
+            ...(geometryReader ? { style } : {}),
+            // An adopted layer handed back to the control drops its store copy:
+            // the control's own data is what renders from here on.
+            ...(geometryReader
+              ? { geojson: layer.geojson }
+              : sourceChanged || adoptedReplay
+                ? { geojson: undefined }
+                : {}),
+            opacity,
+            source,
+            sourcePath,
+            // A render-mode switch in the panel flips geojson <-> vector-tiles.
+            type: layer.type,
+            visible,
+          });
+        if (isEdit) write();
+        else runQuietly(write);
       }
 
       // The control uses one value for both its layer UI and map paint. After a
@@ -674,6 +730,7 @@ export function syncVectorLayersToStore(
  */
 export function wireVectorStoreSync(control: VectorSyncableControl): void {
   syncedControl = control;
+  historyUnsubscribe ??= subscribeHistoryStep(keepControlDataMetadata);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     const activeControl = syncedControl;
     if (
@@ -757,6 +814,8 @@ export function wireVectorStoreSync(control: VectorSyncableControl): void {
 export function unwireVectorStoreSync(): void {
   storeUnsubscribe?.();
   storeUnsubscribe = null;
+  historyUnsubscribe?.();
+  historyUnsubscribe = null;
   syncedControl = null;
   controlRenderState.clear();
   declinedAdoptions.clear();
