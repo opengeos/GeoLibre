@@ -100,6 +100,15 @@ function looksLikeLogin(name: string): boolean {
   );
 }
 
+/** Whether an address has a query parameter whose name looks like a login. */
+function addressHasLoginName(href: string): boolean {
+  try {
+    return [...new URL(href).searchParams.keys()].some(looksLikeLogin);
+  } catch {
+    return true;
+  }
+}
+
 /** The first member name, at any depth, that looks like a password, token or key. */
 function credentialKey(value: unknown): string | undefined {
   if (Array.isArray(value)) {
@@ -137,7 +146,9 @@ function pythonLines(
     "import shutil",
     "import urllib.request",
     "from concurrent.futures import ThreadPoolExecutor",
-    signed ? "from urllib.parse import quote, urlparse" : "from urllib.parse import urlparse",
+    signed
+      ? "from urllib.parse import quote, urljoin, urlparse"
+      : "from urllib.parse import urljoin, urlparse",
     "",
     `SEARCH_URL = ${JSON.stringify(searchUrl)}`,
     // Through JSON, as the panel posts it: a number JSON cannot hold (Infinity) is null there.
@@ -147,6 +158,19 @@ function pythonLines(
     "ASSETS = []",
     `WORKERS = ${count}  # downloads at once; each one waits on the network, so threads are enough`,
     'OUTPUT_DIR = "stac-downloads"',
+    "",
+    "",
+    "class KeepPost(urllib.request.HTTPRedirectHandler):",
+    "    # Follow a 307 or 308 redirect as a POST, as a browser's fetch does; urllib refuses to.",
+    "    def redirect_request(self, req, fp, code, msg, headers, newurl):",
+    "        if code in (307, 308):",
+    "            return urllib.request.Request(",
+    "                newurl, data=req.data, headers=dict(req.header_items()), method=req.get_method()",
+    "            )",
+    "        return super().redirect_request(req, fp, code, msg, headers, newurl)",
+    "",
+    "",
+    "opener = urllib.request.build_opener(KeepPost)",
     "",
     "",
     "def post(url, body):",
@@ -159,7 +183,7 @@ function pythonLines(
     "        },",
     '        method="POST",',
     "    )",
-    "    with urllib.request.urlopen(request, timeout=60) as response:",
+    "    with opener.open(request, timeout=60) as response:",
     "        return json.load(response)",
     "",
     ...(signed
@@ -176,11 +200,25 @@ function pythonLines(
     "",
     "def safe(text):",
     "    # Names come from the catalog: keep them to one plain path part inside OUTPUT_DIR.",
-    '    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text or "")).strip(".") or "_"',
+    '    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(text or "")).strip(".") or "_"',
+    "    # Windows reserves device names, with or without an extension.",
+    '    if re.match(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?$", name):',
+    '        name = "_" + name',
+    "    return name",
     "",
     "",
     "ROOT = os.path.realpath(OUTPUT_DIR)",
     "taken = set()",
+    "",
+    "",
+    "def reachable(item, href):",
+    "    # The address GeoLibre would use: relative to the item, and s3:// as a bucket address.",
+    '    own = [link.get("href") for link in item.get("links") or [] if link.get("rel") == "self"]',
+    "    href = urljoin(own[0] if own and own[0] else SEARCH_URL, href)",
+    '    if href.startswith("s3://"):',
+    '        bucket, _, rest = href[5:].partition("/")',
+    '        href = f"https://{bucket}.s3.amazonaws.com/{rest}"',
+    "    return href",
     "",
     "",
     "def plan(item, key, href):",
@@ -191,11 +229,12 @@ function pythonLines(
     "    path = os.path.join(folder, name)",
     "    number = 1",
     "    # A name is taken if it, or the .part file written beside it, is already in use.",
-    '    while path in taken or path + ".part" in taken:',
+    "    # Compared without case, as a case-insensitive disk would.",
+    '    while path.casefold() in taken or (path + ".part").casefold() in taken:',
     "        number += 1",
     '        path = os.path.join(folder, f"{number}-{name}")',
-    "    taken.add(path)",
-    '    taken.add(path + ".part")',
+    "    taken.add(path.casefold())",
+    '    taken.add((path + ".part").casefold())',
     "    return path",
     "",
     "",
@@ -239,10 +278,13 @@ function pythonLines(
     "for item in items:",
     "    for key in ASSETS:",
     '        asset = (item.get("assets") or {}).get(key)',
-    '        href = str(asset.get("href", "")) if asset else ""',
-    '        if not href.startswith("http"):',
+    "        if not asset:",
     "            continue",
     "        try:",
+    '            href = reachable(item, str(asset.get("href", "")))',
+    '            if not href.startswith("http"):',
+    "                print(f\"skipped {item.get('id')} {key}: not an http address\")",
+    "                continue",
     '            jobs.append((item.get("id"), key, href, plan(item, key, href)))',
     "        except ValueError as error:",
     "            print(f\"skipped {item.get('id')} {key}: {error}\")",
@@ -385,15 +427,21 @@ function bash(searchUrl: string, body: Record<string, unknown>): string {
     "#!/usr/bin/env bash",
     "# STAC search exported from GeoLibre: the request its STAC panel sends to the catalog.",
     "# `--globoff` keeps [ ] and { } in an address from being read as a range or a list.",
+    "# `--location` follows a redirect, as the panel does; the body is kept in a file so a redirect",
+    "# can send it again.",
     "set -euo pipefail",
     "",
-    "curl --globoff --silent --show-error --fail \\",
-    `  -X POST ${shellWord(searchUrl)} \\`,
-    "  -H 'Content-Type: application/json' \\",
-    "  -H 'Accept: application/geo+json, application/json' \\",
-    `  --data-binary @- <<'${delimiter}'`,
+    'body_file="$(mktemp)"',
+    `trap 'rm -f "$body_file"' EXIT`,
+    `cat > "$body_file" <<'${delimiter}'`,
     json,
     delimiter,
+    "",
+    "curl --globoff --silent --show-error --fail --location \\",
+    `  ${shellWord(searchUrl)} \\`,
+    "  -H 'Content-Type: application/json' \\",
+    "  -H 'Accept: application/geo+json, application/json' \\",
+    '  --data-binary @"$body_file"',
     "",
   ].join("\n");
 }
@@ -425,7 +473,12 @@ export function buildStacScript(
       "This catalog has no search to ask, so its search cannot be written as a script.",
     );
   }
-  if (hasCredential(connection.url) || hasCredential(searchUrl)) {
+  if (
+    hasCredential(connection.url) ||
+    hasCredential(searchUrl) ||
+    addressHasLoginName(connection.url) ||
+    addressHasLoginName(searchUrl)
+  ) {
     throw new LocalizedError(
       "stacScript.errors.credential",
       "The catalog address carries a password, token or key. A script would share it, so none is written.",

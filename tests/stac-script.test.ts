@@ -134,7 +134,7 @@ describe("buildStacScript", () => {
     );
     assert.equal(new Set(notebook.cells.map((cell: { id: string }) => cell.id)).size, 2);
     assert.doesNotMatch(notebook.cells[1].source.join(""), /pip install/);
-    assert.match(notebook.cells[1].source.join(""), /urllib\.request\.urlopen\(request/);
+    assert.match(notebook.cells[1].source.join(""), /opener\.open\(request/);
   });
 
   it("writes bash that posts the body as it is", () => {
@@ -142,7 +142,7 @@ describe("buildStacScript", () => {
     assert.equal(fileName, "stac-search.sh");
     assert.match(text, /^#!\/usr\/bin\/env bash/);
     assert.match(text, /curl --globoff /);
-    assert.match(text, /-X POST 'https:\/\/earth-search\.aws\.element84\.com\/v1\/search'/);
+    assert.match(text, /  'https:\/\/earth-search\.aws\.element84\.com\/v1\/search'/);
     assert.deepEqual(bashBody(text), stacSearchRequest(SEARCH));
   });
 
@@ -188,7 +188,7 @@ describe("buildStacScript", () => {
       SEARCH,
       "bash",
     ).text;
-    assert.match(text, /-X POST 'https:\/\/example\.org\/it'\\''s\/search'/);
+    assert.match(text, /  'https:\/\/example\.org\/it'\\''s\/search'/);
   });
 
   it("signs Planetary Computer assets before downloading them", () => {
@@ -248,7 +248,7 @@ describe("buildStacScript", () => {
     assert.match(text, /os\.replace\(part, path\)/);
     assert.match(text, /if inside:/);
     assert.match(text, /os\.remove\(part\)/);
-    assert.match(text, /path \+ "\.part" in taken/);
+    assert.match(text, /\(path \+ "\.part"\)\.casefold\(\) in taken/);
   });
 
   it("refuses the names a request body uses for a login", () => {
@@ -273,6 +273,36 @@ describe("buildStacScript", () => {
     assert.doesNotMatch(text, /Infinity|NaN/);
   });
 
+  it("refuses a login-like name in the address, as in the body", () => {
+    for (const name of ["password", "client_secret", "api_key"]) {
+      const url = `https://example.org/stac?${name}=x`;
+      assert.throws(
+        () => buildStacScript({ url, isApi: true, searchUrl: `${url}/search` }, SEARCH, "bash"),
+        /password, token or key/,
+        name,
+      );
+    }
+  });
+
+  it("follows a redirect in bash and Python, keeping the POST", () => {
+    const bash = buildStacScript(API, SEARCH, "bash").text;
+    assert.match(bash, /--location/);
+    assert.doesNotMatch(bash, /-X POST/);
+    assert.match(bash, /--data-binary @"\$body_file"/);
+    const python = buildStacScript(API, SEARCH, "python").text;
+    assert.match(python, /class KeepPost\(urllib\.request\.HTTPRedirectHandler\)/);
+    assert.match(python, /opener\.open\(request/);
+  });
+
+  it("downloads from the addresses the panel would, and avoids Windows device names", () => {
+    const text = buildStacScript(API, SEARCH, "python").text;
+    assert.match(text, /def reachable\(item, href\):/);
+    assert.match(text, /s3\.amazonaws\.com/);
+    assert.match(text, /not an http address/);
+    assert.match(text, /\(con\|prn\|aux\|nul\|com\[1-9\]\|lpt\[1-9\]\)/);
+    assert.match(text, /path\.casefold\(\) in taken/);
+  });
+
   it("refuses a search only a GET request answered", () => {
     assert.throws(
       () => buildStacScript(API, SEARCH, "bash", { viaGet: true }),
@@ -292,7 +322,7 @@ describe("buildStacScript", () => {
     const plain = { collections: ["sentinel-2-l2a"], limit: 25 };
     const { text } = buildStacScript(API, SEARCH, "bash", { request: plain });
     assert.deepEqual(bashBody(text), plain);
-    assert.match(text, /--data-binary @-/);
+    assert.match(text, /--data-binary @"\$body_file"/);
     const python = buildStacScript(API, SEARCH, "python", { request: plain }).text;
     assert.doesNotMatch(python, /filter-lang|sortby/);
   });
