@@ -904,6 +904,79 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
     assert.deepEqual(manager.getProjectState().activePluginIds, ["catalog"]);
   });
 
+  describe("when it fails to load after it displaced the plugin the project lists", () => {
+    const listing = (id: string) => ({
+      manifestUrls: [],
+      activePluginIds: [id],
+      mapControlPositions: {},
+      settings: {},
+    });
+
+    function displaceSibling() {
+      const manager = new PluginManager();
+      const finish = loadingCatalog(manager, { exclusiveGroup: "stac-browser" });
+      for (const id of ["sibling", "other-sibling"]) {
+        manager.register(testPlugin({ id, exclusiveGroup: "stac-browser" }));
+      }
+      const activation = manager.activate("catalog", app);
+      manager.restoreProjectState(listing("sibling"), app, { keepChoices: ["catalog"] });
+      return { manager, finish, activation };
+    }
+
+    it("brings that plugin up instead", async () => {
+      const { manager, finish, activation } = displaceSibling();
+      finish(false);
+      assert.equal(await activation, false);
+      assert.deepEqual(manager.getProjectState().activePluginIds, ["sibling"]);
+    });
+
+    it("follows the newest restore", async () => {
+      const { manager, finish, activation } = displaceSibling();
+      manager.restoreProjectState(listing("other-sibling"), app, { keepChoices: ["catalog"] });
+      finish(false);
+      await activation;
+      assert.deepEqual(manager.getProjectState().activePluginIds, ["other-sibling"]);
+    });
+
+    it("leaves that plugin off when a newer restore no longer lists it", async () => {
+      const { manager, finish, activation } = displaceSibling();
+      manager.restoreProjectState({ ...listing("sibling"), activePluginIds: [] }, app, {
+        keepChoices: ["catalog"],
+      });
+      finish(false);
+      await activation;
+      assert.deepEqual(manager.getProjectState().activePluginIds, []);
+    });
+
+    it("leaves that plugin off when a later try fails", async () => {
+      const manager = new PluginManager();
+      const results = [Promise.resolve(true), Promise.resolve(false)];
+      manager.register(
+        testPlugin({
+          id: "catalog",
+          exclusiveGroup: "stac-browser",
+          activate: () => results.shift(),
+        }),
+      );
+      manager.register(testPlugin({ id: "sibling", exclusiveGroup: "stac-browser" }));
+      const first = manager.activate("catalog", app);
+      manager.restoreProjectState(listing("sibling"), app, { keepChoices: ["catalog"] });
+      assert.equal(await first, true);
+
+      manager.deactivate("catalog", app);
+      assert.equal(await manager.activate("catalog", app), false);
+      assert.deepEqual(manager.getProjectState().activePluginIds, []);
+    });
+
+    it("leaves that plugin off when the user switched the choice off again", async () => {
+      const { manager, finish, activation } = displaceSibling();
+      manager.deactivate("catalog", app);
+      finish(false);
+      await activation;
+      assert.deepEqual(manager.getProjectState().activePluginIds, []);
+    });
+  });
+
   it("still rolls it back when it fails to load", async () => {
     const manager = new PluginManager();
     const finish = loadingCatalog(manager);

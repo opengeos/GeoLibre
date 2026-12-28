@@ -231,6 +231,12 @@ export class PluginManager {
   private lastActivationErrors = new Map<string, unknown>();
   private activationGenerations = new Map<string, number>();
   private activationResults = new Map<string, Promise<boolean>>();
+  /**
+   * Plugins of the open project that the last restore left out for one of the
+   * same exclusive group that was still loading, by the id of the loading one.
+   * If that one fails to load, the project's own comes up instead.
+   */
+  private readonly displacedByLoading = new Map<string, string>();
   private activating = new Set<string>();
   private version = 0;
   private lazyPlugins = new Map<string, ReturnType<typeof createLazyPlugin>>();
@@ -822,7 +828,10 @@ export class PluginManager {
     this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
     const restoreDisplaced = () => {
-      for (const displacedId of displaced) {
+      // The one a project lists comes last, so it wins the group.
+      const listed = this.displacedByLoading.get(id);
+      this.displacedByLoading.delete(id);
+      for (const displacedId of listed ? [...displaced, listed] : displaced) {
         try {
           void this.activate(displacedId, app);
         } catch (restoreError) {
@@ -962,6 +971,7 @@ export class PluginManager {
   deactivate(id: string, app: GeoLibreAppAPI): void {
     const plugin = this.plugins.get(id);
     if (!plugin || !this.active.has(id)) return;
+    this.displacedByLoading.delete(id);
     try {
       plugin.deactivate(this.scopeAppToPlugin(app, id));
     } finally {
@@ -1155,12 +1165,13 @@ export class PluginManager {
       /**
        * Plugins switched on or off in this project since `state` was saved.
        * Each stays as it is now, whatever `state` says, except one that was
-       * still loading when the map was replaced under it.
+       * still loading when the map was replaced or changed its engine under it.
        */
       keepChoices?: readonly string[];
     } = {},
   ): void {
     const restorePass = ++this.restorePass;
+    this.displacedByLoading.clear();
     const renderer = app.getMapRenderer?.() ?? "maplibre";
     const pendingSessions = new Set<string>();
     const choices = options.keepChoices ?? [];
@@ -1210,12 +1221,13 @@ export class PluginManager {
     for (const id of preservedDisabledActive) {
       this.deferredActive.add(id);
     }
+    const keepLoading = switchedOn.filter((id) => this.activationResults.has(id));
     const requestedActive = [
       ...(state?.activePluginIds ??
         Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
       ...pendingSessions,
       // Last, so the newest choice wins its exclusive group.
-      ...switchedOn.filter((id) => mounted.has(id) || this.activationResults.has(id)),
+      ...switchedOn.filter((id) => mounted.has(id) || keepLoading.includes(id)),
     ];
     const targetActive = new Set<string>();
     const exclusiveTargets = new Map<string, string>();
@@ -1267,6 +1279,9 @@ export class PluginManager {
       const group = plugin.exclusiveGroup;
       const previous = group ? exclusiveTargets.get(group) : undefined;
       if (previous) targetActive.delete(previous);
+      if (previous && previous !== id && keepLoading.includes(id)) {
+        this.displacedByLoading.set(id, previous);
+      }
       if (group) exclusiveTargets.set(group, id);
       targetActive.add(id);
     }

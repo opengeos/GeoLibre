@@ -79,8 +79,7 @@ function renderPlugins(projectPlugins: ProjectPluginState | null = NO_PLUGINS) {
   return {
     toggle: (id = ID) => act(() => result.current.toggle(id, app)),
     restore: () => rerender({ externalPluginsReady: true }),
-    /** Holds back the next restore again. */
-    block: () => rerender({ externalPluginsReady: false }),
+    holdRestore: () => rerender({ externalPluginsReady: false }),
     arrive: () =>
       act(async () => {
         deliver();
@@ -151,6 +150,22 @@ describe("a plugin chosen while its code is still loading", () => {
     assert.equal(manager.isActive(ID), false);
     assert.deepEqual(saved(), []);
   });
+
+  it("is not saved to a project opened before it has loaded", async () => {
+    const plugins = renderPlugins();
+    plugins.toggle();
+    plugins.restore();
+    assert.equal(manager.isActive(ID), true);
+    plugins.holdRestore();
+    act(() =>
+      useAppStore.getState().loadProject({ ...createEmptyProject(), plugins: NO_PLUGINS }, null),
+    );
+    await plugins.arrive();
+    assert.deepEqual(saved(), []);
+
+    plugins.restore();
+    assert.equal(manager.isActive(ID), false);
+  });
 });
 
 describe("a plugin chosen and mounted before the project's plugins are restored", () => {
@@ -218,7 +233,7 @@ describe("a plugin chosen and mounted before the project's plugins are restored"
     registerOwn();
     const plugins = renderPlugins();
     plugins.restore();
-    plugins.block();
+    plugins.holdRestore();
     open(listing(OWN));
     plugins.toggle();
     await plugins.arrive();
