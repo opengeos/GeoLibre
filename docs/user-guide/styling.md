@@ -142,7 +142,9 @@ them get a map beside the main one. A field with more starts with its latest dat
 or years, or else its most common values, and you can choose others. Dates are
 grouped by year, or by month or day when they all fall in one year or month. Other
 fields can have up to 200 different values. Set **Split by** to **Values** for one
-map per exact date, or when long code numbers were taken for dates.
+map per exact date, or when long code numbers were taken for dates. For a layer
+of vector tiles, the values and their counts come from the tiles loaded so far, so
+zoom or pan to the whole area first if one is missing.
 
 Each map is titled with the value it shows; type over the title to change it. The
 maps are ordinary [split view](rendering-engines.md#mix-engines-in-split-panes)

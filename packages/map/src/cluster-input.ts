@@ -12,7 +12,7 @@ import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
 // clustered source data by the layer's authored filters the same way. Kept free
 // of any renderer import so the Mapbox bundle never pulls in maplibre-gl.
 
-/** Filtered cluster data per source collection and filter, oldest first. */
+/** Filtered cluster data per source collection and filter, longest unused first. */
 const clusteredFilterInputs = new WeakMap<FeatureCollection, Map<string, FeatureCollection>>();
 
 /**
@@ -45,9 +45,10 @@ function sameFeatureList(left: Feature[], right: Feature[]): boolean {
  * expression only to the unclustered circle would leave hidden points in
  * cluster bubbles and counts. Results are cached per source object, so ordinary
  * sync ticks keep a stable data reference, also in a split view whose maps each
- * filter the layer their own way. The oldest go once the cached lists together
- * hold more than twice the source's features (or there are too many of them), so
- * iterating on a filter does not retain a copy of the dataset per attempt.
+ * filter the layer their own way. Those unused the longest go once the cached
+ * lists together hold more than twice the source's features (or there are too
+ * many of them), so iterating on a filter does not retain a copy of the dataset
+ * per attempt.
  *
  * Unlike a style-layer filter, which MapLibre re-evaluates against the live
  * camera, this runs once per sync, so `zoom` is passed in and joined to the
@@ -64,7 +65,12 @@ export function authoredClusterInput(layer: GeoLibreLayer, zoom: number): Featur
   const filterKey = expressionUsesZoom(filter) ? `${source}@${zoom}` : source;
   const cached = clusteredFilterInputs.get(geojson) ?? new Map<string, FeatureCollection>();
   const known = cached.get(filterKey);
-  if (known) return known;
+  if (known) {
+    // Newest again, so that a filter still in use outlasts those tried before.
+    cached.delete(filterKey);
+    cached.set(filterKey, known);
+    return known;
+  }
 
   const compiled = compileFeatureExpression(source, { expectedType: "boolean", zoom });
   if (!compiled.ok || !compiled.evaluate) return geojson;

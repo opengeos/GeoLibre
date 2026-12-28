@@ -128,6 +128,19 @@ describe("authoredClusterInput", () => {
     assert.equal(most(0) === first, false);
   });
 
+  it("keeps the result in use while other filters are tried out", () => {
+    const most = (n: number) => inputFor(["!=", ["get", "n"], n]);
+    most(0);
+    const inUse = inputFor(["<", ["get", "n"], 6]);
+    const tried = inputFor([">", ["get", "n"], 8]);
+    assert.equal(inputFor(["<", ["get", "n"], 6]) === inUse, true);
+    // 11 + 6 + 3 features are held, and 24 may be: these two let go of the 11 and the 3.
+    inputFor([">=", ["get", "n"], 6]);
+    inputFor([">=", ["get", "n"], 2]);
+    assert.equal(inputFor(["<", ["get", "n"], 6]) === inUse, true);
+    assert.equal(inputFor([">", ["get", "n"], 8]) === tried, false);
+  });
+
   it("lets go of old results that hold no features", () => {
     // Results that keep the same features are one object, so the evicted key can
     // only be told by its filter running again.
