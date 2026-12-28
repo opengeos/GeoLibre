@@ -107,6 +107,8 @@ const LOGIN_WORDS = new Set([
 function looksLikeLogin(name: string): boolean {
   if (isCredentialName(name)) return true;
   if (/password|passwd|secret|credential|bearer/i.test(name)) return true;
+  // Compounds written as one lower-case word, which the word split below cannot see.
+  if (/(access|private|api)[_-]?key|(id|refresh|access|auth)[_-]?token/i.test(name)) return true;
   // By whole words, so "api-key", "x-api-key" and "authToken" are caught and "keywords" is not.
   const words = name
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -185,6 +187,9 @@ function pythonLines(
     "            )",
     "        return super().redirect_request(req, fp, code, msg, headers, newurl)",
     "",
+    "    # Python 3.9 and 3.10 hand only 301, 302, 303 and 307 to a redirect handler; 308 needs this.",
+    "    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302",
+    "",
     "",
     "opener = urllib.request.build_opener(KeepPost)",
     "",
@@ -227,6 +232,14 @@ function pythonLines(
     "taken = set()",
     "",
     "",
+    "def account_of(source):",
+    "    # The storage account a catalog names, in the table or the xarray form.",
+    "    source = source or {}",
+    '    opened = source.get("xarray:open_kwargs") or {}',
+    '    named = (source.get("table:storage_options") or {}).get("account_name")',
+    '    return named or (opened.get("storage_options") or {}).get("account_name")',
+    "",
+    "",
     "def reachable(item, asset):",
     "    # The address GeoLibre would use: relative to the item, and s3:// and Azure as https.",
     '    own = [link.get("href") for link in item.get("links") or [] if link.get("rel") == "self"]',
@@ -243,7 +256,7 @@ function pythonLines(
     "            account = host[: -len(suffix)] if host.endswith(suffix) else None",
     "        else:",
     "            container = parts.netloc",
-    '            account = (asset.get("table:storage_options") or {}).get("account_name")',
+    '            account = account_of(asset) or account_of(item.get("properties"))',
     "        if container and account:",
     '            return f"https://{account}.blob.core.windows.net/{container}{tail}"',
     "    return href",

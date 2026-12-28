@@ -271,12 +271,24 @@ describe("buildStacScript", () => {
       "auth_token",
       "authToken",
       "private_token",
+      "refreshtoken",
+      "idtoken",
+      "accesskey",
+      "privatekey",
+      "accesstoken",
     ]) {
       const body = { ...SEARCH, additional: { nested: { [name]: "x" } } };
       for (const kind of ["python", "notebook", "r", "rust", "bash"] as const) {
         assert.throws(() => buildStacScript(API, body, kind), /password, token or key/, name);
       }
     }
+  });
+
+  it("keeps a 308 redirect a POST on Python 3.9 and 3.10, and reads Azure accounts from the item", () => {
+    const text = buildStacScript(API, SEARCH, "python").text;
+    assert.match(text, /http_error_308 = urllib\.request\.HTTPRedirectHandler\.http_error_302/);
+    assert.match(text, /account_of\(asset\) or account_of\(item\.get\("properties"\)\)/);
+    assert.match(text, /xarray:open_kwargs/);
   });
 
   it("writes a number JSON cannot hold as the null the panel posts", () => {

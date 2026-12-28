@@ -3026,9 +3026,12 @@ function buildPanel(container: HTMLElement): () => void {
         // An API's search can be written down once it has answered.
         // A search only a GET request answered cannot be written as a script, so offer none.
         // Offered with results to look at: the results bar is the place that shows they are real.
-        exportSelect.hidden = !connection.isApi || viaGet || !arrived.length;
       }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
+      // Load more can bring the first results after an empty first page, so judge every page.
+      if (lastSearch) {
+        exportSelect.hidden = !connection.isApi || lastSearch.viaGet || !fetchedItems.length;
+      }
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
       // a server that ignored the sort still gives the order asked for.
       allItems = sortDirection ? sortStacItems(fetchedItems, sortDirection) : fetchedItems;
