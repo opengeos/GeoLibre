@@ -824,12 +824,16 @@ export function usePluginRegistry() {
         manager.toggle(id, appApi);
         const pending = manager.pendingActivation(id);
         if (pending) {
-          toggledActivations.set(pending, useAppStore.getState().projectLoadCount);
+          const project = useAppStore.getState().projectLoadCount;
+          toggledActivations.set(pending, project);
           // Wait for the actual mount before changing the layout or saving its
-          // settings. A failed or cancelled lazy import leaves the grid intact.
+          // settings. A failed or cancelled lazy import leaves the grid intact,
+          // and a project opened in the meantime does not get the choice.
           void pending
             .then((activated) => {
-              if (activated) persistSettledToggle();
+              if (activated && useAppStore.getState().projectLoadCount === project) {
+                persistSettledToggle();
+              }
             })
             .catch((error: unknown) => reportPluginError(id, "toggle", error));
           return;

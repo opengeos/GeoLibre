@@ -72,6 +72,7 @@ function renderPlugins() {
   return {
     toggle: () => act(() => result.current.toggle(ID, app)),
     restore: () => rerender({ externalPluginsReady: true }),
+    holdRestore: () => rerender({ externalPluginsReady: false }),
     arrive: () =>
       act(async () => {
         deliver();
@@ -141,5 +142,21 @@ describe("a plugin chosen while its code is still loading", () => {
     await plugins.arrive();
     assert.equal(manager.isActive(ID), false);
     assert.deepEqual(saved(), []);
+  });
+
+  it("is not saved to a project opened before it has loaded", async () => {
+    const plugins = renderPlugins();
+    plugins.toggle();
+    plugins.restore();
+    assert.equal(manager.isActive(ID), true);
+    plugins.holdRestore();
+    act(() =>
+      useAppStore.getState().loadProject({ ...createEmptyProject(), plugins: NO_PLUGINS }, null),
+    );
+    await plugins.arrive();
+    assert.deepEqual(saved(), []);
+
+    plugins.restore();
+    assert.equal(manager.isActive(ID), false);
   });
 });
