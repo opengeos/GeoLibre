@@ -8,9 +8,12 @@
  * caller (the map via {@link ./print-layout-export.captureMapImage}, the photo
  * loaded from the chapter image URL) as canvases or data URLs, so this builder
  * stays free of MapLibre and the DOM and can be unit tested with data-URL
- * images.
+ * images. Text is the one exception: a line that jsPDF's built-in Helvetica has
+ * no letters for (Cyrillic, Chinese, Arabic, ...) is drawn by the browser on a
+ * canvas, as the print layout does with all of its text.
  */
 import { jsPDF } from "jspdf";
+import { graphemes } from "./app-name";
 import { pageMm, resolvePageSize, type Orientation, type PaperSizeId } from "./print-layout";
 import { htmlToPlainText, singleLine } from "./storymap-text";
 
@@ -105,14 +108,106 @@ function lineHeightMm(fontSizePt: number): number {
 }
 
 /**
+ * A letter outside Windows-1252, the only ones Helvetica has. jsPDF prints a line
+ * that holds one as wrong letters from start to end.
+ */
+const NOT_HELVETICA = /(?![ŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™])[\u0100-\uffff]/;
+/** Text whose first letter is Hebrew or Arabic, so it runs from right to left. */
+const RTL_TEXT = /^\P{L}*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
+/** Text up to where a line may end: after a space or a Chinese or Japanese letter. */
+const LINE_UNIT =
+  /(?:[\p{Ps}\p{Pi}]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}][ー\p{M}\p{Pe}\p{Pf}\p{Po}]*|[^ \p{sc=Han}\p{sc=Hira}\p{sc=Kana}]+) */gu;
+/** Resolution of the lines drawn on a canvas, sharp in print. */
+const TEXT_DPI = 300;
+const TEXT_PX_TO_MM = 25.4 / TEXT_DPI;
+
+let textCanvas: HTMLCanvasElement | undefined;
+
+/** The canvas for text, cleared, resized and set to the PDF's current font. */
+function textContext(pdf: jsPDF, rtl = false, width = 1, height = 1) {
+  if (typeof document === "undefined") return null;
+  textCanvas ??= document.createElement("canvas");
+  textCanvas.width = width;
+  textCanvas.height = height;
+  const context = textCanvas.getContext("2d");
+  if (!context) return null;
+  const size = (pdf.getFontSize() * TEXT_DPI) / 72;
+  context.font = `${pdf.getFont().fontStyle} ${size}px Helvetica, Arial, sans-serif`;
+  context.direction = rtl ? "rtl" : "ltr";
+  context.textAlign = "left";
+  return context;
+}
+
+/** Width of a line in mm at the PDF's current font. */
+function textWidthMm(pdf: jsPDF, text: string): number {
+  const context = NOT_HELVETICA.test(text) ? textContext(pdf) : null;
+  return context ? context.measureText(text).width * TEXT_PX_TO_MM : pdf.getTextWidth(text);
+}
+
+/** Write one line with its baseline at `y`, as an image when Helvetica lacks a letter. */
+function drawText(
+  pdf: jsPDF,
+  text: string,
+  x: number,
+  y: number,
+  align: "left" | "center" | "right" = "left",
+  rtl = RTL_TEXT.test(text),
+): void {
+  const box = NOT_HELVETICA.test(text) && textContext(pdf, rtl)?.measureText(text);
+  if (!box) {
+    pdf.text(text, x, y, { align });
+    return;
+  }
+  const left = Math.ceil(box.actualBoundingBoxLeft);
+  const top = Math.ceil(box.actualBoundingBoxAscent);
+  // A canvas wider than 16384 px is empty in some browsers; that is 1.4 m of text.
+  const width = Math.min(16384, Math.max(1, left + Math.ceil(box.actualBoundingBoxRight)));
+  const height = Math.max(1, top + Math.ceil(box.actualBoundingBoxDescent));
+  const context = textContext(pdf, rtl, width, height)!;
+  context.fillStyle = pdf.getTextColor();
+  context.fillText(text, left, top);
+  const before = align === "center" ? box.width / 2 : align === "right" ? box.width : 0;
+  const [imageX, imageY] = [x - (before + left) * TEXT_PX_TO_MM, y - top * TEXT_PX_TO_MM];
+  const [imageW, imageH] = [width * TEXT_PX_TO_MM, height * TEXT_PX_TO_MM];
+  pdf.addImage(context.canvas, "PNG", imageX, imageY, imageW, imageH, undefined, "FAST");
+}
+
+/** Break text into lines of at most `maxWidth`, cutting a word only when it is wider. */
+export function wrapText(
+  measure: (text: string) => number,
+  text: string,
+  maxWidth: number,
+): string[] {
+  return text.split(/\r?\n/).flatMap((paragraph) => {
+    const lines = [""];
+    for (const unit of paragraph.match(LINE_UNIT) ?? []) {
+      const parts = measure(unit.trimEnd()) > maxWidth ? graphemes(unit) : [unit];
+      for (const part of parts) {
+        const line = lines[lines.length - 1];
+        if (line && measure((line + part).trimEnd()) > maxWidth) lines.push(part);
+        else lines[lines.length - 1] += part;
+      }
+    }
+    return lines.map((line) => line.trimEnd());
+  });
+}
+
+/** Break text into lines of at most `maxWidth` mm at the PDF's current font. */
+function splitLines(pdf: jsPDF, text: string, maxWidth: number): string[] {
+  if (!NOT_HELVETICA.test(text)) return pdf.splitTextToSize(text, maxWidth) as string[];
+  return wrapText((part) => textWidthMm(pdf, part), text, maxWidth);
+}
+
+/**
  * Append an ellipsis to a line, trimming trailing words until it (plus the
  * ellipsis) fits within `maxWidth`, so a truncated description ends in "…".
  */
 function truncateWithEllipsis(pdf: jsPDF, line: string, maxWidth: number): string {
-  const words = line.trimEnd().split(/\s+/);
+  const spaced = !NOT_HELVETICA.test(line);
+  const words = spaced ? line.trimEnd().split(/\s+/) : (line.match(LINE_UNIT) ?? []);
   while (words.length > 0) {
-    const candidate = words.join(" ") + "…";
-    if (pdf.getTextWidth(candidate) <= maxWidth) return candidate;
+    const candidate = words.join(spaced ? " " : "").trimEnd() + "…";
+    if (textWidthMm(pdf, candidate) <= maxWidth) return candidate;
     words.pop();
   }
   return "…";
@@ -400,9 +495,7 @@ function drawChapterPage(
     pdf.setFont("helvetica", "normal");
     pdf.setFontSize(size);
     pdf.setTextColor(110, 110, 110);
-    pdf.text(docTitle, widthMm / 2, y + lineHeightMm(size), {
-      align: "center",
-    });
+    drawText(pdf, docTitle, widthMm / 2, y + lineHeightMm(size), "center");
     y += lineHeightMm(size) + (subtitle ? 1 : 3);
   }
 
@@ -414,9 +507,7 @@ function drawChapterPage(
     pdf.setFont("helvetica", "italic");
     pdf.setFontSize(size);
     pdf.setTextColor(140, 140, 140);
-    pdf.text(subtitle, widthMm / 2, y + lineHeightMm(size), {
-      align: "center",
-    });
+    drawText(pdf, subtitle, widthMm / 2, y + lineHeightMm(size), "center");
     y += lineHeightMm(size) + 3;
   }
 
@@ -425,10 +516,11 @@ function drawChapterPage(
     pdf.setFont("helvetica", "bold");
     pdf.setFontSize(size);
     pdf.setTextColor(20, 20, 20);
-    const lines = pdf.splitTextToSize(chapter.title, contentWidth) as string[];
+    const lines = splitLines(pdf, chapter.title, contentWidth);
+    const rtl = RTL_TEXT.test(chapter.title);
     for (const line of lines) {
       y += lineHeightMm(size);
-      pdf.text(line, MARGIN_MM, y);
+      drawText(pdf, line, rtl ? widthMm - MARGIN_MM : MARGIN_MM, y, rtl ? "right" : "left", rtl);
     }
     y += 3;
   }
@@ -480,7 +572,8 @@ function drawChapterPage(
     pdf.setFont("helvetica", "normal");
     pdf.setFontSize(size);
     pdf.setTextColor(60, 60, 60);
-    const lines = pdf.splitTextToSize(description, contentWidth) as string[];
+    const lines = splitLines(pdf, description, contentWidth);
+    const rtl = RTL_TEXT.test(description);
     for (let i = 0; i < lines.length; i++) {
       // Stop before the footer band rather than letting long text overprint it.
       if (y + lineHeightMm(size) > bottomLimit) break;
@@ -492,7 +585,7 @@ function drawChapterPage(
         isLastDrawable && i < lines.length - 1
           ? truncateWithEllipsis(pdf, lines[i], contentWidth)
           : lines[i];
-      pdf.text(text, MARGIN_MM, y);
+      drawText(pdf, text, rtl ? widthMm - MARGIN_MM : MARGIN_MM, y, rtl ? "right" : "left", rtl);
     }
   }
 
@@ -501,15 +594,15 @@ function drawChapterPage(
   pdf.setTextColor(130, 130, 130);
   const pageLabel = `${pageNumber} / ${pageCount}`;
   const footerLayout = layoutHandoutFooter(
-    (text) => pdf.getTextWidth(text),
+    (text) => textWidthMm(pdf, text),
     contentWidth,
     byline,
     footerText,
     pageLabel,
   );
-  if (footerLayout.byline) pdf.text(footerLayout.byline, MARGIN_MM, footerY);
+  if (footerLayout.byline) drawText(pdf, footerLayout.byline, MARGIN_MM, footerY);
   if (footerLayout.footer) {
-    pdf.text(footerLayout.footer, widthMm / 2, footerY, { align: "center" });
+    drawText(pdf, footerLayout.footer, widthMm / 2, footerY, "center");
   }
   pdf.text(pageLabel, widthMm - MARGIN_MM, footerY, {
     align: "right",
