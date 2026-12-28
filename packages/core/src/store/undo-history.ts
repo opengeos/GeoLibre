@@ -138,6 +138,27 @@ export function subscribeProjectRestoreHistory(listener: () => void): () => void
   return () => projectRestoreHistoryListeners.delete(listener);
 }
 
+const historyStepListeners = new Set<(layersBefore: readonly GeoLibreLayer[]) => void>();
+
+/**
+ * Be told of each {@link undo} and {@link redo} once it is applied, to put back
+ * what is no edit. A step restores whole layers the way they were recorded, so
+ * it also takes back what {@link runQuietly} has written to them since.
+ *
+ * Not called for a whole-project restore, or while a {@link HistoryDelegate} is
+ * installed.
+ *
+ * @param listener - Gets the layers as they were before the step. It must write
+ *   with `runQuietly`, since a recorded change would clear the redo stack.
+ * @returns A function that removes the listener.
+ */
+export function subscribeHistoryStep(
+  listener: (layersBefore: readonly GeoLibreLayer[]) => void,
+): () => void {
+  historyStepListeners.add(listener);
+  return () => historyStepListeners.delete(listener);
+}
+
 /**
  * An undo history that replaces the store's own while it is installed. A live
  * collaboration session installs one backed by a per-user CRDT undo manager
@@ -801,8 +822,19 @@ export function createHistoryOptions(): ZundoOptions<AppState, HistoryState> {
  * untracked grid layout; the Print Layout composer keeps a local copy it
  * writes back), so they are scrubbed the way deleting the layer would have
  * scrubbed them.
+ *
+ * @param before - The state before the step.
  */
-function finishHistoryStep(previousBasemapStyleUrl: string): void {
+function finishHistoryStep(before: AppState): void {
+  // First, so that the selection is checked against the features that stay.
+  historyStepListeners.forEach((listener) => {
+    try {
+      listener(before.layers);
+    } catch (error) {
+      // The step is applied already, so what follows must run in any case.
+      console.error("Could not follow a step of the undo history.", error);
+    }
+  });
   const s = boundStore().getState();
   const layerIds = new Set(s.layers.map((layer) => layer.id));
   const danglingPaneIds = new Set<string>();
@@ -944,7 +976,7 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
   const restoredEllipsoidId =
     getPlanetaryBasemapByStyleUrl(s.basemapStyleUrl)?.ellipsoidId ?? DEFAULT_ELLIPSOID_ID;
   const ellipsoidPatch =
-    s.basemapStyleUrl !== previousBasemapStyleUrl &&
+    s.basemapStyleUrl !== before.basemapStyleUrl &&
     s.preferences.map.ellipsoidId !== restoredEllipsoidId
       ? {
           preferences: {
@@ -1016,12 +1048,12 @@ export function undo(): void {
   }
   if (temporal.pastStates.length === 0) return; // nothing to undo; stay clean
   cancelHistoryCoalesce(); // break any in-flight burst so the next edit records
-  const previousBasemapStyleUrl = boundStore().getState().basemapStyleUrl;
-  const patches = hydrateTopHistoryEntry("pastStates", "inverse", boundStore().getState().layers);
+  const before = boundStore().getState();
+  const patches = hydrateTopHistoryEntry("pastStates", "inverse", before.layers);
   if (patches === null) return;
   temporal.undo();
   compactTopStackWithPatches("futureStates", patches);
-  finishHistoryStep(previousBasemapStyleUrl);
+  finishHistoryStep(before);
 }
 
 /** Step the history forward one entry and mark the project dirty. */
@@ -1056,12 +1088,12 @@ export function redo(): void {
   }
   if (temporal.futureStates.length === 0) return; // nothing to redo; stay clean
   cancelHistoryCoalesce(); // break any in-flight burst so the next edit records
-  const previousBasemapStyleUrl = boundStore().getState().basemapStyleUrl;
-  const patches = hydrateTopHistoryEntry("futureStates", "forward", boundStore().getState().layers);
+  const before = boundStore().getState();
+  const patches = hydrateTopHistoryEntry("futureStates", "forward", before.layers);
   if (patches === null) return;
   temporal.redo();
   compactTopStackWithPatches("pastStates", patches);
-  finishHistoryStep(previousBasemapStyleUrl);
+  finishHistoryStep(before);
 }
 
 /** Options for {@link withoutHistory} and {@link runQuietly}. */

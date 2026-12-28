@@ -11,6 +11,7 @@ def main() -> None:
     from rasterio.windows import Window, from_bounds
 
     from geolibre_server.workers.color_table import read_color_table, write_color_table
+    from geolibre_server.workers.empty_cells import keep_alpha_band
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -55,6 +56,7 @@ def main() -> None:
         )
         with rasterio.open(output_path, "w", **profile) as dst:
             write_color_table(dst, read_color_table(src))
+            keep_alpha_band(src, dst)
             dst.write(data)
             if has_explicit_mask:
                 dst.write_mask(dataset_mask)

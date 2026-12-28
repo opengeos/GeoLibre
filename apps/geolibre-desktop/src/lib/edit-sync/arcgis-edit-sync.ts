@@ -503,6 +503,8 @@ export interface ArcGISReconcileDeps {
   getLayer: (layerId: string) => GeoLibreLayer | undefined;
   updateLayer: (layerId: string, patch: Partial<GeoLibreLayer>) => void;
   session: ArcGISOutboxSession | null | undefined;
+  /** Told of the new base, so that undo still knows which area the features cover. */
+  keepLoad?: (from: FeatureCollection, to: FeatureCollection) => void;
 }
 
 /**
@@ -629,6 +631,11 @@ export async function reconcileArcGISLayerAfterSync(
     }
   }
   const { geometryEdited: _cleared, ...metadata } = live.metadata;
+  const nextBaseline = structuredClone<FeatureCollection>({
+    type: "FeatureCollection",
+    features: [...nextBase.values()],
+  });
+  deps.keepLoad?.(baseline, nextBaseline);
   deps.updateLayer(entry.layerId, {
     geojson: { ...liveGeojson, features },
     ...(live.datasetId !== undefined ? { datasetId: undefined } : {}),
@@ -636,10 +643,7 @@ export async function reconcileArcGISLayerAfterSync(
     metadata: {
       ...metadata,
       ...(outcome.entry ? { geometryEdited: true } : {}),
-      arcgisEditBaseline: structuredClone({
-        type: "FeatureCollection",
-        features: [...nextBase.values()],
-      }),
+      arcgisEditBaseline: nextBaseline,
       arcgisSaveUncertain: false,
     },
   });

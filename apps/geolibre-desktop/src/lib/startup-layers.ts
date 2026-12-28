@@ -252,8 +252,11 @@ function needsStartupFetch(layer: GeoLibreLayer): boolean {
  * @returns Resolves once every fetch has settled.
  */
 export function fetchStartupLayerData(layerIds: ReadonlySet<string>): Promise<void> {
+  const { projectGeneration } = useAppStore.getState();
+  // An ArcGIS layer writes its features itself, and another project may use the same layer id.
+  const canCommit = () => useAppStore.getState().projectGeneration === projectGeneration;
   return fetchStartupLayerFeatures(
     (layer) => layerIds.has(layer.id) && needsStartupFetch(layer),
-    (layer) => refreshGeoJsonLayer(layer),
+    (layer) => refreshGeoJsonLayer(layer, { automatic: true, canCommit }),
   );
 }
