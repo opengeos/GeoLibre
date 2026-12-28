@@ -308,6 +308,12 @@ describe("buildStacScript", () => {
     const python = buildStacScript(API, SEARCH, "python").text;
     assert.match(python, /class WebOnly\(urllib\.request\.HTTPRedirectHandler\)/);
     assert.match(python, /with fetcher\.open\(href, timeout=60\)/);
+    // The search POST's own redirects are held to http(s) as well, and 308 works on Python 3.9.
+    assert.match(python, /class KeepPost[\s\S]*?non-http address[\s\S]*?class WebOnly/);
+    assert.match(python, /307 if code == 308 else code/);
+    // Relative links are read against the address that answered, after any redirect.
+    assert.match(python, /reply, ANSWERED_AT = post\(SEARCH_URL, BODY\)/);
+    assert.match(python, /urljoin\(ANSWERED_AT, own\[0\]\)/);
     assert.match(python, /\.get\("features"\) or \[\]/);
   });
 
@@ -335,7 +341,7 @@ describe("buildStacScript", () => {
   it("downloads from the addresses the panel would, and avoids Windows device names", () => {
     const text = buildStacScript(API, SEARCH, "python").text;
     assert.match(text, /def reachable\(item, asset\):/);
-    assert.match(text, /urljoin\(SEARCH_URL, own\[0\]\)/);
+    assert.match(text, /urljoin\(ANSWERED_AT, own\[0\]\)/);
     assert.match(text, /table:storage_options/);
     assert.match(text, /blob\.core\.windows\.net/);
     assert.match(text, /s3\.amazonaws\.com/);
