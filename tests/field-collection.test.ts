@@ -34,7 +34,29 @@ describe("slugifyKey", () => {
   it("slugifies labels to safe keys", () => {
     assert.equal(slugifyKey("Tree Species"), "tree_species");
     assert.equal(slugifyKey("  Height (m) "), "height_m");
-    assert.equal(slugifyKey("123 Café!"), "123_caf");
+    assert.equal(slugifyKey("Area (m²)"), "area_m");
+    assert.equal(slugifyKey("123 Café!"), "123_café");
+  });
+
+  it("keeps letters of any script", () => {
+    assert.equal(slugifyKey("Высота, м"), "высота_м");
+    assert.equal(slugifyKey("Größe"), "größe");
+    assert.equal(slugifyKey("樹木 名稱"), "樹木_名稱");
+    // Vowel signs are marks on a letter, not separators.
+    assert.equal(slugifyKey("पेड़ की ऊँचाई"), "पेड़_की_ऊँचाई".normalize("NFC"));
+    assert.equal(slugifyKey("ความสูง"), "ความสูง");
+  });
+
+  it("gives one key for the same word however it is encoded or capitalized", () => {
+    assert.equal(slugifyKey("Größe".normalize("NFD")), "größe");
+    assert.equal(slugifyKey("İSİM"), "isim");
+  });
+
+  it("ignores the invisible mark that many emoji end in", () => {
+    // U+FE0F, which counts as a mark like an accent does.
+    assert.equal(slugifyKey("✏️"), "field");
+    assert.equal(slugifyKey("✏️ Note"), "note");
+    assert.equal(slugifyKey("1️⃣ Name"), "1_name");
   });
 
   it("falls back to 'field' for empty/symbol-only labels", () => {

@@ -274,7 +274,11 @@ function encodeUtf8Truncated(text: string, maxBytes: number): Uint8Array {
 
 function dbfFieldName(key: string, taken: Set<string>): string {
   // DBF field names are at most 10 characters; truncate and de-duplicate.
-  let base = key.replace(/[^0-9A-Za-z_]/g, "_").slice(0, 10) || "field";
+  // A name with no ASCII letter or digit would be all underscores.
+  let base = key
+    .replace(/[^0-9A-Za-z_]/g, "_")
+    .slice(0, 10)
+    .replace(/^_*$/, "field");
   if (!taken.has(base.toUpperCase())) {
     taken.add(base.toUpperCase());
     return base;

@@ -148,13 +148,15 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
     warnings.push(`Shapefile truncates field names to 10 characters: ${longNames.join(", ")}`);
   }
 
-  // Normalise non-alphanumerics to "_" before truncating, exactly as the DBF
-  // writer does, so collisions caused by character replacement are detected.
+  // Normalise non-alphanumerics to "_" before truncating, and all-underscore
+  // names to "field", exactly as the DBF writer does, so collisions caused by
+  // character replacement are detected.
   const byTruncated = new Map<string, string[]>();
   for (const name of fieldNames) {
     const key = name
       .replace(/[^0-9A-Za-z_]/g, "_")
       .slice(0, 10)
+      .replace(/^_*$/, "field")
       .toLowerCase();
     byTruncated.set(key, [...(byTruncated.get(key) ?? []), name]);
   }

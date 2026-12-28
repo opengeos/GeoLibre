@@ -206,17 +206,22 @@ export function collectionMetadata(
   };
 }
 
+// A run of digits and letters of any script, each letter with its accents or vowel
+// signs. Other marks are left out: many emoji end in an invisible one (U+FE0F).
+const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
+
 /**
  * Slugify a human label into a safe property key, made unique against `taken`.
+ * Letters of any script are kept, so "Высота, м" becomes `высота_м`.
  * Empty/symbol-only labels fall back to `field`, then `field_2`, `field_3`, …
  */
 export function slugifyKey(label: string, taken: Iterable<string> = []): string {
-  const base =
-    label
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "field";
+  const text = label
+    .toLowerCase()
+    // The Turkish "İ" lowercases to "i" plus a combining dot.
+    .replace(/i\u0307/g, "i")
+    .normalize("NFC");
+  const base = text.match(KEY_WORD_RE)?.join("_") ?? "field";
   const used = new Set(taken);
   if (!used.has(base)) return base;
   let i = 2;

@@ -158,4 +158,18 @@ describe("writeShapefile", () => {
     );
     assert.deepEqual(values, [5, 100]);
   });
+
+  it("names a field without ASCII letters or digits 'field' instead of underscores", () => {
+    const out = roundTrip({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [1, 2] },
+          properties: { порода: "Дуб", высота_м: 12, größe: "XL", _id: 7 },
+        },
+      ],
+    });
+    assert.deepEqual(out.features[0].properties, { field: "Дуб", field1: 12, gr__e: "XL", _id: 7 });
+  });
 });

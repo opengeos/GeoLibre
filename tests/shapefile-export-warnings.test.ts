@@ -58,6 +58,12 @@ describe("shapefileFieldWarnings", () => {
     assert.ok(warnings.some((w) => /duplicate field names/.test(w)));
   });
 
+  it("detects names without ASCII letters that all become 'field'", () => {
+    const warnings = shapefileFieldWarnings(fc([{ порода: "Дуб", высота_м: 12 }]));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /duplicate field names: порода, высота_м/);
+  });
+
   it("warns when geometry families are mixed (extra families dropped)", () => {
     const warnings = shapefileFieldWarnings({
       type: "FeatureCollection",
