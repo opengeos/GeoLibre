@@ -18,6 +18,9 @@ const { MapContextMenu } =
 const { clearQuickAnalysisStatus, getQuickAnalysisStatus } =
   await import("../apps/geolibre-desktop/src/lib/quick-analysis");
 
+const LNG = -83.92;
+const LAT = 35.96;
+
 it("loads and runs the viewshed tool from the clicked map coordinate", async () => {
   // No terrain is served, so the run reaches the elevation request and then
   // reports that it has no result.
@@ -31,7 +34,7 @@ it("loads and runs the viewshed tool from the clicked map coordinate", async () 
   const engine = {
     getRenderSurface: () => ({
       getCanvas: () => canvas,
-      unproject: () => ({ lng: -83.92, lat: 35.96 }),
+      unproject: () => ({ lng: LNG, lat: LAT }),
     }),
     getZoom: () => 12,
     hasCustomTerrainSource: () => false,
@@ -52,7 +55,20 @@ it("loads and runs the viewshed tool from the clicked map coordinate", async () 
     fireEvent.click((await within(menu).findAllByRole("menuitem", { name: /^Viewshed from/ }))[0]);
     assert.equal(getQuickAnalysisStatus().phase, "running");
     await waitFor(() => assert.equal(getQuickAnalysisStatus().phase, "error"));
-    assert.ok(requests.length > 0, "the viewshed never asked for terrain");
+    const tiles = requests.flatMap((url) => {
+      const match = url.match(/\/terrarium\/(\d+)\/(\d+)\/(\d+)\.png/);
+      return match ? [match.slice(1).map(Number)] : [];
+    });
+    assert.ok(tiles.length > 0, "the viewshed never asked for terrain");
+    // The requested tiles cover the clicked point.
+    const [z] = tiles[0];
+    const latitude = (LAT * Math.PI) / 180;
+    const x = Math.floor(((LNG + 180) / 360) * 2 ** z);
+    const y = Math.floor(((1 - Math.asinh(Math.tan(latitude)) / Math.PI) / 2) * 2 ** z);
+    assert.ok(
+      tiles.some((tile) => tile[0] === z && tile[1] === x && tile[2] === y),
+      `no request for the tile ${z}/${x}/${y} of the clicked point`,
+    );
   } finally {
     view.unmount();
     canvas.remove();

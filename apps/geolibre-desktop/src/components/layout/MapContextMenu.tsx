@@ -67,7 +67,7 @@ import { useNavigationTool } from "../../lib/navigation/store";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
 import { translateQuickAnalysisDemError } from "../../lib/quick-analysis-dem-settings";
 import { lazyChunk } from "../../lib/lazy-chunk";
-import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
+import { getTerrainVisibility, useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
 import {
   briefingRadiusForViewport,
@@ -310,9 +310,14 @@ export function MapContextMenu({
       setViewshedBusy(true);
       const toolName = t("quickAnalysis.viewshedToolName");
       const reportStatus = beginQuickAnalysisRun(toolName);
+      // Read before the code loads, so a setting changed meanwhile affects only
+      // later runs.
+      const curvature = getTerrainVisibility();
+      const outputFormat = viewshedOutputRaster ? "raster" : "image";
       void loadViewshed()
-        .then(({ runViewshed }) =>
-          runViewshed({
+        .then(({ runViewshed }) => {
+          if (controller.signal.aborted) return null;
+          return runViewshed({
             lng,
             lat,
             radiusMeters,
@@ -321,8 +326,10 @@ export function MapContextMenu({
             layerName: t("quickAnalysis.viewshedLayerName", {
               radius: formatViewshedRadius(radiusMeters),
             }),
-          }),
-        )
+            curvature,
+            outputFormat,
+          });
+        })
         .then((result) => {
           reportStatus(
             controller.signal.aborted || result
@@ -350,7 +357,7 @@ export function MapContextMenu({
           setViewshedBusy(false);
         });
     },
-    [menu, viewshedBusy, t, formatViewshedRadius, mapControllerRef],
+    [menu, viewshedBusy, viewshedOutputRaster, t, formatViewshedRadius, mapControllerRef],
   );
 
   // Line of sight (#2858) draws transient MapLibre style layers, so it is
