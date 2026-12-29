@@ -1,0 +1,14 @@
+{
+  "name": "Hand-made, no version",
+  "mapView": { "center": [42.55, 16.9], "zoom": 9 },
+  "layers": [
+    {
+      "id": "aoi",
+      "name": "AOI",
+      "type": "geojson",
+      "source": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+      "geojson": { "type": "FeatureCollection", "features": [] }
+    }
+  ],
+  "styles": { "aoi": { "fillColor": "#22c55e" } }
+}

@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "name": "Sample groups (format 0.2.0)",
+  "mapView": { "center": [42.55, 16.9], "zoom": 9, "bearing": 0, "pitch": 0 },
+  "basemapStyleUrl": "https://demotiles.maplibre.org/style.json",
+  "basemapVisible": true,
+  "basemapOpacity": 1,
+  "layers": [
+    {
+      "id": "roads",
+      "name": "Roads",
+      "type": "geojson",
+      "groupId": "transport",
+      "source": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+      "visible": true,
+      "opacity": 1,
+      "style": { "strokeColor": "#f97316", "strokeWidth": 2 },
+      "metadata": {},
+      "geojson": { "type": "FeatureCollection", "features": [] }
+    }
+  ],
+  "layerGroups": [
+    { "id": "transport", "name": "Transport", "collapsed": false, "visible": true, "opacity": 1 }
+  ],
+  "styles": {},
+  "preferences": { "map": {} },
+  "metadata": {}
+}

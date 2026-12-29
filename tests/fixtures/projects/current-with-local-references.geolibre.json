@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "name": "Sample (current format, local references)",
+  "mapView": { "center": [42.55, 16.9], "zoom": 9, "bearing": 0, "pitch": 0 },
+  "basemapStyleUrl": "",
+  "basemapVisible": false,
+  "basemapOpacity": 1,
+  "layers": [
+    {
+      "id": "roads",
+      "name": "Roads",
+      "type": "geojson",
+      "source": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+      "visible": true,
+      "opacity": 1,
+      "style": {},
+      "metadata": { "localFileReloadable": true },
+      "sourcePath": "/gis/site/data/roads.geojson"
+    }
+  ],
+  "styles": {},
+  "metadata": {},
+  "localReferences": {
+    "version": 1,
+    "projectDir": "/gis/site",
+    "entries": [{ "path": "/gis/site/data/roads.geojson", "relative": "data/roads.geojson" }]
+  }
+}

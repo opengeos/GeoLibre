@@ -1,0 +1,43 @@
+{
+  "version": "0.1.0",
+  "name": "Sample MVP (format 0.1.0)",
+  "mapView": { "center": [42.55, 16.9], "zoom": 9, "bearing": 0, "pitch": 0 },
+  "basemapStyleUrl": "https://demotiles.maplibre.org/style.json",
+  "layers": [
+    {
+      "id": "wells",
+      "name": "Wells",
+      "type": "geojson",
+      "source": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+      "visible": true,
+      "opacity": 1,
+      "style": { "circleColor": "#1d4ed8", "circleRadius": 5 },
+      "metadata": {},
+      "geojson": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": { "name": "W-1" },
+            "geometry": { "type": "Point", "coordinates": [42.6, 16.9] }
+          }
+        ]
+      }
+    },
+    {
+      "id": "wadis",
+      "name": "Wadis",
+      "type": "geojson",
+      "source": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+      "visible": true,
+      "opacity": 0.8,
+      "metadata": {},
+      "geojson": { "type": "FeatureCollection", "features": [] }
+    }
+  ],
+  "styles": {
+    "wells": { "circleColor": "#1d4ed8", "circleRadius": 5 },
+    "wadis": { "strokeColor": "#0ea5e9", "strokeWidth": 2 }
+  },
+  "metadata": { "author": "fixture" }
+}

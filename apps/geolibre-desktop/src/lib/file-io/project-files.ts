@@ -31,6 +31,9 @@ import {
   resolveProjectLocalReferences,
   setPendingLocalRelocation,
 } from "./project-local-references";
+import { migrateProjectText, SUPPORTED_PROJECT_VERSION } from "./project-migrations";
+import { notify } from "../notify";
+import i18next from "i18next";
 import { writeProjectTextFile } from "./atomic-project-write";
 import { localPathExists } from "./local-fs";
 import { ensureGeoLibreProjectExtension, isAbsoluteLocalPath, isHttpUrl } from "./paths";
@@ -44,6 +47,35 @@ const GEOLIBRE_PROJECT_FILE_TYPES: BrowserFilePickerType[] = [
     },
   },
 ];
+
+/**
+ * Parse a project file's text after running the format migration chain on
+ * it (`project-migrations.ts`): a 0.1.0 or version-less file is upgraded, a
+ * file from a newer format is opened as is with a warning. The text handed
+ * to the local-reference reader stays the original bytes.
+ */
+export function parseProjectText(text: string): GeoLibreProject {
+  const migration = migrateProjectText(text);
+  const project = parseProject(migration.text);
+  if (migration.newerThanSupported) {
+    notify.warning(
+      i18next.t("notifications.projectNewerFormat", {
+        version: migration.toVersion ?? "?",
+        supported: SUPPORTED_PROJECT_VERSION,
+      }),
+      { dedupeKey: "project-format-newer" },
+    );
+  } else if (migration.applied.some((id) => id.includes("→")) || migration.fromVersion === null) {
+    notify.info(
+      i18next.t("notifications.projectFormatUpgraded", {
+        from: migration.fromVersion ?? i18next.t("notifications.projectFormatNone"),
+        to: migration.toVersion ?? SUPPORTED_PROJECT_VERSION,
+      }),
+      { dedupeKey: "project-format-upgraded" },
+    );
+  }
+  return project;
+}
 
 /** Options for the project writers. */
 export interface SaveProjectFileOptions {
@@ -115,7 +147,7 @@ async function openProjectFileBrowser(): Promise<OpenedProjectFile | null> {
       const file = await handle.getFile();
       const text = await file.text();
       return {
-        project: parseProject(text),
+        project: parseProjectText(text),
         path: handle.name || file.name,
         text,
       };
@@ -132,7 +164,7 @@ async function openProjectFileBrowser(): Promise<OpenedProjectFile | null> {
   });
   if (!result?.text) return null;
   return {
-    project: parseProject(result.text),
+    project: parseProjectText(result.text),
     path: result.path,
     text: result.text,
   };
@@ -156,7 +188,7 @@ export async function openProjectFile(): Promise<OpenedProjectFile | null> {
   });
   if (!selected || typeof selected !== "string") return null;
   const text = await readTextFile(selected);
-  const project = parseProject(text);
+  const project = parseProjectText(text);
   await resolveOpenedProjectReferences(project, selected, text);
   return { project, path: selected, text };
 }
@@ -346,7 +378,7 @@ export async function openRecentProjectFile(
     }
 
     const body = await response.text();
-    return { project: parseProject(body), path, text: body };
+    return { project: parseProjectText(body), path, text: body };
   }
 
   if (!isTauri()) {
@@ -389,7 +421,7 @@ export async function openRecentProjectFile(
         `Reopening the stored copy of "${path}"; the original could not be read.`,
         error,
       );
-      return { project: parseProject(snapshot), path, text: snapshot, fromStoredCopy: true };
+      return { project: parseProjectText(snapshot), path, text: snapshot, fromStoredCopy: true };
     }
     if (isFileMissingError(error)) {
       throw new RecentProjectGoneError(`Project file no longer exists: ${path}`);
@@ -397,7 +429,7 @@ export async function openRecentProjectFile(
     throw error;
   }
 
-  const project = parseProject(text);
+  const project = parseProjectText(text);
   await resolveOpenedProjectReferences(project, path, text);
   return { project, path, text };
 }

@@ -1,0 +1,10 @@
+{
+  "version": "0.9.0",
+  "name": "From a newer GeoLibre",
+  "mapView": { "center": [42.55, 16.9], "zoom": 9, "bearing": 0, "pitch": 0 },
+  "basemapStyleUrl": "https://demotiles.maplibre.org/style.json",
+  "layers": [],
+  "styles": {},
+  "holograms": { "enabled": true },
+  "metadata": {}
+}
