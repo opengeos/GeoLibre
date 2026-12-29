@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { renderHook } from "@testing-library/react";
 import type { MapEngine } from "@geolibre/map";
-import type { GeoLibrePlugin } from "@geolibre/plugins";
+import type { GeoLibreMapControlPosition, GeoLibrePlugin } from "@geolibre/plugins";
 
 const { usePluginStateRestore } =
   await import("../apps/geolibre-desktop/src/hooks/desktop-shell/usePluginStateRestore");
@@ -34,6 +34,8 @@ const projectPlugins = (settings: Record<string, unknown>) => ({
 describe("plugin state across a basemap change", () => {
   let live: unknown;
   let activations: number;
+  let applied: unknown[];
+  let position: GeoLibreMapControlPosition;
   let mapControllerRef: { current: MapEngine };
 
   const plugin: GeoLibrePlugin = {
@@ -47,7 +49,12 @@ describe("plugin state across a basemap change", () => {
     deactivate: () => {},
     getProjectState: () => live,
     applyProjectState: (_app, state) => {
+      applied.push(state);
       live = state;
+    },
+    getMapControlPosition: () => position,
+    setMapControlPosition: (_app, next) => {
+      position = next;
     },
   };
 
@@ -68,6 +75,8 @@ describe("plugin state across a basemap change", () => {
   beforeEach(() => {
     live = undefined;
     activations = 0;
+    applied = [];
+    position = "top-right";
     mapControllerRef = { current: makeEngine() };
     getPluginManager().register(plugin);
   });
@@ -92,8 +101,37 @@ describe("plugin state across a basemap change", () => {
     const hook = render();
     assert.deepEqual(live, { text: "stored" });
     live = { text: "edited" };
+    position = "bottom-left";
+    applied = [];
     hook.rerender({ ready: 2, project: 1 });
     assert.deepEqual(live, { text: "edited" });
+    assert.equal(position, "bottom-left");
+    // Given back once: a plugin may redraw there what the new style dropped.
+    assert.deepEqual(applied, [{ text: "edited" }]);
+    hook.unmount();
+  });
+
+  it("does not clear a plugin that has no state to give back", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "stored" } }) });
+    const hook = render();
+    live = undefined;
+    applied = [];
+    hook.rerender({ ready: 2, project: 1 });
+    assert.deepEqual(applied, []);
+    hook.unmount();
+  });
+
+  it("keeps on a plugin the store does not list", async () => {
+    useAppStore.setState({ projectPlugins: { ...projectPlugins({}), activePluginIds: [] } });
+    const hook = render();
+    const manager = getPluginManager();
+    assert.equal(manager.isActive(ID), false);
+    await manager.activate(ID, createAppAPI(mapControllerRef));
+    live = { text: "typed" };
+    hook.rerender({ ready: 2, project: 1 });
+    assert.equal(manager.isActive(ID), true);
+    assert.deepEqual(live, { text: "typed" });
+    assert.equal(activations, 1);
     hook.unmount();
   });
 
