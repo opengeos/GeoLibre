@@ -773,7 +773,6 @@ export function listPluginArchivesFromFile(): Promise<InstalledWebPlugin[]> {
 const toggledActivations = new WeakMap<Promise<boolean>, { project: number; map: unknown }>();
 
 /**
-/**
  * The `projectLoadCount` whose plugins were restored last. Unlike
  * `projectGeneration`, a peer's edit in a shared session leaves it alone.
  */

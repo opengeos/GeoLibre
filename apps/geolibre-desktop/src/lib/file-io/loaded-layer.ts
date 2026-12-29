@@ -37,9 +37,10 @@ export interface LoadedVectorLayer {
   /** A persistent expression filter set when the layer is added. */
   filterExpression?: unknown[];
   /**
-   * Which part of a multi-layer file this is (an IMDF feature type), saved as
-   * `metadata.sourceEntry` so a reopened project re-reads the right layer even
-   * when its display name was translated or renamed.
+   * Which part of a multi-layer file this is (an IMDF feature type, a GPX
+   * feature kind, a KML Folder or placemark), saved as `metadata.sourceEntry`
+   * so a reopened project re-reads the right layer even when its display name
+   * was translated or renamed, or another layer has the same one.
    */
   sourceEntry?: string;
   /** CRS transformation details recorded at import time (issue #4169). */
@@ -168,6 +169,29 @@ export function unregisterLoadedKmlSuperOverlays(
 /** Narrow a {@link LoadedLayer} to its 3D-model variant. */
 export function isLoadedModel(layer: LoadedLayer): layer is LoadedModel {
   return "kind" in layer && layer.kind === "model";
+}
+
+/**
+ * Find the entry of a re-read multi-layer file that a layer was imported from:
+ * by its saved `metadata.sourceEntry`, or by display name for a layer saved
+ * without one. A saved key that matches nothing means the file has changed: the
+ * name then only counts when a single entry has it.
+ *
+ * @param loaded - The file's vector layers, as just read.
+ * @param layer - The layer to find.
+ * @returns The matching entry, or undefined when there is none or no telling which.
+ */
+export function findLoadedEntry(
+  loaded: LoadedVectorLayer[],
+  layer: Pick<GeoLibreLayer, "name" | "metadata">,
+): LoadedVectorLayer | undefined {
+  const entryKey = layer.metadata?.sourceEntry;
+  const named = loaded.filter((entry) => entry.name === layer.name);
+  if (typeof entryKey !== "string") return named[0];
+  return (
+    loaded.find((entry) => entry.sourceEntry === entryKey) ??
+    (named.length === 1 ? named[0] : undefined)
+  );
 }
 
 /** Narrow a {@link LoadedLayer} to its vector variant. */

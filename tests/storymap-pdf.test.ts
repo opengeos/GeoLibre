@@ -1,10 +1,11 @@
-import { describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildStoryMapHandoutPdf,
   hexToRgb,
   htmlToPlainText,
   layoutHandoutFooter,
+  wrapText,
   type HandoutChapter,
   type HandoutOptions,
 } from "../apps/geolibre-desktop/src/lib/storymap-pdf";
@@ -329,5 +330,157 @@ describe("layoutHandoutFooter (#3477)", () => {
     // The byline slot is 30 + 4 mm, so the centered footer gets 186 - 2 * 34.
     assert.ok(measure(layout.footer) <= 186 - 2 * 34);
     assert.ok(layout.footer.endsWith("…"));
+  });
+});
+
+describe("handout text outside Windows-1252", () => {
+  const drawn: { text: string; font: string; direction: string; fillStyle: string }[] = [];
+  const originalDocument = globalThis.document;
+
+  /** A canvas whose letters are all half as wide as the font size. */
+  function stubCanvas(): void {
+    const context = {
+      font: "",
+      direction: "",
+      fillStyle: "",
+      canvas: { nodeType: 1, nodeName: "CANVAS", width: 0, height: 0, toDataURL: () => PNG_2X2 },
+      measureText(text: string) {
+        const width = (text.length * Number(/([\d.]+)px/.exec(this.font)?.[1])) / 2;
+        return {
+          width,
+          actualBoundingBoxLeft: 0,
+          actualBoundingBoxRight: width,
+          actualBoundingBoxAscent: 30,
+          actualBoundingBoxDescent: 10,
+        };
+      },
+      fillText(text: string) {
+        const { font, direction, fillStyle } = this;
+        drawn.push({ text, font, direction, fillStyle });
+      },
+    };
+    const canvas = Object.assign(context.canvas, { getContext: () => context });
+    globalThis.document = { createElement: () => canvas } as unknown as Document;
+  }
+
+  // Once for the suite: the PDF builder keeps the first canvas it makes.
+  before(stubCanvas);
+  afterEach(() => {
+    drawn.length = 0;
+  });
+  after(() => {
+    globalThis.document = originalDocument;
+  });
+
+  /** The text jsPDF wrote itself, one entry per line. */
+  function written(bytes: Uint8Array): string[] {
+    const pdf = Buffer.from(bytes).toString("latin1");
+    return Array.from(pdf.matchAll(/\((.*)\) Tj/g), (match) => match[1]);
+  }
+
+  it("draws such lines on a canvas and writes the others as text", () => {
+    const bytes = buildStoryMapHandoutPdf(
+      [chapter({ title: "Казанский Кремль", description: "Крепость и museum\nOpen daily – 5 €" })],
+      opts({ title: "北京漫步", subtitle: "One day", byline: "Paweł", footer: "Größe" }),
+    );
+    assert.deepEqual(
+      drawn.map((line) => line.text),
+      ["北京漫步", "Казанский Кремль", "Крепость и museum", "Paweł"],
+    );
+    assert.match(drawn[1].font, /^bold 62\.5px Helvetica/);
+    // The title's gray, 20, which jsPDF rounds down to 19.
+    assert.equal(drawn[1].fillStyle, "#131313");
+    assert.deepEqual(written(bytes), ["One day", "Open daily \x96 5 \x80", "Größe", "1 / 1"]);
+  });
+
+  it("runs Arabic from right to left, also where a line starts with a Latin word", () => {
+    const words = "شارع المعز Al-Muizz ".repeat(20);
+    buildStoryMapHandoutPdf([chapter({ title: "القاهرة", description: words })], opts());
+    assert.ok(drawn.length > 2);
+    assert.ok(drawn.every((line) => line.direction === "rtl"));
+  });
+
+  it("gives each paragraph its own direction", () => {
+    const bytes = buildStoryMapHandoutPdf(
+      [chapter({ title: "Cairo", description: "شارع المعز\nOpen daily\nПрогулка\nالقاهرة" })],
+      opts(),
+    );
+    assert.deepEqual(
+      drawn.map((line) => line.direction),
+      ["rtl", "ltr", "rtl"],
+    );
+    // The English line starts at the left margin, like the chapter title.
+    const pdf = Buffer.from(bytes).toString("latin1");
+    const x = (text: string) =>
+      new RegExp(`([\\d.]+) [\\d.]+ Td\\n\\(${text}\\) Tj`).exec(pdf)?.[1];
+    assert.ok(x("Cairo"));
+    assert.equal(x("Open daily"), x("Cairo"));
+  });
+
+  it("takes the direction from the first letter, not from an Arabic digit", () => {
+    const titles = ["١ Museum quarter", "١ القاهرة"];
+    for (const title of titles) {
+      buildStoryMapHandoutPdf([chapter({ title, description: "" })], opts());
+    }
+    assert.deepEqual(
+      drawn.map((line) => line.direction),
+      ["ltr", "rtl"],
+    );
+  });
+
+  it("does not leave an opening bracket before the ellipsis", () => {
+    const description = `x\nx\nx\n${"Ж".repeat(152)}「北京\n${"x\n".repeat(200)}`;
+    for (let extra = 0; extra < 6; extra++) {
+      const text = description.replace("Ж", "Ж".repeat(1 + extra));
+      buildStoryMapHandoutPdf([chapter({ title: "", description: text })], opts());
+    }
+    assert.ok(drawn.length > 0);
+    assert.ok(drawn.every((line) => !/[「]…$/.test(line.text)));
+  });
+
+  it("shortens a last line that is one long word instead of dropping it", () => {
+    buildStoryMapHandoutPdf([chapter({ title: "", description: "Ж".repeat(20000) })], opts());
+    assert.match(drawn[drawn.length - 1].text, /^Ж+…$/);
+  });
+});
+
+describe("wrapText", () => {
+  // One unit per character, so `maxWidth` is a number of characters.
+  const wrap = (text: string, maxWidth: number) => wrapText((part) => part.length, text, maxWidth);
+
+  it("breaks at spaces and keeps punctuation with its word", () => {
+    assert.deepEqual(wrap("Прогулка по «Белому городу», 5 км", 13), [
+      "Прогулка по",
+      "«Белому",
+      "городу», 5 км",
+    ]);
+    assert.deepEqual(wrap("Первая\nВторая", 20), ["Первая", "Вторая"]);
+  });
+
+  it("breaks Chinese between letters, not before a comma or after a bracket", () => {
+    assert.deepEqual(wrap("故宫每周一，闭馆", 5), ["故宫每周", "一，闭馆"]);
+    assert.deepEqual(wrap("参观「太和殿」", 3), ["参观", "「太和", "殿」"]);
+    assert.deepEqual(wrap("abc「北京", 4), ["abc", "「北京"]);
+    assert.deepEqual(wrap("да (нет) 5", 8), ["да (нет)", "5"]);
+  });
+
+  it("cuts a word that is wider than a line", () => {
+    assert.deepEqual(wrap("да ЖЖЖЖЖЖЖ", 4), ["да Ж", "ЖЖЖЖ", "ЖЖ"]);
+  });
+
+  it("breaks at a full-width space and keeps one that indents a paragraph", () => {
+    assert.deepEqual(wrap("abc\u3000defgh", 6), ["abc", "defgh"]);
+    assert.deepEqual(wrap("да abc\u3000defgh", 10), ["да abc", "defgh"]);
+    assert.deepEqual(wrap("\u3000\u3000故宫每周", 4), ["\u3000\u3000故宫", "每周"]);
+  });
+
+  it("breaks Thai, which has no spaces, between words", () => {
+    // "country", "Thai", "beautiful"
+    assert.deepEqual(wrap("ประเทศไทยสวยงาม", 11), ["ประเทศไทย", "สวยงาม"]);
+  });
+
+  it("does not cut inside a letter or emoji made of several characters", () => {
+    assert.deepEqual(wrap("น้ำน้ำน้ำ", 5), ["น้ำ", "น้ำ", "น้ำ"]);
+    assert.deepEqual(wrap("👨‍👩‍👧👨‍👩‍👧", 12), ["👨‍👩‍👧", "👨‍👩‍👧"]);
   });
 });

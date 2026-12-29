@@ -1332,6 +1332,34 @@ describe("maplibre-gl-splat and maplibre-three-plugin", () => {
   });
 });
 
+describe("@fontsource-variable/vazirmatn", () => {
+  it("still ships the arabic subset with the unicode-range copied into index.css", () => {
+    const pkg = "@fontsource-variable/vazirmatn";
+    const section = "`@fontsource-variable/vazirmatn` (`apps/geolibre-desktop/package.json`)";
+    const file = "files/vazirmatn-arabic-wght-normal.woff2";
+    const rangeIn = (css: string): string[] | undefined =>
+      css
+        .split("@font-face")
+        .find((block) => block.includes(file))
+        ?.match(/unicode-range:([^;]+);/)?.[1]
+        .split(",")
+        .map((range) => range.trim());
+
+    const shipped = rangeIn(readPackageFile(pkg, "wght.css"));
+    const copied = rangeIn(readRepoFile("apps/geolibre-desktop/src/index.css"));
+    assert.ok(shipped, contractMessage(pkg, section, `wght.css no longer declares ${file}`));
+    assert.ok(
+      existsSync(path.join(packageDir(pkg), file)),
+      contractMessage(pkg, section, `${file} is no longer published`),
+    );
+    assert.deepEqual(
+      copied,
+      shipped,
+      contractMessage(pkg, section, "the arabic unicode-range differs from the copy in index.css"),
+    );
+  });
+});
+
 describe("failure messages", () => {
   it("cite sections that exist in docs/maintenance.md", () => {
     const headings = new Set(

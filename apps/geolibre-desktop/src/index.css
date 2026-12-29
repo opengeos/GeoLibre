@@ -29,20 +29,22 @@
 
 /* Persian (fa) is the one locale that needs a second webfont: Plex has no
    Arabic-script coverage, so without this the UI falls back to whatever the
-   system happens to ship. Only the *arabic* subset is loaded — Vazirmatn also
-   publishes latin and latin-ext, but those duplicate Plex for 56 KB, and the
-   service worker precaches every emitted asset, so an unused subset is weight
-   every user downloads on SW install rather than a lazy per-glyph fetch.
+   system happens to ship. Only the *arabic* subset is loaded. Vazirmatn also
+   publishes latin, latin-ext and extra, but Plex has all but a few rare
+   characters of those, and they add 64 KB. The service worker precaches every
+   emitted asset, so an unused subset is weight every user downloads on SW
+   install rather than a lazy per-glyph fetch.
 
    Written out by hand rather than imported from main.tsx because fontsource
    ships no subset-scoped entry point: both index.css and wght.css declare all
-   three subsets. The Tailwind-inlining hazard described in main.tsx does not
+   four subsets. The Tailwind-inlining hazard described in main.tsx does not
    apply here — it is specific to @importing fontsource's CSS, whose relative
    url(./files/*.woff2) never reaches Vite's asset pipeline. A bare package
    specifier in a url() that Tailwind passes through is rewritten normally.
 
    unicode-range is copied verbatim from the package's wght.css; keep it in sync
-   if @fontsource-variable/vazirmatn is bumped and the subset boundaries move. */
+   when @fontsource-variable/vazirmatn is bumped (tests/upstream-contracts.test.ts
+   compares the two). */
 @font-face {
   font-family: "Vazirmatn Variable";
   font-style: normal;
@@ -51,13 +53,13 @@
   src: url("@fontsource-variable/vazirmatn/files/vazirmatn-arabic-wght-normal.woff2")
     format("woff2-variations");
   unicode-range:
-    U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E,
-    U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB,
-    U+10E60-10E7E, U+10EC2-10EC4, U+10EFC-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22,
-    U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49,
-    U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F,
-    U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E,
-    U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+    U+0, U+D, U+20, U+A0, U+60C-60D, U+610-612, U+615, U+61B, U+61F, U+621-63A, U+63D, U+640-658,
+    U+65A-65B, U+660-671, U+674, U+679, U+67C, U+67E, U+681, U+685-686, U+688-689, U+691, U+693,
+    U+695-696, U+698, U+69A, U+6A0-6A1, U+6A4, U+6A9-6AD, U+6AF, U+6B5, U+6BA, U+6BC-6BE, U+6C0-6C3,
+    U+6C6-6D0, U+6D2-6D5, U+6DC-6DE, U+6E9, U+6F0-6F9, U+762-763, U+200C-200E, U+2010-2011,
+    U+FB50-FB51, U+FB56-FB59, U+FB66-FB6D, U+FB7A-FB7D, U+FB88-FB95, U+FB9E-FB9F, U+FBA5,
+    U+FBA7-FBB1, U+FBBF-FBC0, U+FBD3-FBDC, U+FBDE-FBDF, U+FBE2-FBE3, U+FBE8-FBE9, U+FBFC-FBFF,
+    U+FD3E-FD3F, U+FDF2, U+FDFC, U+FE70-FE74, U+FE76-FEFC;
 }
 
 /* Vazirmatn covers the Arabic script; Plex stays second so the Latin text that

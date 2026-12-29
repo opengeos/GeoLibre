@@ -42,6 +42,7 @@ from geolibre_server_api.org_models import (
     OrganizationMember,
 )
 from geolibre_server_api.policy import (
+    admin_ip_allowed,
     organization_role,
     require_organization_admin,
 )
@@ -365,6 +366,10 @@ class AppContext:
         visibility: str,
         organization_id: str | None,
         group_ids: list[str],
+        *,
+        principal: AuthPrincipal,
+        request: Request,
+        check_public_override: bool = True,
     ) -> Organization | None:
         organization = session.get(Organization, organization_id) if organization_id else None
         if organization_id and organization is None:
@@ -378,8 +383,18 @@ class AppContext:
             raise HTTPException(403, "organization publishing permission required")
         if visibility == "organization" and organization is None:
             raise HTTPException(422, "organization visibility requires an organization")
-        if visibility == "public" and not self.can_publish_public(session, organization, account):
-            raise HTTPException(403, "your organization does not allow public sharing")
+        if visibility == "public":
+            if not self.can_publish_public(session, organization, account):
+                raise HTTPException(403, "your organization does not allow public sharing")
+            if (
+                check_public_override
+                and organization is not None
+                and organization.public_sharing_policy != "yes"
+                and role == "administrator"
+            ):
+                require_organization_admin(
+                    session, organization.id, principal, request, mutation=True
+                )
         if len(set(group_ids)) != len(group_ids):
             raise HTTPException(422, "groupIds must not contain duplicates")
         for group_id in group_ids:
@@ -390,13 +405,14 @@ class AppContext:
                 raise HTTPException(403, "group membership required")
             # Only an administrator may widen organization content beyond the
             # organization; everyone else shares within the organization's groups.
-            if (
-                organization is not None
-                and role != "administrator"
-                and group.organization_id != organization.id
-            ):
-                raise HTTPException(
-                    403, "organization projects can only be shared with the organization's groups"
+            if organization is not None and group.organization_id != organization.id:
+                if role != "administrator":
+                    raise HTTPException(
+                        403,
+                        "organization projects can only be shared with the organization's groups",
+                    )
+                require_organization_admin(
+                    session, organization.id, principal, request, mutation=True
                 )
         return organization
 
@@ -502,7 +518,9 @@ class AppContext:
         session: Session,
         account: Account | None,
         projects: list[Project],
-    ) -> tuple[dict[str, str], set[str]] | None:
+        *,
+        request: Request,
+    ) -> tuple[dict[str, str], set[str], set[str]] | None:
         """Batch-load the caller's org roles and accepted shared-update groups for a page.
 
         Avoids 1-3 per-project queries inside ``can_edit_project`` when serializing
@@ -514,6 +532,7 @@ class AppContext:
             project.organization_id for project in projects if project.organization_id is not None
         }
         org_roles: dict[str, str] = {}
+        allowed_admin_orgs: set[str] = set()
         if org_ids:
             rows = session.execute(
                 select(OrganizationMember.organization_id, OrganizationMember.role).where(
@@ -522,6 +541,11 @@ class AppContext:
                 )
             ).all()
             org_roles = {org_id: role for org_id, role in rows}
+            allowed_admin_orgs = {
+                org_id
+                for org_id, role in org_roles.items()
+                if role == "administrator" and admin_ip_allowed(session, org_id, request)
+            }
         shared_group_ids = {
             share.group_id
             for project in projects
@@ -539,7 +563,24 @@ class AppContext:
                     )
                 ).all()
             )
-        return org_roles, member_groups
+        return org_roles, member_groups, allowed_admin_orgs
+
+    def _has_shared_update_group(self, session: Session, project_id: str, account_id: str) -> bool:
+        return (
+            session.scalar(
+                select(ProjectGroup.group_id)
+                .join(Group, Group.id == ProjectGroup.group_id)
+                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
+                .where(
+                    ProjectGroup.project_id == project_id,
+                    Group.shared_update.is_(True),
+                    GroupMember.account_id == account_id,
+                    GroupMember.status == "accepted",
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def can_edit_project(
         self,
@@ -547,7 +588,8 @@ class AppContext:
         project: Project,
         account: Account | None,
         *,
-        access_cache: tuple[dict[str, str], set[str]] | None = None,
+        access_cache: tuple[dict[str, str], set[str], set[str]] | None = None,
+        request: Request | None = None,
     ) -> bool:
         if account is None:
             return False
@@ -559,30 +601,26 @@ class AppContext:
                 if access_cache is not None
                 else organization_role(session, project.organization_id, account.id)
             )
-            if role == "administrator" or (
-                project.created_by_id == account.id and role in {"publisher", "member"}
-            ):
+            if project.created_by_id == account.id and role in {
+                "administrator",
+                "publisher",
+                "member",
+            }:
                 return True
+            if role == "administrator":
+                if access_cache is not None:
+                    if project.organization_id in access_cache[2]:
+                        return True
+                elif request is not None and admin_ip_allowed(
+                    session, project.organization_id, request
+                ):
+                    return True
         if access_cache is not None:
             for share in project.group_shares:
                 if share.group.shared_update and share.group_id in access_cache[1]:
                     return True
             return False
-        return (
-            session.scalar(
-                select(ProjectGroup.group_id)
-                .join(Group, Group.id == ProjectGroup.group_id)
-                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
-                .where(
-                    ProjectGroup.project_id == project.id,
-                    Group.shared_update.is_(True),
-                    GroupMember.account_id == account.id,
-                    GroupMember.status == "accepted",
-                )
-                .limit(1)
-            )
-            is not None
-        )
+        return self._has_shared_update_group(session, project.id, account.id)
 
     def canonical_urls(self, project: Project) -> tuple[str, str]:
         """The project's own current raw-JSON and page URLs (raw, page)."""
@@ -605,6 +643,7 @@ class AppContext:
         principal: AuthPrincipal | None,
         *,
         page: bool,
+        request: Request,
     ) -> RedirectResponse | None:
         """Follow a transfer redirect with a permanent 301, or return None.
 
@@ -615,7 +654,9 @@ class AppContext:
         """
         if redirect is None:
             return None
-        target = self.visible_read(session, session.get(Project, redirect.project_id), principal)
+        target = self.visible_read(
+            session, session.get(Project, redirect.project_id), principal, request=request
+        )
         raw, page_url = self.canonical_urls(target)
         response = RedirectResponse(page_url if page else raw, status_code=301)
         response.headers["Cache-Control"] = (
@@ -629,7 +670,8 @@ class AppContext:
         session: Session | None = None,
         account: Account | None = None,
         *,
-        access_cache: tuple[dict[str, str], set[str]] | None = None,
+        access_cache: tuple[dict[str, str], set[str], set[str]] | None = None,
+        request: Request | None = None,
     ) -> dict:
         raw, page = self.canonical_urls(project)
         value = {
@@ -674,12 +716,16 @@ class AppContext:
         if account is not None:
             assert session is not None
             value["canEdit"] = self.can_edit_project(
-                session, project, account, access_cache=access_cache
+                session, project, account, access_cache=access_cache, request=request
             )
         return value
 
     def visible(
-        self, session: Session, project: Project | None, principal: AuthPrincipal | None
+        self,
+        session: Session,
+        project: Project | None,
+        principal: AuthPrincipal | None,
+        request: Request,
     ) -> Project:
         """Return the project or 404 when the caller may not see it."""
         if project is None:
@@ -693,18 +739,16 @@ class AppContext:
             and project.owner_id == account.id
         ):
             return project
-        if (
-            account is not None
-            and project.visibility == "organization"
-            and project.organization_id
-            and organization_role(session, project.organization_id, account.id)
-        ):
-            return project
+        org_role: str | None = None
         if account is not None and project.organization_id:
-            role = organization_role(session, project.organization_id, account.id)
-            if role == "administrator" or (
-                project.created_by_id == account.id and role in {"publisher", "member"}
-            ):
+            org_role = organization_role(session, project.organization_id, account.id)
+            if project.visibility == "organization" and org_role is not None:
+                return project
+            if project.created_by_id == account.id and org_role in {
+                "administrator",
+                "publisher",
+                "member",
+            }:
                 return project
         if account is not None and (
             session.scalar(
@@ -720,6 +764,16 @@ class AppContext:
             is not None
         ):
             return project
+        if (
+            principal is not None
+            and account is not None
+            and project.organization_id
+            and org_role == "administrator"
+        ):
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=False
+            )
+            return project
         raise HTTPException(404, "project not found")
 
     def link_gate(
@@ -728,6 +782,7 @@ class AppContext:
         project: Project,
         principal: AuthPrincipal | None,
         password: str | None,
+        request: Request,
     ) -> None:
         """Enforce a share link's expiry and password against a non-manager reader.
 
@@ -736,7 +791,9 @@ class AppContext:
         """
         if project.share_expires_at is None and project.share_password_hash is None:
             return
-        if principal is not None and self.can_manage_project(session, project, principal.account):
+        if principal is not None and self.can_manage_project(
+            session, project, principal.account, request=request
+        ):
             return
         if project.share_expires_at is not None and (
             datetime.fromisoformat(project.share_expires_at.replace("Z", "+00:00"))
@@ -754,6 +811,8 @@ class AppContext:
         project: Project | None,
         principal: AuthPrincipal | None,
         password: str | None = None,
+        *,
+        request: Request,
     ) -> Project:
         """visible() plus the read:projects scope for any non-public read.
 
@@ -762,23 +821,36 @@ class AppContext:
         a group share) is the caller's protected data and needs read:projects.
         A share link's expiry and password are enforced here for every reader.
         """
-        project = self.visible(session, project, principal)
+        project = self.visible(session, project, principal, request=request)
         if project.visibility not in {"public", "unlisted"}:
             # visible() 404s callers without access, so a protected project
             # reaching here implies an authenticated principal.
             assert principal is not None
             ensure_scope(principal, "read:projects")
-        self.link_gate(session, project, principal, password)
+        self.link_gate(session, project, principal, password, request=request)
         return project
 
-    def can_manage_project(self, session: Session, project: Project, account: Account) -> bool:
-        """Whether the account owns, or administers, the project's namespace."""
+    def can_manage_project(
+        self,
+        session: Session,
+        project: Project,
+        account: Account,
+        *,
+        request: Request,
+    ) -> bool:
+        """Whether the account may manage the project from this network."""
         if project.organization_id is None and project.owner_id == account.id:
             return True
         if project.organization_id:
             role = organization_role(session, project.organization_id, account.id)
-            if role == "administrator" or (
-                project.created_by_id == account.id and role in {"publisher", "member"}
+            if project.created_by_id == account.id and role in {
+                "administrator",
+                "publisher",
+                "member",
+            }:
+                return True
+            if role == "administrator" and admin_ip_allowed(
+                session, project.organization_id, request
             ):
                 return True
         return False
@@ -820,6 +892,8 @@ class AppContext:
                 .execution_options(populate_existing=True)
             ),
             principal,
+            request,
+            mutation=True,
         )
         if check_authority:
             self.require_project_move_authority(session, project, principal, request)
@@ -840,21 +914,70 @@ class AppContext:
             )
         return project.owner_id == account.id
 
-    def owned(self, session: Session, project: Project | None, principal: AuthPrincipal) -> Project:
-        """Return the project or 403/404 when the caller cannot manage it."""
+    def owned(
+        self,
+        session: Session,
+        project: Project | None,
+        principal: AuthPrincipal,
+        request: Request,
+        *,
+        mutation: bool = True,
+    ) -> Project:
+        """Return the project or 403/404 when the caller cannot manage it.
+
+        When an organization administrator acts on a project created by another
+        member, enforce the organization's administrator IP allowlist (and
+        re-authentication window on mutations). Ordinary creator management is
+        preserved without administrator-only network restrictions.
+        """
         if project is None:
             raise HTTPException(404, "project not found")
-        if not self.can_manage_project(session, project, principal.account):
+        if project.organization_id is None:
+            if project.owner_id == principal.account.id:
+                return project
             raise HTTPException(403, "project ownership required")
-        return project
+        role = organization_role(session, project.organization_id, principal.account.id)
+        if project.created_by_id == principal.account.id and role in {
+            "administrator",
+            "publisher",
+            "member",
+        }:
+            return project
+        if role == "administrator":
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=mutation
+            )
+            return project
+        raise HTTPException(403, "project ownership required")
 
     def editable(
-        self, project: Project | None, principal: AuthPrincipal, session: Session
+        self,
+        project: Project | None,
+        principal: AuthPrincipal,
+        session: Session,
+        request: Request,
     ) -> Project:
         """Return the project or 403/404 when the caller cannot save content to it."""
         if project is None:
             raise HTTPException(404, "project not found")
-        if self.can_edit_project(session, project, principal.account):
+        account = principal.account
+        if project.organization_id is None and project.owner_id == account.id:
+            return project
+        org_role: str | None = None
+        if project.organization_id is not None:
+            org_role = organization_role(session, project.organization_id, account.id)
+            if project.created_by_id == account.id and org_role in {
+                "administrator",
+                "publisher",
+                "member",
+            }:
+                return project
+        if self._has_shared_update_group(session, project.id, account.id):
+            return project
+        if project.organization_id is not None and org_role == "administrator":
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=True
+            )
             return project
         raise HTTPException(403, "project edit permission required")
 
@@ -994,9 +1117,19 @@ class AppContext:
         share_password: str | None = None,
         *,
         commit: bool = True,
+        principal: AuthPrincipal,
+        request: Request,
     ) -> Project:
         group_ids = group_ids or []
-        self.validate_access_targets(session, account, visibility, organization_id, group_ids)
+        self.validate_access_targets(
+            session,
+            account,
+            visibility,
+            organization_id,
+            group_ids,
+            principal=principal,
+            request=request,
+        )
         document = parse_content(content, self.max_project_bytes)
         content_bytes = content.encode()
         title = title_from(document, filename)

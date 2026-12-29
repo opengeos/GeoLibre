@@ -1,6 +1,7 @@
 import { hasPathTraversal, type GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
+  findLoadedEntry,
   isAbsoluteLocalPath,
   isLoadedVectorLayer,
   isRestorableVectorPath,
@@ -92,11 +93,11 @@ export function setLayerWatchConfig(
  *
  * A single-layer file (the common case, and every GeoJSON) reloads
  * unconditionally. For a multi-layer file (e.g. a GPX with Waypoints/Tracks/
- * Routes) the entry is matched back to the layer by display name; unlike the
+ * Routes) the entry is matched back to the layer by {@link findLoadedEntry}; unlike the
  * once-on-reopen `restoreLocalFileLayers`, this backs the interactive Reload /
  * Watch actions, which can run *after* the user renamed the layer. Rather than
- * silently swapping in the wrong sub-layer's geometry when the name no longer
- * matches, this throws so the mismatch surfaces instead of corrupting the layer.
+ * silently swapping in the wrong sub-layer's geometry when there is no clear
+ * match, this throws so the mismatch surfaces instead of corrupting the layer.
  *
  * Note: `onLargeDataset` is intentionally omitted, so a large file materializes
  * without prompting. A prompt would be wrong for the automatic Watch path (it
@@ -107,7 +108,7 @@ export function setLayerWatchConfig(
  * @param layer - A layer for which {@link isLocalFileLayer} is true.
  * @returns The refreshed GeoJSON and its feature count.
  * @throws If the file yields no vector layers (moved, deleted, or now empty),
- *   or if a multi-layer file no longer has an entry matching the layer's name.
+ *   or if a multi-layer file has no entry that is clearly the layer's.
  */
 export async function reloadLocalFileLayer(
   layer: GeoLibreLayer,
@@ -131,13 +132,13 @@ export async function reloadLocalFileLayer(
 
   let match = loaded[0];
   if (loaded.length > 1) {
-    const named = loaded.find((entry) => entry.name === layer.name);
-    if (!named) {
+    const found = findLoadedEntry(loaded, layer);
+    if (!found) {
       throw new Error(
-        `Could not match "${layer.name}" to a layer in this file. Renaming a layer from a multi-layer file breaks its link to the source; re-add the file to reload it.`,
+        `Could not match "${layer.name}" to one layer in this file. The file has changed or the layer was renamed; re-add the file to reload it.`,
       );
     }
-    match = named;
+    match = found;
   }
 
   return { geojson: match.data, featureCount: match.data.features.length };

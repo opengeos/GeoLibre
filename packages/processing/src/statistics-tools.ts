@@ -164,6 +164,30 @@ function twoSidedP(z: number): number {
 }
 
 /**
+ * Relative spread of equal values that were computed in different ways: 0.3 and 0.1 + 0.2.
+ * It reaches 1 at about 5.6e14, so whole numbers up to there always stay different.
+ */
+const EQUAL_VALUES_TOLERANCE = 8 * Number.EPSILON;
+
+/**
+ * Whether the values are all equal, apart from a few rounding steps. True when
+ * there are none.
+ *
+ * Their variance does not tell: the mean of a hundred values of 0.1 is not 0.1
+ * but 0.09999999999999998, so each of them is one (tiny) standard deviation above
+ * it, and all of them come out as a hot spot.
+ */
+function allEqual(values: ArrayLike<number>): boolean {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] < min) min = values[i];
+    if (values[i] > max) max = values[i];
+  }
+  return max - min <= EQUAL_VALUES_TOLERANCE * Math.max(Math.abs(min), Math.abs(max));
+}
+
+/**
  * Area-weighted centroid of a polygon or multipolygon in lon/lat, holes
  * subtracted: the planar centroid GeoDa and PySAL use. Null when the area is
  * zero. Turf's `centroid` is the mean of the vertices, which a finely drawn
@@ -668,7 +692,7 @@ export const globalMoransITool: ProcessingAlgorithm = {
     const mean = sample.values.reduce((a, b) => a + b, 0) / n;
     const z = sample.values.map((v) => v - mean);
     const m2 = z.reduce((acc, zi) => acc + zi * zi, 0);
-    if (m2 === 0) {
+    if (allEqual(sample.values) || m2 === 0) {
       ctx.log("Error: the value field is constant; Moran's I is undefined.");
       return;
     }
@@ -773,7 +797,7 @@ export const localMoransITool: ProcessingAlgorithm = {
     const mean = sample.values.reduce((a, b) => a + b, 0) / n;
     const z = sample.values.map((v) => v - mean);
     const m2 = z.reduce((acc, zi) => acc + zi * zi, 0) / n;
-    if (m2 === 0) {
+    if (allEqual(sample.values) || m2 === 0) {
       ctx.log("Error: the value field is constant; LISA is undefined.");
       return;
     }
@@ -886,7 +910,7 @@ export const getisOrdTool: ProcessingAlgorithm = {
     const mean = x.reduce((a, b) => a + b, 0) / n;
     const variance = x.reduce((acc, v) => acc + (v - mean) ** 2, 0) / n;
     const s = Math.sqrt(variance);
-    if (s === 0) {
+    if (allEqual(x) || s === 0) {
       ctx.log("Error: the value field is constant; Gi* is undefined.");
       return;
     }
@@ -1349,6 +1373,51 @@ interface MannKendall {
 }
 
 /**
+ * Largest gap between two Gi* z-scores that still counts as equal. A cell that is
+ * just as hot in two steps gets the same z-score, but the sums behind it round
+ * differently when the other events lie in other cells. That noise stays below 1e-11
+ * in the largest cube. A wider gap would hide real rises next to one very large weight,
+ * which makes all z-scores close to each other.
+ */
+const Z_SCORE_TIE_TOLERANCE = 1e-11;
+
+/**
+ * The rank of each value, from 0. Values share a rank when they are at most
+ * `tolerance` (an absolute difference) above the lowest value with that rank.
+ */
+function denseRanks(values: number[], tolerance: number): number[] {
+  const order = values.map((_, index) => index).sort((a, b) => values[a] - values[b]);
+  const ranks = new Array<number>(values.length).fill(0);
+  let rank = 0;
+  let lowest = values[order[0]];
+  for (const index of order) {
+    if (values[index] - lowest > tolerance) {
+      rank++;
+      lowest = values[index];
+    }
+    ranks[index] = rank;
+  }
+  return ranks;
+}
+
+/**
+ * Sum of `term(value)` over the values, with Kahan's compensation. A plain sum
+ * loses a little with every addition: over a hundred thousand cells that is
+ * enough to move a Gi* z-score by more than {@link Z_SCORE_TIE_TOLERANCE}.
+ */
+function compensatedSum(values: ArrayLike<number>, term: (value: number) => number): number {
+  let sum = 0;
+  let lost = 0;
+  for (let i = 0; i < values.length; i++) {
+    const next = term(values[i]) - lost;
+    const total = sum + next;
+    lost = total - sum - next;
+    sum = total;
+  }
+  return sum;
+}
+
+/**
  * Mann-Kendall trend test on an ordered series, with the standard tie
  * correction to the variance of S and the continuity correction on Z. Returns
  * S, Kendall's tau (S over the number of pairs), the normal Z, and its
@@ -1694,6 +1763,11 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
 
     // Aggregate events into the cube: cube[step][cell] = summed count/weight.
     const cube: Float64Array[] = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    // How far rounding can put each of these totals from the true one.
+    const rounding: Float64Array[] = Array.from(
+      { length: timeSteps },
+      () => new Float64Array(nCells),
+    );
     const cellTotal = new Float64Array(nCells);
     // Presence is tracked separately from the summed weight: with a signed
     // weight field (a delta, an anomaly) a cell's events can sum to zero or a
@@ -1705,23 +1779,43 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       const row = Math.min(rows - 1, Math.max(0, Math.floor((e.lat - minLat) / cellLat)));
       const cell = row * cols + col;
       const step = Math.min(timeSteps - 1, Math.max(0, Math.floor((e.time - minTime) / stepMs)));
-      cube[step][cell] += e.weight;
+      const before = cube[step][cell];
+      const after = before + e.weight;
+      cube[step][cell] = after;
+      // A weight is rounded when it is read, and a sum when it is stored, except that
+      // adding to 0 is exact. Each step is off by at most half a unit in the last place.
+      const rounded = Math.abs(e.weight) + (before === 0 ? 0 : Math.abs(after));
+      rounding[step][cell] += (Number.EPSILON / 2) * rounded;
       cellTotal[cell] += e.weight;
       cellHasEvent[cell] = 1;
     }
 
     // Queen-contiguity neighbor offsets on the fishnet (self added in the loop).
     const gi = Array.from({ length: timeSteps }, () => new Float64Array(nCells));
+    // How far the rounding of the totals can move the z-scores of a cell.
+    const zRounding = new Float64Array(nCells);
     for (let s = 0; s < timeSteps; s++) {
       const slice = cube[s];
+      // Constant slice (e.g. all empty) → z = 0 everywhere. It is constant when one
+      // number is within the rounding of every total.
+      let low = -Infinity;
+      let high = Infinity;
+      let largest = 0;
+      for (let i = 0; i < nCells; i++) {
+        largest = Math.max(largest, rounding[s][i]);
+        low = Math.max(low, slice[i] - rounding[s][i]);
+        high = Math.min(high, slice[i] + rounding[s][i]);
+      }
+      if (low <= high) continue;
+      // Gi* doesn't change when all values shift by the same number. Around 0 the sums
+      // below lose nothing when the values are large and close together. The subtraction
+      // itself rounds by a share of the range of the values, which is far below a tie.
+      const shift = slice[0];
+      for (let i = 0; i < nCells; i++) slice[i] -= shift;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
-      let sum = 0;
-      for (let i = 0; i < nCells; i++) sum += slice[i];
-      const mean = sum / nCells;
-      let sq = 0;
-      for (let i = 0; i < nCells; i++) sq += (slice[i] - mean) ** 2;
-      const std = Math.sqrt(sq / nCells);
-      if (std === 0) continue; // constant slice (e.g. all empty) → z = 0 everywhere
+      const mean = compensatedSum(slice, (value) => value) / nCells;
+      const std = Math.sqrt(compensatedSum(slice, (value) => (value - mean) ** 2) / nCells);
+      if (std === 0) continue; // the squares of tiny weights can underflow to 0
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < cols; col++) {
           const i = row * cols + col;
@@ -1738,7 +1832,13 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
             }
           }
           const denom = std * Math.sqrt((nCells * w - w * w) / (nCells - 1));
-          gi[s][i] = denom > 0 ? (localSum - mean * w) / denom : 0;
+          if (!(denom > 0)) continue;
+          const z = (localSum - mean * w) / denom;
+          gi[s][i] = z;
+          // The local sum and the mean of w cells can each be off by w times the largest
+          // rounding, and the standard deviation by that rounding.
+          const error = (2 * w * largest) / denom + (Math.abs(z) * largest) / std;
+          zRounding[i] = Math.max(zRounding[i], error);
         }
       }
     }
@@ -1753,7 +1853,9 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
         if (!cellHasEvent[i]) continue;
         const zSeries: number[] = [];
         for (let s = 0; s < timeSteps; s++) zSeries.push(gi[s][i]);
-        const mk = mannKendall(zSeries);
+        // Both of two z-scores can be off.
+        const tolerance = Math.max(Z_SCORE_TIE_TOLERANCE, 2 * zRounding[i]);
+        const mk = mannKendall(denseRanks(zSeries, tolerance));
         const { pattern, bin } = emergingPattern(zSeries, crit, mk, alpha);
         patternCounts.set(pattern, (patternCounts.get(pattern) ?? 0) + 1);
         const cellWest = minLon + col * cellLon;
@@ -1905,7 +2007,7 @@ export function normalizeFieldValues(
     const variance = present.reduce((acc, value) => acc + (value - mean) ** 2, 0) / n;
     const sd = Math.sqrt(variance);
     normalized =
-      sd === 0
+      allEqual(present) || sd === 0
         ? values.map((value) => (value === null ? null : 0.5))
         : values.map((value) => (value === null ? null : normalCdf((value - mean) / sd)));
   } else {
@@ -1919,10 +2021,9 @@ export function normalizeFieldValues(
       if (value < min) min = value;
       if (value > max) max = value;
     }
-    normalized =
-      max === min
-        ? values.map((value) => (value === null ? null : 0.5))
-        : values.map((value) => (value === null ? null : (value - min) / (max - min)));
+    normalized = allEqual(present)
+      ? values.map((value) => (value === null ? null : 0.5))
+      : values.map((value) => (value === null ? null : (value - min) / (max - min)));
   }
   if (direction === "lower") {
     return normalized.map((value) => (value === null ? null : 1 - value));

@@ -47,6 +47,7 @@ export {
   isLoadedImageOverlay,
   isLoadedKmlSuperOverlay,
   isLoadedModel,
+  findLoadedEntry,
   isLoadedVectorLayer,
   type LoadedVectorLayer,
   type LoadedImageOverlay,

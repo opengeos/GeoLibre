@@ -57,12 +57,21 @@ export function hasCredential(href: string): boolean {
     return true;
   }
   if (url.username || url.password) return true;
-  return [...url.searchParams.keys()].some((name) => {
-    const lower = name.toLowerCase();
-    return (
-      CREDENTIAL_PARAMETERS.has(lower) || lower.startsWith("x-amz-") || lower.startsWith("x-goog-")
-    );
-  });
+  return [...url.searchParams.keys()].some(isCredentialName);
+}
+
+/**
+ * Whether a parameter name carries a credential: a signature, token or key, or one of the AWS and
+ * Google signing parameters.
+ *
+ * @param name - A query parameter or request member name.
+ * @returns True when a value under that name would be a secret.
+ */
+export function isCredentialName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    CREDENTIAL_PARAMETERS.has(lower) || lower.startsWith("x-amz-") || lower.startsWith("x-goog-")
+  );
 }
 
 /** A closed rectangle ring, counterclockwise. */

@@ -93,15 +93,16 @@ export function parseGpxTextLayers(text: string, path: string): LoadedVectorLaye
   const result = parseGpxLayer(text);
   const baseName = pathWithoutExtension(browserSafeFileName(path)) || "GPX";
   return [
-    { data: result.waypoints, label: "Waypoints" },
-    { data: result.tracks, label: "Tracks" },
-    { data: result.routes, label: "Routes" },
+    { data: result.waypoints, label: "Waypoints", sourceEntry: "gpx:waypoints" },
+    { data: result.tracks, label: "Tracks", sourceEntry: "gpx:tracks" },
+    { data: result.routes, label: "Routes", sourceEntry: "gpx:routes" },
   ]
     .filter((layer) => layer.data.features.length > 0)
-    .map((layer) => ({
+    .map((layer, _index, { length }) => ({
       data: layer.data,
       name: `${baseName} ${layer.label}`,
       path,
+      ...(length > 1 ? { sourceEntry: layer.sourceEntry } : {}),
     }));
 }
 

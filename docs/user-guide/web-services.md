@@ -298,6 +298,12 @@ A general-purpose [STAC](https://stacspec.org/) browser that works with any STAC
 - **Add an asset** to the map. GeoTIFF/COG, GeoJSON, GeoParquet, PMTiles, and Zarr (including Icechunk repositories) are supported; unsupported assets say so rather than failing silently.
 - **Raster rendering options** — bands, colormap, min/max, and NoData — apply to assets added after you change them. The COG rendering engine picker is global: it applies to every raster on the map, including ones already added.
 - Search-result footprints are drawn as their own layer, and each item can be zoomed to, added, or downloaded.
+- **Export script** (in the results bar, once a search has returned results, for a STAC API) saves the search the panel describes as a Python script, a Jupyter notebook, an R script (httr2), a Rust program (ureq), or a bash script (curl) that makes the same request without GeoLibre.
+  - **What it holds:** the request body the panel sends: the collections, dates, area, cloud limit, sort, page size and any extra parameters. Every kind posts the same body, so any extra parameter is carried.
+  - **Which search:** the one that produced the results on screen, in the form the server answered. It reads the first page, not the pages added with **Load more**. It does not repeat the filtering and ordering the panel does after a server refuses the cloud limit or the sort, so the script's items can differ.
+  - **No logins:** a catalog address, or an additional parameter whose name looks like a password, token or key, is refused. The check reads names at any depth, not values, and covers the catalog address, its query string and fragment, and the request body, not the path, so do not type a secret under another name or put a token in a path.
+  - **When it is refused:** a static catalog has no search to write, and a catalog that only answered as a GET request is refused.
+  - **Downloads:** the Python script and notebook use only the standard library, so nothing is installed. Set `ASSETS` in them to download those assets on a thread pool of the size in the panel's **Parallel downloads** box. A Planetary Computer search signs the Azure blob assets it downloads, as the panel does.
 
 ![The STAC Catalogs panel connected to Earth Search, with a Sentinel-2 true-color scene added over New Orleans](https://assets.geolibre.app/images/web-services-stac-catalogs.webp)
 

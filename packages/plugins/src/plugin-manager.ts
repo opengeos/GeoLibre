@@ -1162,6 +1162,13 @@ export class PluginManager {
       resetMissingSettings?: boolean;
       mapReplaced?: boolean;
       /**
+       * This project was already restored onto this map, and only the map style
+       * was reloaded (a basemap change). Active plugins stay on, where they are,
+       * and are given their live state again, which some need to redraw what the
+       * style dropped: `state` can be older, or have nothing for them.
+       */
+      styleReloaded?: boolean;
+      /**
        * Plugins switched on or off in this project since `state` was saved.
        * Each stays as it is now, whatever `state` says, except one that was
        * still loading when the map was replaced or changed its engine under it.
@@ -1283,6 +1290,16 @@ export class PluginManager {
       if (group) exclusiveTargets.set(group, id);
       targetActive.add(id);
     }
+    if (options.styleReloaded) {
+      // A plugin can be on without the store listing it yet, such as one that
+      // another plugin activated.
+      for (const id of this.active) {
+        const group = this.plugins.get(id)?.exclusiveGroup;
+        const stored = group ? exclusiveTargets.get(group) : undefined;
+        if (stored) targetActive.delete(stored);
+        targetActive.add(id);
+      }
+    }
     let changed = false;
 
     // Plugins pop their control panel open when activated so a user who just
@@ -1368,8 +1385,11 @@ export class PluginManager {
       // One scoped app per plugin so any menu it (re)registers from
       // setMapControlPosition/applyProjectState is owner-tagged correctly.
       const scopedApp = scopeForRestore(id);
+      const keepLive = Boolean(options.styleReloaded) && this.active.has(id);
       const defaultPosition = this.defaultMapControlPositions.get(id);
-      const targetPosition = state?.mapControlPositions[id] ?? defaultPosition;
+      const targetPosition = keepLive
+        ? undefined
+        : (state?.mapControlPositions[id] ?? defaultPosition);
       if (targetPosition && plugin.setMapControlPosition) {
         try {
           const currentPosition = plugin.getMapControlPosition?.();
@@ -1386,18 +1406,22 @@ export class PluginManager {
       // project resets can opt into clearing cached state for every plugin,
       // and a plugin whose state is project data (not a preference) opts into
       // being cleared by any load that does not carry it.
+      // A style reload hands every live plugin its state, stored or not: a line
+      // drawn since the last save has to be drawn again on the new style too.
       const hasSetting =
         Boolean(state?.settings) && Object.prototype.hasOwnProperty.call(state?.settings, id);
       if (
         plugin.applyProjectState &&
-        (hasSetting || options.resetMissingSettings || plugin.clearsStateOnProjectLoad)
+        (keepLive || hasSetting || options.resetMissingSettings || plugin.clearsStateOnProjectLoad)
       ) {
         try {
-          const updated = plugin.applyProjectState(
-            scopedApp,
-            hasSetting ? state?.settings[id] : undefined,
-          );
-          if (updated !== false) changed = true;
+          const stored = hasSetting ? state?.settings[id] : undefined;
+          const next = keepLive ? plugin.getProjectState?.() : stored;
+          // Nothing to give back to a live plugin: `undefined` would clear it.
+          if (!keepLive || next !== undefined) {
+            const updated = plugin.applyProjectState(scopedApp, next);
+            if (updated !== false) changed = true;
+          }
         } catch (error) {
           console.warn(`[GeoLibre] Plugin '${id}' threw while restoring project state.`, error);
         }
