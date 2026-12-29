@@ -159,6 +159,26 @@ describe("value formatting", () => {
     );
   });
 
+  it("shows a plain day as that day in every time zone", () => {
+    const originalTimeZone = process.env.TZ;
+    const format = (value: string, dateFormat: "date" | "time" | "year" | "iso") =>
+      formatPopupValue(value, { kind: "date", format: { dateFormat } }, { locale: "en-US" });
+    try {
+      process.env.TZ = "Pacific/Honolulu";
+      assert.equal(format("2024-01-01", "date"), "1/1/2024");
+      assert.equal(format("2024-01-01", "year"), "2024");
+      assert.equal(format("2024-01-01", "iso"), "2024-01-01T00:00:00.000Z");
+      // Samoa skipped this day, and Chile skipped this midnight.
+      process.env.TZ = "Pacific/Apia";
+      assert.equal(format("2011-12-30", "date"), "12/30/2011");
+      process.env.TZ = "America/Santiago";
+      assert.match(format("2024-09-08", "time"), /^12:00:00\sAM$/);
+    } finally {
+      if (originalTimeZone === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTimeZone;
+    }
+  });
+
   it("falls back to the raw text when a date field does not parse", () => {
     assert.equal(
       formatPopupValue("not a date", {
