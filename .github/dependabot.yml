@@ -31,6 +31,7 @@ updates:
       # `@developmentseed/deck.gl-raster`, `@developmentseed/deck.gl-geotiff` and
       # `maplibre-gl-raster`, which still require deck.gl 9. Once those support
       # deck.gl 10, remove these three entries and migrate in one PR.
+      # Those packages are not held, so their own update PRs show when to do it.
       - dependency-name: "@deck.gl/*"
         update-types:
           - version-update:semver-major
