@@ -66,11 +66,11 @@
     "geographiclib-geodesic": "^2.2.0",
     "uuid": "^14.0.3",
     "zundo": "^2.3.0",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",
-    "tsdown": "^0.23.11",
+    "tsdown": "^0.23.12",
     "typescript": "^7.1.2"
   }
 }
