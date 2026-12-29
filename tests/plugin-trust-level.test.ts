@@ -9,13 +9,19 @@ import {
   sandboxForcedByPolicy,
 } from "../apps/geolibre-desktop/src/lib/plugin-trust-level";
 import type { DeploymentPolicy } from "../apps/geolibre-desktop/src/lib/deployment-policy";
+import type { GeoLibreExternalPluginManifest } from "../packages/plugins/src/types";
 
 const ENFORCED: DeploymentPolicy = {
   version: 1,
   plugins: { requireSandboxForUntrusted: true },
 };
 const RELAXED: DeploymentPolicy = { version: 1, plugins: { sideload: false } };
-const HOST_MANIFEST = { id: "demo", name: "Demo", version: "1.0.0", entry: "entry.js" };
+const HOST_MANIFEST: GeoLibreExternalPluginManifest = {
+  id: "demo",
+  name: "Demo",
+  version: "1.0.0",
+  entry: "entry.js",
+};
 
 describe("classifyPluginTrust", () => {
   it("classes bundled drop-ins as first-party, reviewed registry installs as registry-reviewed, the rest as unsigned", () => {

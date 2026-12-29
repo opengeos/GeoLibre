@@ -63,7 +63,7 @@ export interface PluginRegistryEntry {
    * `none` when the entry has no signature or no hash to sign, `unknown-key`
    * when no trusted key matches the signature's key id.
    */
-  publisherSignature: "verified" | "invalid" | "unknown-key" | "unsupported" | "none";
+  publisherSignature?: "verified" | "invalid" | "unknown-key" | "unsupported" | "none";
   /**
    * The registry vouches for this plugin running in the host runtime even when
    * `plugins.requireSandboxForUntrusted` is on. Only `true`
