@@ -172,6 +172,20 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  it("keeps the raster layer controls of the Style panel out of the first view", () => {
+    const graph = firstViewGraph().map((file) => path.relative(root, file));
+    const panels = "apps/geolibre-desktop/src/components/panels";
+    assert.ok(graph.includes(`${panels}/StylePanel.tsx`));
+    for (const file of [
+      "style-panel/RasterStylePanel.tsx",
+      "style-panel/RasterShaderSection.tsx",
+      "RasterSymbologySection.tsx",
+    ]) {
+      assert.ok(existsSync(path.join(root, panels, file)), `${file} moved`);
+      assert.ok(!graph.includes(`${panels}/${file}`), `${file} is in the first view`);
+    }
+  });
+
   it("keeps the Story Map editor out of the boot import graph", () => {
     const dialogs = read(
       "apps/geolibre-desktop/src/components/layout/desktop-shell/DesktopShellDialogs.tsx",
