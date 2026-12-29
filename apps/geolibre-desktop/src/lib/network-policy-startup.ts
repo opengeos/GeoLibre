@@ -6,8 +6,8 @@
  * transform, the service worker and a runtime CSP.
  */
 import { setMapRequestFilter } from "@geolibre/map";
-import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
-import { getDeploymentPolicy, subscribeDeploymentPolicy } from "../deployment-env";
+import { useDesktopSettingsStore } from "../hooks/useDesktopSettings";
+import { getDeploymentPolicy, subscribeDeploymentPolicy } from "./deployment-env";
 import { aiProviderPolicyFromDeployment, setAiProviderPolicySource } from "./ai-provider-policy";
 import {
   bridgeNetworkPolicyToServiceWorker,

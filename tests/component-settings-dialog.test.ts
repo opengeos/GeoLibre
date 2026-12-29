@@ -70,6 +70,7 @@ const SECTION_TITLE_KEYS: Record<Section, string> = {
   interface: "settings.interface.title",
   geocoding: "settings.geocoding.title",
   ai: "settings.ai.title",
+  network: "settings.network.title",
   cloudStorage: "settings.cloudStorage.title",
   environment: "settings.env.tokenTitle",
   startup: "settings.startup.title",

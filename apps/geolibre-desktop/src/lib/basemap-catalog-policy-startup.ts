@@ -5,7 +5,7 @@
  * current inputs whenever it builds its catalog.
  */
 import { setBasemapCatalogPolicyInputs } from "@geolibre/plugins/basemap-catalog-policy";
-import { getDeploymentPolicy, subscribeDeploymentPolicy } from "../deployment-env";
+import { getDeploymentPolicy, subscribeDeploymentPolicy } from "./deployment-env";
 import { isStrictOffline, subscribeNetworkPolicy } from "./network-policy";
 
 export function syncBasemapCatalogPolicy(): void {
