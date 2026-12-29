@@ -173,7 +173,7 @@
     "cesium": "^1.148.1",
     "cog-tiler-wasm": "^0.6.3",
     "copc": "^0.0.9",
-    "fast-xml-parser": "^5.12.1",
+    "fast-xml-parser": "^5.12.2",
     "geotiff": "^3.0.5",
     "geotiff-geokeys-to-proj4": "^2026.12.12",
     "icechunk-js": "^0.7.1",
@@ -193,7 +193,7 @@
     "@types/geojson": "^7946.0.16",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "tsdown": "^0.23.11",
+    "tsdown": "^0.23.12",
     "typescript": "^7.1.2"
   },
   "peerDependencies": {

@@ -86,11 +86,11 @@
     "fflate": "^0.8.4",
     "happy-dom": "^21.0.4",
     "linkedom": "^0.18.15",
-    "oxlint": "1.98.0",
+    "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.1.2000",
     "terrio-crs": "0.5.0",
     "tsx": "^4.23.16",
-    "typescript-eslint": "^8.76.0"
+    "typescript-eslint": "^8.77.0"
   },
   "overrides": {
     "@deck.gl/geo-layers": {
@@ -127,7 +127,7 @@
     "texture-compressor": {
       "image-size": "^2.0.4"
     },
-    "three": "^0.187.0",
+    "three": "^0.188.0",
     "uuid": "^14.0.0",
     "workbox-build": {
       "glob": "^14.0.4"
