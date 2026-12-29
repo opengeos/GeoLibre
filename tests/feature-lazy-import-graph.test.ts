@@ -161,6 +161,17 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  it("keeps the Browser and Comments dock panels out of the first view", () => {
+    // They mount through a portal in RightDockPortals, not a LazyDialogMount.
+    const graph = firstViewGraph().map((file) => path.relative(root, file));
+    const components = "apps/geolibre-desktop/src/components";
+    assert.ok(graph.includes(`${components}/layout/RightDockPortals.tsx`));
+    for (const panel of ["panels/BrowserPanel.tsx", "comments/CommentsPanel.tsx"]) {
+      assert.ok(existsSync(path.join(root, components, panel)), `${panel} moved`);
+      assert.ok(!graph.includes(`${components}/${panel}`), `${panel} is in the first view`);
+    }
+  });
+
   it("keeps the Story Map editor out of the boot import graph", () => {
     const dialogs = read(
       "apps/geolibre-desktop/src/components/layout/desktop-shell/DesktopShellDialogs.tsx",
