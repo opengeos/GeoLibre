@@ -573,14 +573,14 @@ export async function upgradeExternalPlugin(
   await ensurePluginBlocklistLoaded();
   const policy = getDeploymentPolicy();
   const bundledManifestUrls = bundledPluginManifestUrls();
-  const registryManifestUrls = await registryManifestUrlsForPolicy(
+  const registryUrls = await registryManifestUrlsForPolicy(
     policy,
     [manifestUrl],
     bundledManifestUrls,
   );
   const source = bundledManifestUrls.includes(manifestUrl)
     ? "bundled"
-    : registryManifestUrls.includes(manifestUrl)
+    : registryUrls.registry.includes(manifestUrl)
       ? "registry"
       : "manifest-url";
   await reloadExternalUrlPlugin(manager, manifestUrl, createAppAPI(mapControllerRef), {
@@ -588,6 +588,7 @@ export async function upgradeExternalPlugin(
     source,
     expectedVersion,
     expectedHash,
+    trustedHost: registryUrls.trustedHost.includes(manifestUrl),
   });
   // A held-back bundle that just loaded is no longer a failure.
   if (externalPluginHeldBack.has(manifestUrl) || externalPluginLoadIssues.has(manifestUrl)) {
@@ -1129,31 +1130,50 @@ export function bundledPluginManifestUrls(): string[] {
   );
 }
 
+/** Installed manifest URLs the deployment registry recognises, by what the entry vouches for. */
+interface RegistryUrlClassification {
+  /** Entries policy allows, whatever they carry. */
+  registry: string[];
+  /** Allowed entries with a reviewed `bundleSha256` (trust level `registry-reviewed`). */
+  reviewed: string[];
+  /** Allowed entries with `trustedHost: true` (host runtime kept under the sandbox policy). */
+  trustedHost: string[];
+}
+
+const NO_REGISTRY_URLS: RegistryUrlClassification = { registry: [], reviewed: [], trustedHost: [] };
+
 /**
  * Installed URL settings do not retain their marketplace origin. Under a
  * no-sideload policy, reclassify them against the current registry rather than
- * treating a past user trust decision as deployment approval. Bundled URLs
- * need no registry lookup; a failed lookup leaves all other URLs unapproved.
+ * treating a past user trust decision as deployment approval; under
+ * `requireSandboxForUntrusted` the same lookup tells registry-reviewed plugins
+ * from hand-typed URLs (GS-013). Bundled URLs need no registry lookup; a failed
+ * lookup leaves all other URLs unapproved (and, under the sandbox policy,
+ * sandboxed).
  */
 async function registryManifestUrlsForPolicy(
   policy: DeploymentPolicy | null,
   manifestUrls: readonly string[],
   bundledManifestUrls: readonly string[],
-): Promise<string[]> {
-  if (
-    policy?.plugins?.sideload !== false ||
-    !manifestUrls.some((url) => !bundledManifestUrls.includes(url))
-  ) {
-    return [];
+): Promise<RegistryUrlClassification> {
+  const needsRegistry =
+    policy?.plugins?.sideload === false || policy?.plugins?.requireSandboxForUntrusted === true;
+  if (!needsRegistry || !manifestUrls.some((url) => !bundledManifestUrls.includes(url))) {
+    return NO_REGISTRY_URLS;
   }
   try {
     const registry = await fetchPluginRegistryShared();
-    return registry.entries
-      .filter((entry) => evaluatePlugin(entry.id, "registry", policy).allowed)
-      .map((entry) => entry.manifestUrl);
+    const allowed = registry.entries.filter(
+      (entry) => evaluatePlugin(entry.id, "registry", policy).allowed,
+    );
+    return {
+      registry: allowed.map((entry) => entry.manifestUrl),
+      reviewed: allowed.filter((entry) => entry.bundleSha256).map((entry) => entry.manifestUrl),
+      trustedHost: allowed.filter((entry) => entry.trustedHost).map((entry) => entry.manifestUrl),
+    };
   } catch (error) {
     console.warn("Could not classify installed plugins against the deployment registry.", error);
-    return [];
+    return NO_REGISTRY_URLS;
   }
 }
 
@@ -1208,11 +1228,12 @@ async function runEnsureExternalPluginsLoadedWithSettings(
       bundledManifestUrls,
       desktopSettings.pluginManifestUrls,
     );
-    const registryManifestUrls = await registryManifestUrlsForPolicy(
+    const registryUrls = await registryManifestUrlsForPolicy(
       policy,
       desktopSettings.pluginManifestUrls,
       bundledManifestUrls,
     );
+    const registryManifestUrls = registryUrls.registry;
     if (scanAbort.signal.aborted) return;
     const eligibleManifestUrls =
       policy?.plugins?.sideload === false
@@ -1281,6 +1302,8 @@ async function runEnsureExternalPluginsLoadedWithSettings(
             bundledManifestUrls,
             policy,
             registryManifestUrls,
+            registryReviewedManifestUrls: registryUrls.reviewed,
+            registryTrustedHostManifestUrls: registryUrls.trustedHost,
             configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
             signal: scanAbort.signal,
           },

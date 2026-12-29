@@ -131,6 +131,10 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
         "defaultActive": "ids",
         "openPanel": "nonblank",
         "fileAccess": "file_access",
+        "registrySigningKeys": "signing_keys",
+        "publisherKeys": "signing_keys",
+        "requireBundleHash": "bool",
+        "requirePublisherSignature": "bool",
     },
     "services": {"builtins": "bool", "catalog": "catalog"},
     "layerLibrary": {"url": "nonblank"},
@@ -186,6 +190,12 @@ DATABASE_HOST_PATTERN_STR = (
 )
 DATABASE_HOST_PATTERN = re.compile(DATABASE_HOST_PATTERN_STR)
 
+# Registry / publisher signing keys (plugins.registrySigningKeys, plugins.publisherKeys);
+# same rules as $defs/signingKey in the schema and readSigningKeys in deployment-policy.ts.
+SIGNING_KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+SIGNING_PUBLIC_KEY_PATTERN = re.compile(r"^[A-Za-z0-9+/_-]{43}=?$")
+SIGNING_KEYS_MAX = 32
+SIGNING_KEY_KEYS = ("keyId", "alg", "publicKey")
 # Section -> {field: value kind} for group deployment policies (server-assigned).
 FIELD_KINDS: dict[str, dict[str, str]] = {
     **CONTAINER_FIELD_KINDS,
@@ -624,6 +634,37 @@ def validate_deployment_policy(
             out.append(item)
         return out
 
+    def validate_signing_keys(path: str, value: Any) -> list[dict[str, str]]:
+        """Ed25519 public keys for registry or publisher signatures."""
+        if not isinstance(value, list):
+            fail(path, "must be a list of signing keys")
+        if len(value) > SIGNING_KEYS_MAX:
+            fail(path, f"must have at most {SIGNING_KEYS_MAX} entries")
+        seen: set[str] = set()
+        out: list[dict[str, str]] = []
+        for index, item in enumerate(value):
+            here = f"{path}[{index}]"
+            if not isinstance(item, Mapping):
+                fail(here, "must be an object with keyId and publicKey")
+            for key in item:
+                if key not in SIGNING_KEY_KEYS:
+                    fail(f"{here}.{key}", "is not a known key")
+            key_id = item.get("keyId")
+            if not isinstance(key_id, str) or not SIGNING_KEY_ID_PATTERN.fullmatch(key_id):
+                fail(f"{here}.keyId", "must be 1-64 letters, digits, '.', '_' or '-'")
+            if key_id in seen:
+                fail(f"{here}.keyId", "is a duplicate")
+            seen.add(key_id)
+            if item.get("alg", "ed25519") != "ed25519":
+                fail(f"{here}.alg", 'must be "ed25519"')
+            public_key = item.get("publicKey")
+            if not isinstance(public_key, str) or not SIGNING_PUBLIC_KEY_PATTERN.fullmatch(
+                public_key
+            ):
+                fail(f"{here}.publicKey", "must be a base64 32-byte Ed25519 public key")
+            out.append({"keyId": key_id, "alg": "ed25519", "publicKey": public_key})
+        return out
+
     def validate_file_access(path: str, value: Any) -> dict[str, list[str]]:
         if not isinstance(value, Mapping):
             fail(path, "must be an object")
@@ -676,6 +717,8 @@ def validate_deployment_policy(
             return validate_database_hosts(path, value)
         if kind == "ai_providers":
             return validate_ai_providers(path, value)
+        if kind == "signing_keys":
+            return validate_signing_keys(path, value)
         if kind == "appname":
             if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
                 fail(path, "must be a nonblank string")

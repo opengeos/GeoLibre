@@ -751,5 +751,24 @@
     "parser": {
       "dropped": ["network"]
     }
+  },
+  "plugins-signing-key-invalid": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "plugins": {
+        "registrySigningKeys": [
+          {
+            "keyId": "k1",
+            "publicKey": "short"
+          }
+        ]
+      }
+    },
+    "container": "plugins.registrySigningKeys[0].publicKey must be a base64 32-byte Ed25519 public key",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["plugins"]
+    }
   }
 }

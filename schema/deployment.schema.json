@@ -166,6 +166,11 @@
           "type": "boolean",
           "default": false,
           "description": "Registry entries need a valid publisher signature from publisherKeys before they can be installed."
+        },
+        "requireSandboxForUntrusted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run external plugins that nothing vouches for (zip, directory, hand-typed manifest URL, registry entries without trustedHost) in the capability sandbox with no capabilities, whatever runtime their manifest asks for. Bundled drop-ins are never affected."
         }
       }
     },

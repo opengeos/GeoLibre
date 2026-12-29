@@ -3,6 +3,7 @@ import type {
   GeoLibreExternalPluginManifest,
   GeoLibrePlugin,
   GeoLibrePluginCapability,
+  GeoLibrePluginRuntimeMode,
   PluginManager,
 } from "@geolibre/plugins";
 import {
@@ -55,6 +56,7 @@ import {
   createSandboxedExternalPlugin,
   resolvePluginRuntimeMode,
 } from "./sandboxed-plugin-runtime";
+import { buildPluginTrustRecord, type PluginTrustRecord } from "./plugin-trust-level";
 import { isTauri } from "./tauri-io";
 import type { DeploymentPolicy } from "./deployment-policy";
 import { getDeploymentPolicy } from "./deployment-env";
@@ -137,6 +139,61 @@ export interface ExternalPluginLoadResult {
 // plugins until the app restarts.
 const externallyLoadedPluginSources = new Map<string, string>();
 
+// Trust level and runtime of every loaded external plugin, by id (GeoStudio
+// GS-013, SEC-01). Replaced as a whole on each change so React external-store
+// subscribers see a new snapshot.
+let externalPluginTrustRecords: ReadonlyMap<string, PluginTrustRecord> = new Map();
+const externalPluginTrustListeners = new Set<() => void>();
+
+/** Trust level and runtime of the loaded external plugins, keyed by plugin id. */
+export function getExternalPluginTrustRecords(): ReadonlyMap<string, PluginTrustRecord> {
+  return externalPluginTrustRecords;
+}
+
+export function subscribeToExternalPluginTrust(listener: () => void): () => void {
+  externalPluginTrustListeners.add(listener);
+  return () => externalPluginTrustListeners.delete(listener);
+}
+
+function notifyExternalPluginTrust(): void {
+  for (const listener of externalPluginTrustListeners) listener();
+}
+
+/** Remember how a plugin was classed and where it runs; the loader calls this once it imports. */
+export function recordExternalPluginTrust(record: PluginTrustRecord): void {
+  const next = new Map(externalPluginTrustRecords);
+  next.set(record.pluginId, record);
+  externalPluginTrustRecords = next;
+  notifyExternalPluginTrust();
+}
+
+/** Drop a plugin's trust record once it is unregistered. */
+export function forgetExternalPluginTrust(pluginId: string): void {
+  if (!externalPluginTrustRecords.has(pluginId)) return;
+  const next = new Map(externalPluginTrustRecords);
+  next.delete(pluginId);
+  externalPluginTrustRecords = next;
+  notifyExternalPluginTrust();
+}
+
+/**
+ * The runtime a loaded plugin actually runs in: the recorded, policy-adjusted
+ * one, or the manifest's own answer before any record exists.
+ */
+function loadedPluginRuntime(manifest: GeoLibreExternalPluginManifest): GeoLibrePluginRuntimeMode {
+  return externalPluginTrustRecords.get(manifest.id)?.runtime ?? resolvePluginRuntimeMode(manifest);
+}
+
+/** What vouches for a bundle, so the import can class it and apply the sandbox policy. */
+interface ImportTrustOptions {
+  source: PluginSource;
+  policy: DeploymentPolicy | null;
+  /** The registry lists a reviewed `bundleSha256` for this plugin. */
+  reviewedHash?: boolean;
+  /** The registry entry carries `trustedHost: true`. */
+  trustedHost?: boolean;
+}
+
 // External plugin ids whose `defaultActive` mark was applied from the active
 // deployment policy (as opposed to a bundled manifest's own `activeByDefault`),
 // so dynamic policy switches can cleanly clear stale policy defaults.
@@ -212,6 +269,10 @@ export async function loadExternalPlugins(
     policy?: DeploymentPolicy | null;
     /** URLs recognized by the configured registry, not arbitrary installed URLs. */
     registryManifestUrls?: readonly string[];
+    /** Registry URLs whose entry carries a reviewed `bundleSha256` (trust level `registry-reviewed`). */
+    registryReviewedManifestUrls?: readonly string[];
+    /** Registry URLs whose entry carries `trustedHost: true` (host runtime kept under the sandbox policy). */
+    registryTrustedHostManifestUrls?: readonly string[];
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
     /** Override host plugin API version for compatibility checks (defaults to resolveHostPluginApiVersion()). */
@@ -236,6 +297,8 @@ export async function loadExternalPlugins(
     }
   }
   const registryUrls = new Set(options.registryManifestUrls ?? []);
+  const registryReviewedUrls = new Set(options.registryReviewedManifestUrls ?? []);
+  const registryTrustedHostUrls = new Set(options.registryTrustedHostManifestUrls ?? []);
   const urlSource = (url: string): PluginSource =>
     bundledUrls.has(url) ? "bundled" : registryUrls.has(url) ? "registry" : "manifest-url";
   // The filesystem scan (Tauri IPC + disk), the manifest URL fetches (network),
@@ -330,6 +393,14 @@ export async function loadExternalPlugins(
         bundle,
         manager,
         resolveHostPluginApiVersion(options.hostApiVersion),
+        {
+          source,
+          policy,
+          reviewedHash:
+            bundle.sourceUrl !== undefined && registryReviewedUrls.has(bundle.sourceUrl),
+          trustedHost:
+            bundle.sourceUrl !== undefined && registryTrustedHostUrls.has(bundle.sourceUrl),
+        },
       );
       if (options.signal?.aborted) break;
       apiIncompatiblePluginIdsBySource.delete(bundle.sourceUrl ?? bundle.archiveName);
@@ -353,7 +424,7 @@ export async function loadExternalPlugins(
       // Inject the style only after registration succeeds, and only for legacy
       // host-context plugins; sandboxed worker/iframe plugins must not inject
       // arbitrary CSS into the host document.
-      if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
+      if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
         injectExternalPluginStyle(bundle.manifest.id, bundle.styleSource);
       }
       loadedPluginIds.push(plugin.id);
@@ -678,6 +749,7 @@ async function importExternalPlugin(
   bundle: ExternalPluginBundle,
   manager?: PluginManager,
   hostApiVersion: string = resolveHostPluginApiVersion(),
+  trust: ImportTrustOptions = { source: "manifest-url", policy: getDeploymentPolicy() },
 ): Promise<GeoLibrePlugin> {
   // Refuse manifests whose `plugin.json` declares an incompatible or invalid
   // `pluginApiVersion` before evaluating plugin code or spawning a sandbox.
@@ -690,15 +762,21 @@ async function importExternalPlugin(
   await sealSecureCredentialReads();
   // Plugins call `importLayerStyle` synchronously, so its readers load before their code runs.
   await loadPluginStyleReader();
-  const runtimeMode = resolvePluginRuntimeMode(bundle.manifest);
+  // Class the bundle by what vouches for it and let deployment policy force an
+  // untrusted host-runtime manifest into the sandbox (GS-013, SEC-01). The
+  // record is what Manage Plugins shows as trust and runtime badges.
+  const trustRecord = buildPluginTrustRecord(bundle.manifest, trust, trust.policy);
+  const runtimeMode = trustRecord.runtime;
   if (runtimeMode === "worker" || runtimeMode === "iframe") {
-    return createSandboxedExternalPlugin(bundle, runtimeMode, {
+    const sandboxed = createSandboxedExternalPlugin(bundle, runtimeMode, {
       onUnexpectedStop(pluginId, activeApp) {
         if (manager?.isActive(pluginId)) {
           manager.deactivate(pluginId, activeApp);
         }
       },
     }).plugin;
+    recordExternalPluginTrust(trustRecord);
+    return sandboxed;
   }
 
   const moduleUrl = URL.createObjectURL(
@@ -755,6 +833,7 @@ async function importExternalPlugin(
     } else if (bundle.manifest.pluginApiVersion) {
       candidate.pluginApiVersion = bundle.manifest.pluginApiVersion;
     }
+    recordExternalPluginTrust(trustRecord);
     return candidate;
   } finally {
     URL.revokeObjectURL(moduleUrl);
@@ -869,7 +948,10 @@ export async function installWebPluginArchive(
   await assertBundleNotBlocklisted(bundle);
   // importExternalPlugin validates the exported plugin, that it matches the
   // manifest id/name/version, checks pluginApiVersion, and rejects activeByDefault.
-  const plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app));
+  const plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app), {
+    source: "zip",
+    policy,
+  });
 
   const existingSource = externallyLoadedPluginSources.get(plugin.id);
   if (existingSource === undefined) {
@@ -902,7 +984,7 @@ export async function installWebPluginArchive(
     policyDefaultActivePluginIds.add(plugin.id);
   }
   externallyLoadedPluginSources.set(plugin.id, webPluginSource(plugin.id));
-  if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
+  if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
   if (wasActive) void manager.activate(plugin.id, app);
@@ -927,6 +1009,7 @@ export async function uninstallWebPlugin(
     manager.unregister(pluginId, app);
     removeExternalPluginStyle(pluginId);
     externallyLoadedPluginSources.delete(pluginId);
+    forgetExternalPluginTrust(pluginId);
   }
 }
 
@@ -1102,6 +1185,7 @@ export function unloadRemovedUrlPlugins(
     manager.unregister(pluginId, app);
     removeExternalPluginStyle(pluginId);
     externallyLoadedPluginSources.delete(pluginId);
+    forgetExternalPluginTrust(pluginId);
   }
   // Drop integrity pins for URLs no longer installed, so re-adding one later
   // re-pins from a fresh review rather than silently matching a stale hash.
@@ -1168,6 +1252,7 @@ export function unloadPolicyDeniedExternalPlugins(
     manager.unregister(pluginId, app);
     removeExternalPluginStyle(pluginId);
     externallyLoadedPluginSources.delete(pluginId);
+    forgetExternalPluginTrust(pluginId);
     policyDefaultActivePluginIds.delete(pluginId);
   }
 
@@ -1262,6 +1347,7 @@ export function unloadFilesystemPlugin(
   manager.unregister(pluginId, app);
   removeExternalPluginStyle(pluginId);
   externallyLoadedPluginSources.delete(pluginId);
+  forgetExternalPluginTrust(pluginId);
   return true;
 }
 
@@ -1290,6 +1376,8 @@ export function reloadExternalUrlPlugin(
     expectedVersion?: string;
     /** Registry-announced bundle hash; a download that differs is refused. */
     expectedHash?: string;
+    /** The registry entry carries `trustedHost: true` (GS-013). */
+    trustedHost?: boolean;
   } = {},
 ): Promise<GeoLibrePlugin> {
   const inFlight = inFlightUrlUpgrades.get(manifestUrl);
@@ -1329,6 +1417,8 @@ async function reloadExternalUrlPluginUncoalesced(
     expectedVersion?: string;
     /** Registry-announced bundle hash; a download that differs is refused. */
     expectedHash?: string;
+    /** The registry entry carries `trustedHost: true` (GS-013). */
+    trustedHost?: boolean;
   },
 ): Promise<GeoLibrePlugin> {
   const policy = options.policy === undefined ? getDeploymentPolicy() : options.policy;
@@ -1396,7 +1486,12 @@ async function reloadExternalUrlPluginUncoalesced(
     // The timeout only bounds the fetch/stream above; a dynamic import() of a
     // local blob URL can't be aborted, but it evaluates near-instantly so it is
     // not a practical hang risk.
-    plugin = await importExternalPlugin(bundle, undefined, resolveHostPluginApiVersion(app));
+    plugin = await importExternalPlugin(bundle, undefined, resolveHostPluginApiVersion(app), {
+      source: options.source ?? "manifest-url",
+      policy,
+      reviewedHash: options.source === "registry" && options.expectedHash !== undefined,
+      trustedHost: options.trustedHost,
+    });
   } finally {
     clearTimeout(timeout);
   }
@@ -1415,7 +1510,7 @@ async function reloadExternalUrlPluginUncoalesced(
     externallyLoadedPluginSources.set(plugin.id, manifestUrl);
     pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
     heldBackBundles.delete(manifestUrl);
-    if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
+    if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
       injectExternalPluginStyle(plugin.id, bundle.styleSource);
     }
     return plugin;
@@ -1450,6 +1545,7 @@ async function reloadExternalUrlPluginUncoalesced(
   manager.unregister(existingId, app);
   removeExternalPluginStyle(existingId);
   externallyLoadedPluginSources.delete(existingId);
+  forgetExternalPluginTrust(existingId);
   manager.register(plugin);
   if (policy?.plugins?.defaultActive?.includes(plugin.id)) {
     manager.markDefaultActive(plugin.id);
@@ -1459,7 +1555,7 @@ async function reloadExternalUrlPluginUncoalesced(
   // Explicit user reload: accept this version as the new trusted baseline so the
   // next auto-scan doesn't flag it as changed.
   pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
-  if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
+  if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
   if (wasActive) void manager.activate(plugin.id, app);

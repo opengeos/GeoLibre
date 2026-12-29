@@ -561,7 +561,21 @@
     "unpinnedEntry": "No reviewed bundle hash in the registry: installing and updating are disabled by policy.",
     "unsignedEntry": "Publisher signature missing or not trusted: installing and updating are disabled by policy.",
     "publisherVerified": "publisher signature verified",
-    "registryVerified": "Registry signature verified (key {{keyId}})."
+    "registryVerified": "Registry signature verified (key {{keyId}}).",
+    "trustBadge": {
+      "firstParty": "first-party",
+      "firstPartyHint": "Bundled with this build and reviewed with it. May run in the host runtime.",
+      "registryReviewed": "registry-reviewed",
+      "registryReviewedHint": "Installed from the deployment's plugin registry with a reviewed bundle hash; the code that loaded matched it.",
+      "localUnsigned": "unsigned local",
+      "localUnsignedHint": "A zip, folder or manifest URL nothing vouches for but your own decision to install it.",
+      "runtimeHost": "host runtime",
+      "runtimeHostHint": "Runs in the app itself with the same access as GeoLibre.",
+      "runtimeSandboxed": "sandboxed ({{mode}})",
+      "runtimeSandboxForced": "sandboxed by policy ({{mode}})",
+      "permissionsHint": "Runs in the capability sandbox. Granted: {{list}}.",
+      "noPermissionsHint": "Runs in the capability sandbox with no capabilities granted."
+    }
   },
   "viewState": {
     "panelTitle": "Info"

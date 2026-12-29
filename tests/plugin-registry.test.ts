@@ -115,4 +115,39 @@ describe("fetchPluginRegistryShared", () => {
     assert.equal(warnings.length, 3);
     assert.match(warnings[0], /"uppercase"/);
   });
+
+  it("keeps trustedHost only when it is exactly true (GS-013)", async () => {
+    const entry = (id: string, trustedHost: unknown) => ({
+      id,
+      name: id,
+      version: "1.0.0",
+      manifestUrl: `https://example.com/${id}/plugin.json`,
+      bundleSha256: "ab".repeat(32),
+      trustedHost,
+    });
+    globalThis.fetch = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify([
+            entry("vouched", true),
+            entry("string", "true"),
+            entry("one", 1),
+            entry("absent", undefined),
+          ]),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      )) as typeof fetch;
+    const registry = await fetchPluginRegistryShared(
+      "https://example.com/trusted-host-registry.json",
+    );
+    assert.deepEqual(
+      registry.entries.map((e) => [e.id, e.trustedHost]),
+      [
+        ["vouched", true],
+        ["string", undefined],
+        ["one", undefined],
+        ["absent", undefined],
+      ],
+    );
+  });
 });

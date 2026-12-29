@@ -167,6 +167,7 @@ An array of the capability names from
 | `publisherKeys`             | object[]                      | Keys (same shape) trusted to sign individual registry entries over id, version and `bundleSha256`.                                                                                                                                                                          |
 | `requireBundleHash`         | boolean                       | Registry entries need a reviewed `bundleSha256` to be installed, updated or trusted from a `?plugin=` link (default true). `false` restores trust-on-first-use installs.                                                                                                    |
 | `requirePublisherSignature` | boolean                       | Registry entries need a valid publisher signature from `publisherKeys` to be installed (default false).                                                                                                                                                                     |
+| `requireSandboxForUntrusted` | boolean | Run external plugins that nothing vouches for (a zip, a plugin directory, a hand-typed manifest URL, or a registry entry without `trustedHost: true`) in the capability sandbox with no capabilities, whatever runtime their manifest asks for (default false). Bundled drop-ins always keep their declared runtime. Manage Plugins shows each plugin's trust level and runtime. |
 
 #### Signed registries
 

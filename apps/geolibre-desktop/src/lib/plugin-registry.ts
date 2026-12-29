@@ -64,6 +64,12 @@ export interface PluginRegistryEntry {
    * when no trusted key matches the signature's key id.
    */
   publisherSignature: "verified" | "invalid" | "unknown-key" | "unsupported" | "none";
+  /**
+   * The registry vouches for this plugin running in the host runtime even when
+   * `plugins.requireSandboxForUntrusted` is on (GeoStudio SEC-01). Only `true`
+   * is kept; it has no effect on a plugin whose manifest asks for a sandbox.
+   */
+  trustedHost?: true;
 }
 
 /** How the registry document itself was authenticated. */
@@ -393,6 +399,7 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
     bundleSha256: bundleHashOrUndefined(record.bundleSha256, id),
     signature: parseDetachedSignatures(record.signature)[0],
     publisherSignature: "none",
+    ...(record.trustedHost === true ? { trustedHost: true as const } : {}),
   };
 }
 

@@ -56,10 +56,14 @@ import {
   upgradeExternalPlugin,
 } from "../../hooks/usePlugins";
 import {
+  getExternalPluginTrustRecords,
   PluginPolicyError,
   pluginManifestUrlsForIds,
+  subscribeToExternalPluginTrust,
   type InstalledWebPlugin,
 } from "../../lib/external-plugins";
+import { registryEntryTrustLevel, type PluginTrustRecord } from "../../lib/plugin-trust-level";
+import { PluginTrustBadges } from "./PluginTrustBadges";
 import {
   fetchPluginRegistry,
   isNewerVersion,
@@ -246,6 +250,13 @@ export function ManagePluginsDialog({
     subscribeToExternalPluginLoads,
     getExternalPluginHeldBack,
     getExternalPluginHeldBack,
+  );
+
+  // Trust level and runtime of each loaded external plugin (GS-013, SEC-01).
+  const trustRecords = useSyncExternalStore(
+    subscribeToExternalPluginTrust,
+    getExternalPluginTrustRecords,
+    getExternalPluginTrustRecords,
   );
 
   const installedSet = useMemo(
@@ -682,6 +693,7 @@ export function ManagePluginsDialog({
                 installError={installError}
                 installNotice={installNotice}
                 installedFromFile={webPlugins}
+                trustRecords={trustRecords}
                 onInstallFromFile={() => void installFromFile()}
                 onReloadFromFile={(id) => void reloadArchivePlugin(id)}
                 onUninstallFromFile={(id) => void removeWebPlugin(id)}
@@ -832,6 +844,10 @@ export function ManagePluginsDialog({
                                 {category}
                               </span>
                             ))}
+                            <PluginTrustBadges
+                              record={trustRecords.get(entry.id)}
+                              predictedTrust={registryEntryTrustLevel(entry)}
+                            />
                             {updateAvailable ? (
                               <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-600 dark:text-amber-400">
                                 {t("managePlugins.updateAvailable")}
@@ -1015,6 +1031,7 @@ interface SettingsTabProps {
   installError: PolicyErrorState | null;
   installNotice: string | null;
   installedFromFile: InstalledWebPlugin[];
+  trustRecords: ReadonlyMap<string, PluginTrustRecord>;
   onInstallFromFile: () => void;
   onReloadFromFile: (id: string) => void;
   onUninstallFromFile: (id: string) => void;
@@ -1039,6 +1056,7 @@ function SettingsTab({
   installError,
   installNotice,
   installedFromFile,
+  trustRecords,
   onInstallFromFile,
   onReloadFromFile,
   onUninstallFromFile,
@@ -1110,6 +1128,11 @@ function SettingsTab({
                     <span className="truncate text-[11px] text-muted-foreground">
                       {plugin.archiveName}
                     </span>
+                    {trustRecords.has(plugin.id) ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                        <PluginTrustBadges record={trustRecords.get(plugin.id)} />
+                      </div>
+                    ) : null}
                     {plugin.capabilities?.length ? (
                       <div
                         className="mt-1 flex flex-wrap gap-1"

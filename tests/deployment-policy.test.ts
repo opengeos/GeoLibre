@@ -680,6 +680,7 @@ test("plugins signing keys and signature switches are parsed and validated", (t)
       publisherKeys: [{ keyId: "acme", alg: "ed25519", publicKey }],
       requireBundleHash: false,
       requirePublisherSignature: true,
+      requireSandboxForUntrusted: true,
     },
   });
   assert.deepEqual(policy?.plugins?.registrySigningKeys, [
@@ -688,6 +689,14 @@ test("plugins signing keys and signature switches are parsed and validated", (t)
   assert.deepEqual(policy?.plugins?.publisherKeys, [{ keyId: "acme", alg: "ed25519", publicKey }]);
   assert.equal(policy?.plugins?.requireBundleHash, false);
   assert.equal(policy?.plugins?.requirePublisherSignature, true);
+  // GS-013 / SEC-01: the sandbox default-deny switch rides on the same section.
+  assert.equal(policy?.plugins?.requireSandboxForUntrusted, true);
+  assert.equal(
+    resolveDeploymentPolicy({ version: 1, plugins: { requireSandboxForUntrusted: "yes" } })
+      ?.plugins,
+    undefined,
+    "a non-boolean switch invalidates the plugins section",
+  );
 
   // A malformed key invalidates the whole plugins section (fail closed), as
   // any other invalid plugins field does.

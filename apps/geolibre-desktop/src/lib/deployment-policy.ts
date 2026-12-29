@@ -64,6 +64,13 @@ export interface PluginsPolicy {
    * `publisherKeys` before they can be installed. Default false.
    */
   requirePublisherSignature?: boolean;
+  /**
+   * Force external plugins that nothing vouches for (zip, directory, hand-typed
+   * manifest URL, registry entries without `trustedHost`) into the capability
+   * sandbox with no capabilities, whatever runtime their manifest asks for
+   * (GeoStudio SEC-01). Default false; bundled drop-ins are never affected.
+   */
+  requireSandboxForUntrusted?: boolean;
 }
 
 /** One trusted Ed25519 public key for registry or publisher signatures. */
@@ -453,6 +460,7 @@ function readPlugins(v: unknown): Result<PluginsPolicy> {
     "publisherKeys",
     "requireBundleHash",
     "requirePublisherSignature",
+    "requireSandboxForUntrusted",
   ]);
   if ("error" in obj) return obj;
   const r = readFields(obj.value, {
@@ -461,6 +469,7 @@ function readPlugins(v: unknown): Result<PluginsPolicy> {
     publisherKeys: (x) => readSigningKeys(x, "publisherKeys"),
     requireBundleHash: (x) => readBoolean(x, "requireBundleHash"),
     requirePublisherSignature: (x) => readBoolean(x, "requirePublisherSignature"),
+    requireSandboxForUntrusted: (x) => readBoolean(x, "requireSandboxForUntrusted"),
     allowed: (x) => readIdList(x, "allowed"),
     blocked: (x) => readIdList(x, "blocked"),
     disabledBuiltins: (x) => readIdList(x, "disabledBuiltins"),

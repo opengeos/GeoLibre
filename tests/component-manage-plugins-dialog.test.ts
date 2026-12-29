@@ -229,4 +229,43 @@ describe("ManagePluginsDialog", () => {
     fireEvent.click(pinned);
     assert.deepEqual(manifestUrls(), ["https://plugins.example.com/pinned/plugin.json"]);
   });
+
+  it("shows trust and runtime badges for a loaded plugin and the predicted trust level before install (TC-M1-12)", async () => {
+    const { recordExternalPluginTrust, forgetExternalPluginTrust } =
+      await import("../apps/geolibre-desktop/src/lib/external-plugins");
+    const state = useDesktopSettingsStore.getState();
+    useDesktopSettingsStore.setState({
+      desktopSettings: { ...state.desktopSettings, pluginManifestUrls: [HEATMAP_URL] },
+    });
+    // What the loader records once the installed heatmap plugin imports from a
+    // registry entry with a reviewed hash and a sandboxed manifest.
+    recordExternalPluginTrust({
+      pluginId: "test-heatmap",
+      source: "registry",
+      trust: "registry-reviewed",
+      runtime: "worker",
+      sandboxForced: false,
+      permissions: ["mapRead", "ui"],
+      hashPinned: true,
+    });
+    registry({ status: 200, body: REGISTRY });
+    renderDialog();
+    try {
+      await waitFor(() => assert.ok(text().includes("Test Heatmap")));
+      const runtimeBadges = document.querySelectorAll('[data-testid="plugin-runtime-badge"]');
+      assert.equal(runtimeBadges.length, 1, "only the loaded plugin has a runtime badge");
+      assert.equal(runtimeBadges[0].getAttribute("data-runtime"), "worker");
+      assert.equal(runtimeBadges[0].textContent, "sandboxed (worker)");
+      assert.match(runtimeBadges[0].getAttribute("title") ?? "", /Granted: mapRead, ui/);
+      const trustBadges = document.querySelectorAll('[data-testid="plugin-trust-badge"]');
+      assert.deepEqual(
+        Array.from(trustBadges, (badge) => badge.textContent),
+        ["registry-reviewed", "registry-reviewed"],
+        "both entries carry a reviewed hash, so both show the registry-reviewed level",
+      );
+    } finally {
+      // The record store is module-level; drop it so other cases start clean.
+      forgetExternalPluginTrust("test-heatmap");
+    }
+  });
 });
