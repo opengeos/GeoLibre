@@ -5129,6 +5129,7 @@
       "loop": "Loop animation",
       "progress": "Progress",
       "speed": "Speed",
+      "cornerDistance": "Round corners",
       "followCamera": "Follow",
       "followPitch": "Camera pitch",
       "followZoom": "Camera zoom",

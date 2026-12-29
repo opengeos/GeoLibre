@@ -45,6 +45,7 @@ export const DEFAULT_ROUTE_ANIMATION_SETTINGS: RouteAnimationSettings = {
   modelScale: 1,
   modelBank: true,
   modelHeadingOffset: 0,
+  cornerDistance: 0,
   flightPlan: null,
   videoPreset: "screen",
   videoFps: 30,

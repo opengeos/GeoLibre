@@ -21,6 +21,8 @@ import {
   type LngLat,
   measureLine,
   pointAlongLine,
+  roundCorners,
+  type RouteWithElevation,
   sliceLineAtDistance,
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
@@ -245,6 +247,11 @@ export interface RouteAnimationSettings {
    */
   modelHeadingOffset: number;
   /**
+   * How far before each corner of the route (meters) the marker starts to turn,
+   * so it flies an arc past the corner. `0` keeps the corners sharp.
+   */
+  cornerDistance: number;
+  /**
    * The planned flight (click points, heights, take-off and landing), saved with
    * the project. Null when no flight is planned. See route-flight-plan-tool.ts.
    */
@@ -259,6 +266,8 @@ const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 export const ROUTE_ANIM_SPEED_MIN = 1;
 export const ROUTE_ANIM_SPEED_MAX = 1000;
+/** Largest {@link RouteAnimationSettings.cornerDistance}, in meters. */
+export const ROUTE_CORNER_DISTANCE_MAX = 1000;
 
 // Follow-camera bounds. Pitch tops out where MapLibre clamps it; zoom mirrors
 // the map's usable range.
@@ -346,6 +355,12 @@ export function normalizeRouteAnimationSettings(
       ROUTE_MODEL_HEADING_OFFSET_MAX,
       base.modelHeadingOffset,
     ),
+    cornerDistance: clampNumber(
+      c.cornerDistance,
+      0,
+      ROUTE_CORNER_DISTANCE_MAX,
+      base.cornerDistance,
+    ),
     // Saved projects from before flight plans have no value: they load as null.
     flightPlan: c.flightPlan === undefined ? base.flightPlan : normalizeFlightPlan(c.flightPlan),
     videoPreset: Object.keys(ROUTE_VIDEO_PRESETS).includes(c.videoPreset as string)
@@ -378,6 +393,7 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.modelScale === b.modelScale &&
     a.modelBank === b.modelBank &&
     a.modelHeadingOffset === b.modelHeadingOffset &&
+    a.cornerDistance === b.cornerDistance &&
     flightPlansEqual(a.flightPlan, b.flightPlan) &&
     a.videoPreset === b.videoPreset &&
     a.videoFps === b.videoFps
@@ -1509,6 +1525,20 @@ let routeGeneration = 0;
 // the engine can lift the marker/trail onto the elevated 3D line (#1210).
 let routeElevations: number[] = [];
 let routeElevation: RouteElevationConfig = FLAT_ELEVATION;
+// The path the marker follows: the route with its corners rounded.
+let flown: (RouteWithElevation & { distance: number; path: RouteWithElevation }) | undefined;
+function flownRoute(): RouteWithElevation {
+  const distance = settings.cornerDistance;
+  if (
+    flown?.coords !== routeCoords ||
+    flown.elevations !== routeElevations ||
+    flown.distance !== distance
+  ) {
+    const route = { coords: routeCoords, elevations: routeElevations };
+    flown = { ...route, distance, path: roundCorners(route, distance) };
+  }
+  return flown.path;
+}
 // The host's deck.gl bundle, resolved lazily the first time the panel attaches
 // (the 3D marker needs it). Null until ready; the marker renders 2D meanwhile.
 let deckGLBundle: GeoLibreDeckGL | null = null;
@@ -1553,8 +1583,8 @@ function attachEngine(app: GeoLibreAppAPI): boolean {
       engine = new RouteAnimationEngine(
         map,
         settings,
-        routeCoords,
-        routeElevations,
+        flownRoute().coords,
+        flownRoute().elevations,
         routeElevation,
         () => deckGLBundle,
       );
@@ -1570,8 +1600,8 @@ function attachEngine(app: GeoLibreAppAPI): boolean {
     engine = new CesiumRouteAnimationEngine(
       globe,
       settings,
-      routeCoords,
-      routeElevations,
+      flownRoute().coords,
+      flownRoute().elevations,
       routeElevation,
       advanceRouteProgress,
     );
@@ -1680,10 +1710,17 @@ export function setRouteAnimationSettings(next: Partial<RouteAnimationSettings>)
     DEFAULT_ROUTE_ANIMATION_SETTINGS,
   );
   if (settingsEqual(normalized, settings)) return false;
+  const cornersChanged = normalized.cornerDistance !== settings.cornerDistance;
   settings = normalized;
+  if (cornersChanged) setEngineRoute();
   engine?.applySettings(settings);
   notifyState();
   return true;
+}
+
+function setEngineRoute(): void {
+  const { coords, elevations } = flownRoute();
+  engine?.setRoute(coords, elevations);
 }
 
 /** Convenience toggle for the play/pause button. */
@@ -1734,7 +1771,7 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
   routeLayerId = settings.layerId;
   routeGeneration = useAppStore.getState().projectGeneration;
   if (unchanged) return;
-  engine?.setRoute(coords, elevations);
+  setEngineRoute();
   // If the route can no longer be animated (e.g. the selected layer was deleted),
   // clear `playing` so the panel doesn't keep showing a disabled Pause button.
   // Sync the engine too, otherwise its stale `this.settings.playing === true`
@@ -1817,6 +1854,7 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
     state && typeof state === "object" && (state as { open?: unknown }).open,
   );
   let changed = false;
+  const cornersChanged = next.cornerDistance !== settings.cornerDistance;
   if (!settingsEqual(next, settings)) {
     settings = next;
     notifyState();
@@ -1831,6 +1869,8 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   if (!keepRoute) {
     engine?.setRoute([]);
     engine?.applyElevation(FLAT_ELEVATION);
+  } else if (cornersChanged) {
+    setEngineRoute();
   }
   engine?.applySettings(settings);
   return changed || panelVisible !== wasVisible;
@@ -1935,7 +1975,7 @@ export function isRouteVideoSupported(): boolean {
  * @returns The estimated pass duration in seconds, or `0` when there is no route
  */
 export function getRouteAnimationDurationSeconds(): number {
-  const { totalMeters } = measureLine(routeCoords);
+  const { totalMeters } = measureLine(flownRoute().coords);
   if (totalMeters <= 0 || settings.speedMps <= 0) return 0;
   return totalMeters / settings.speedMps;
 }

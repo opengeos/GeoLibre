@@ -127,6 +127,16 @@ describe("RouteAnimationPanel", () => {
     await waitFor(() => assert.equal(routeAnimation.getRouteAnimationSnapshot().layerId, null));
   });
 
+  it("starts with sharp corners and rounds them with the slider", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    const slider = screen.getByRole("slider", { name: "Round corners" });
+    assert.equal(slider.getAttribute("aria-valuenow"), "0");
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().cornerDistance, 5);
+    routeAnimation.setRouteAnimationSettings({ cornerDistance: 0 });
+  });
+
   it("collapses to the header", () => {
     act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
     renderPanel();
@@ -346,8 +356,7 @@ describe("RouteAnimationPanel", () => {
     it("shows Size as a multiplier for Custom, not metres (I3)", () => {
       openWithModel();
       fireEvent.click(chip("Custom"));
-      assert.ok(screen.getByText("1×"));
-      assert.equal(screen.queryByText(/ m$/), null);
+      assert.equal(screen.getByText("Size").parentElement?.textContent, "Size1×");
       act(() => routeAnimation.setRouteAnimationSettings({ modelScale: 50 }));
       assert.ok(screen.getByText("50×"));
     });
