@@ -111,6 +111,22 @@ describe("plugin state across a basemap change", () => {
     hook.unmount();
   });
 
+  it("gives a plugin its state back when the project never stored one", () => {
+    // Elevation Profile: its line is drawn on the map only from there, and a
+    // plugin like it does not ask to be cleared by a project without a state.
+    const { clearsStateOnProjectLoad: _, ...unclearedPlugin } = plugin;
+    getPluginManager().unregister(ID, createAppAPI(mapControllerRef));
+    getPluginManager().register(unclearedPlugin);
+    useAppStore.setState({ projectPlugins: projectPlugins({}) });
+    const hook = render();
+    live = { line: "drawn after the load" };
+    applied = [];
+    hook.rerender({ ready: 2, project: 1 });
+    hook.rerender({ ready: 3, project: 1 });
+    assert.deepEqual(applied, [{ line: "drawn after the load" }, { line: "drawn after the load" }]);
+    hook.unmount();
+  });
+
   it("does not clear a plugin that has no state to give back", () => {
     useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "stored" } }) });
     const hook = render();
@@ -145,6 +161,18 @@ describe("plugin state across a basemap change", () => {
     useAppStore.setState({ projectPlugins: projectPlugins({}) });
     hook.rerender({ ready: 1, project: 3 });
     assert.equal(live, undefined);
+    hook.unmount();
+  });
+
+  it("keeps the state of a project opened before the style has loaded", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "first project" } }) });
+    const hook = render();
+    live = { text: "typed in the first project" };
+    // The basemap of the first project is still loading when the second opens.
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "second project" } }) });
+    hook.rerender({ ready: 1, project: 2 });
+    hook.rerender({ ready: 2, project: 2 });
+    assert.deepEqual(live, { text: "second project" });
     hook.unmount();
   });
 

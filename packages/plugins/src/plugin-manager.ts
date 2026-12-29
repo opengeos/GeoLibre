@@ -1390,11 +1390,13 @@ export class PluginManager {
       // project resets can opt into clearing cached state for every plugin,
       // and a plugin whose state is project data (not a preference) opts into
       // being cleared by any load that does not carry it.
+      // A style reload hands every live plugin its state, stored or not: a line
+      // drawn since the last save has to be drawn again on the new style too.
       const hasSetting =
         Boolean(state?.settings) && Object.prototype.hasOwnProperty.call(state?.settings, id);
       if (
         plugin.applyProjectState &&
-        (hasSetting || options.resetMissingSettings || plugin.clearsStateOnProjectLoad)
+        (keepLive || hasSetting || options.resetMissingSettings || plugin.clearsStateOnProjectLoad)
       ) {
         try {
           const stored = hasSetting ? state?.settings[id] : undefined;
