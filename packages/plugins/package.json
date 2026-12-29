@@ -119,7 +119,7 @@
     "@deck.gl/geo-layers": "^9.4.2",
     "@deck.gl/layers": "^9.4.2",
     "@deck.gl/mapbox": "^9.4.2",
-    "@deck.gl/maplibre": "^9.4.2",
+    "@deck.gl/maplibre": "^10.0.0",
     "@deck.gl/mesh-layers": "^9.4.2",
     "@developmentseed/deck.gl-geotiff": "^0.10.0",
     "@developmentseed/deck.gl-raster": "^0.10.0",
