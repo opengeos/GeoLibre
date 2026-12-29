@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import i18next from "i18next";
 import { setSidecarAuthToken } from "@geolibre/processing/sidecar-client";
 import { IS_MAS_BUILD } from "./build-flags";
+import { getNetworkPolicy } from "./network-policy";
 import { isTauri } from "./tauri-io";
 
 export interface SidecarServerInfo {
@@ -29,7 +30,11 @@ export async function startGeoLibreSidecar(): Promise<SidecarServerInfo> {
   const generation = stopGeneration;
   let info: SidecarServerInfo;
   try {
-    info = await invoke<SidecarServerInfo>("start_geolibre_sidecar");
+    // Strict offline mode: the sidecar is launched with the same
+    // policy the webview enforces (GEOLIBRE_NETWORK_MODE).
+    info = await invoke<SidecarServerInfo>("start_geolibre_sidecar", {
+      networkMode: getNetworkPolicy().mode,
+    });
   } catch (error) {
     // Tauri rejects with the command's error string, not an Error; wrap it so
     // callers that read `.message` show the backend's explanation.

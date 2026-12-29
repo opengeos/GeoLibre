@@ -23,6 +23,7 @@ import type {
   QuickAnalysisDemSettings,
   UiProfileSettings,
   UpdateSettings,
+  NetworkSettings,
   StartupSettings,
 } from "../../../hooks/useDesktopSettings";
 import type { InstalledLanguagePack } from "../../../lib/language-pack";
@@ -62,6 +63,7 @@ export interface DraftDesktopSettings {
   s3DefaultLocation: string;
   uiProfile: UiProfileSettings;
   updates: UpdateSettings;
+  network: NetworkSettings;
   startup: StartupSettings;
   quickAnalysisDem: QuickAnalysisDemSettings;
 }
@@ -202,6 +204,7 @@ export function cloneDesktopSettings(
       hiddenMenuItems: [...settings.uiProfile.hiddenMenuItems],
     },
     updates: { ...settings.updates },
+    network: { ...settings.network },
     startup: { ...settings.startup, center: [...settings.startup.center] },
     quickAnalysisDem: { ...settings.quickAnalysisDem },
   };

@@ -257,6 +257,27 @@
         }
       }
     },
+    "network": {
+      "type": "object",
+      "description": "Network egress policy (strict offline mode). A mode set here is enforced in the webview, the desktop's native HTTP commands, the service worker and the processing sidecar, and the user cannot override it.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["online", "strict-offline"],
+          "description": "\"strict-offline\" refuses every request that is not same-origin, loopback (localhost, 127.0.0.1, [::1], *.localhost) or in allowedOrigins. Unset leaves the choice to the user's Settings."
+        },
+        "allowedOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?://[^/\\s?#@]+$"
+          },
+          "uniqueItems": true,
+          "description": "Origins (scheme://host[:port], no path) still reachable in strict-offline mode, such as an institutional tile server. No wildcard."
+        }
+      }
+    },
     "branding": {
       "type": "object",
       "description": "Application branding.",

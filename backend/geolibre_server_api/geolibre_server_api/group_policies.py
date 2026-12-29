@@ -139,8 +139,12 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
     "geolens": {"url": "geolens"},
     "osm": {"overpassUrl": "overpass"},
     "ai": {"enabled": "bool", "model": "nonblank"},
+    "network": {"mode": "network_mode", "allowedOrigins": "network_origins"},
     "branding": {"appName": "appname", "welcome": "bool"},
 }
+
+# Network egress modes (strict offline mode); same order as the schema enum.
+NETWORK_MODES = ("online", "strict-offline")
 
 # Section -> {field: value kind} for group deployment policies (server-assigned).
 FIELD_KINDS: dict[str, dict[str, str]] = {
@@ -517,6 +521,22 @@ def validate_deployment_policy(
             out.append(item)
         return out
 
+    def validate_network_origins(path: str, value: Any) -> list[str]:
+        """Like embedOrigins, but a concrete origin only: "*" would void strict mode."""
+        if not isinstance(value, list):
+            fail(path, "must be a list")
+        out: list[str] = []
+        for index, item in enumerate(value):
+            if item == "*" or not is_valid_origin(item) or "@" in str(item):
+                fail(
+                    f"{path}[{index}]",
+                    "must be an http(s) origin such as https://tiles.example.com",
+                )
+            if item in out:
+                fail(f"{path}[{index}]", "is a duplicate")
+            out.append(item)
+        return out
+
     def validate_file_access(path: str, value: Any) -> dict[str, list[str]]:
         if not isinstance(value, Mapping):
             fail(path, "must be an object")
@@ -557,6 +577,12 @@ def validate_deployment_policy(
             return validate_catalog(path, value)
         if kind == "origins":
             return validate_origins(path, value)
+        if kind == "network_mode":
+            if value not in NETWORK_MODES:
+                fail(path, "must be one of: " + ", ".join(NETWORK_MODES))
+            return value
+        if kind == "network_origins":
+            return validate_network_origins(path, value)
         if kind == "appname":
             if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
                 fail(path, "must be a nonblank string")

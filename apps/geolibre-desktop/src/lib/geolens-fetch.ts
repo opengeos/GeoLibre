@@ -1,6 +1,7 @@
 import { createGeoLensHostFetch, setGeoLensFetch } from "@geolibre/plugins/geolens-api";
 import { GEOLENS_SAMPLE_SERVERS } from "@geolibre/plugins/maplibre-geolens";
 import { type GeoLensFetch, type GeoLensHttpResponse } from "@geolibre/plugins";
+import { guardNativeFetch } from "./network-policy";
 
 /** Domain suffix of the GeoLens deployments GeoLibre operates. */
 const GEOLIBRE_HOST_SUFFIX = ".geolibre.app";
@@ -34,7 +35,8 @@ const NATIVE_FETCH_HOSTS = new Set(
  * browser fetch and therefore stay outside the Tauri capability scope.
  */
 export async function installNativeGeoLensFetch(): Promise<void> {
-  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+  const { fetch: rawTauriFetch } = await import("@tauri-apps/plugin-http");
+  const tauriFetch = guardNativeFetch(rawTauriFetch);
   const nativeFetch: GeoLensFetch = (url, init) =>
     tauriFetch(url, init as RequestInit) as unknown as Promise<GeoLensHttpResponse>;
   setGeoLensFetch(createGeoLensHostFetch(NATIVE_FETCH_HOSTS, nativeFetch));

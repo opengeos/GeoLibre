@@ -41,6 +41,7 @@ const SECTIONS = [
   "geolens",
   "osm",
   "ai",
+  "network",
   "branding",
 ];
 

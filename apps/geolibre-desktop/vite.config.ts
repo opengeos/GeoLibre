@@ -985,6 +985,10 @@ function pwaPlugin(): Plugin[] {
       ],
     },
     workbox: {
+      // Strict offline mode: the policy handler runs before
+      // workbox's own fetch handlers, so a blocked cross-origin request is
+      // answered with 503 and never reaches a runtime cache or the network.
+      importScripts: ["sw-network-policy.js"],
       // Precache the app shell: HTML plus the JS/CSS/fonts that boot the map.
       // The heavy lazily-fetched chunks/binaries are runtime-cached instead.
       globPatterns: ["**/*.{js,css,html,woff,woff2}"],

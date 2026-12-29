@@ -54,6 +54,8 @@ const POSTGIS_HOSTS_ENV: &str = "GEOLIBRE_POSTGIS_HOSTS";
 // SQL Server endpoints use the same destination restriction for shared deployments.
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_ENV: &str = "GEOLIBRE_MSSQL_HOSTS";
+/// Sidecar egress policy, read by `geolibre_server.app.network_policy`.
+const NETWORK_MODE_ENV: &str = "GEOLIBRE_NETWORK_MODE";
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_DESKTOP_DEFAULT: &str = "*";
 // Desktop starts its loopback sidecar for one user, so the default is unrestricted.
@@ -119,6 +121,7 @@ pub(crate) struct SidecarServerInfo {
 #[tauri::command]
 pub(crate) async fn start_geolibre_sidecar(
     _app: tauri::AppHandle,
+    _network_mode: Option<String>,
 ) -> Result<SidecarServerInfo, String> {
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
 }
@@ -133,12 +136,25 @@ pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), 
 #[tauri::command]
 pub(crate) async fn start_geolibre_sidecar(
     app: tauri::AppHandle,
+    network_mode: Option<String>,
 ) -> Result<SidecarServerInfo, String> {
+    // Strict offline mode: the webview's policy travels to
+    // the sidecar as GEOLIBRE_NETWORK_MODE; anything but "strict-offline" is
+    // online. A value already in the environment wins (operator override).
+    let network_mode = env::var(NETWORK_MODE_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| match network_mode.as_deref() {
+            Some("strict-offline") => "strict-offline".to_string(),
+            _ => "online".to_string(),
+        });
     let start_gen = app
         .state::<SidecarServerState>()
         .generation
         .load(std::sync::atomic::Ordering::SeqCst);
-    tauri::async_runtime::spawn_blocking(move || start_geolibre_sidecar_blocking(app, start_gen))
+    tauri::async_runtime::spawn_blocking(move || {
+        start_geolibre_sidecar_blocking(app, start_gen, network_mode)
+    })
         .await
         .map_err(|error| format!("Could not join sidecar startup task: {error}"))?
 }
@@ -173,6 +189,7 @@ fn add_main_sidecar_extras(command: &mut Command) {
 fn start_geolibre_sidecar_blocking(
     app: tauri::AppHandle,
     start_gen: u64,
+    network_mode: String,
 ) -> Result<SidecarServerInfo, String> {
     let base_url = sidecar_base_url();
     let state = app.state::<SidecarServerState>();
@@ -278,6 +295,7 @@ fn start_geolibre_sidecar_blocking(
         .env("GEOLIBRE_RUNTIME_DIR", &runtime_dir)
         .env(POSTGIS_HOSTS_ENV, &postgis_hosts)
         .env(MSSQL_HOSTS_ENV, &mssql_hosts)
+        .env(NETWORK_MODE_ENV, &network_mode)
         .env("GEOLIBRE_MSSQL_DESKTOP_AUTH", "1")
         .env("UV_CACHE_DIR", runtime_dir.join("uv-cache"))
         .env("UV_PYTHON_INSTALL_DIR", runtime_dir.join("uv-python"))

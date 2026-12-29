@@ -117,6 +117,7 @@ import { LanguageSection } from "./settings/LanguageSection";
 import { LayoutSection } from "./settings/LayoutSection";
 import { GeoEditorSection } from "./settings/GeoEditorSection";
 import { MapSection } from "./settings/MapSection";
+import { NetworkSection } from "./settings/NetworkSection";
 import { StartupSection } from "./settings/StartupSection";
 import { TerrainAnalysisSection } from "./settings/TerrainAnalysisSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
@@ -893,6 +894,7 @@ export function SettingsDialog({
       s3DefaultLocation: normalizeS3DefaultLocation(draftDesktopSettings.s3DefaultLocation),
       uiProfile: committedUiProfile,
       updates: draftDesktopSettings.updates,
+      network: draftDesktopSettings.network,
       startup: draftDesktopSettings.startup,
       quickAnalysisDem: normalizeQuickAnalysisDemSettings(draftDesktopSettings.quickAnalysisDem),
     });
@@ -1403,6 +1405,7 @@ export function SettingsDialog({
                   <StartupSection mapControllerRef={mapControllerRef} />
                 ) : null}
                 {effectiveSection === "updates" ? <UpdatesSection /> : null}
+                {effectiveSection === "network" ? <NetworkSection /> : null}
               </SettingsDraftProvider>
             </div>
           </div>

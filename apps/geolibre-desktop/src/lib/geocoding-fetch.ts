@@ -1,4 +1,5 @@
 import { GEOCODING_PROVIDERS, setGeocodingFetch } from "@geolibre/core";
+import { guardNativeFetch } from "./network-policy";
 
 /**
  * Identify the app to geocoding services. Nominatim's usage policy requires a
@@ -54,7 +55,8 @@ function requestHost(input: RequestInfo | URL): string | null {
  * pull in `@tauri-apps/plugin-http`.
  */
 export async function installNativeGeocodingFetch(): Promise<void> {
-  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
+  const { fetch: rawTauriFetch } = await import("@tauri-apps/plugin-http");
+  const tauriFetch = guardNativeFetch(rawTauriFetch);
   const nativeFetch: typeof globalThis.fetch = (input, init) => {
     const host = requestHost(input);
     if (!host || !NATIVE_FETCH_HOSTS.has(host)) {

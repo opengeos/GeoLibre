@@ -4091,6 +4091,7 @@
       "environment": "Environment",
       "cloudStorage": "Cloud storage",
       "updates": "Updates",
+      "network": "Network",
       "startup": "Startup",
       "geoEditor": "GeoEditor",
       "terrainAnalysis": "Terrain / Analysis"
@@ -4251,6 +4252,33 @@
         "all": "All releases (major, minor, and patches)",
         "minor": "Major and minor releases only",
         "major": "Major releases only"
+      }
+    },
+    "network": {
+      "title": "Network",
+      "description": "Decide whether this installation may talk to the internet at all.",
+      "strictOffline": "Strict offline mode",
+      "strictOfflineHint": "Refuse every request that would leave this machine: map tiles, services, update checks, plugin registries, AI providers. Only this app, the local processing server and origins allowed by your deployment stay reachable. Refusals are listed below.",
+      "forcedByDeployment": "Your deployment sets the network mode to \"{{mode}}\". This setting cannot be changed here.",
+      "mode": {
+        "online": "online",
+        "strict-offline": "strict offline"
+      },
+      "allowedOrigins": "Origins still reachable in strict offline mode",
+      "reloadHint": "Turning strict offline mode off takes full effect after the app restarts: the page's content security policy stays tightened until then.",
+      "blockedTitle": "Blocked requests",
+      "blockedEmpty": "No request has been blocked in this session.",
+      "blockedCount_one": "{{count}} request blocked in this session",
+      "blockedCount_other": "{{count}} requests blocked in this session",
+      "clearBlocked": "Clear list",
+      "kind": {
+        "fetch": "fetch",
+        "xhr": "XMLHttpRequest",
+        "websocket": "WebSocket",
+        "eventsource": "EventSource",
+        "beacon": "beacon",
+        "native": "native HTTP",
+        "plugin": "plugin"
       }
     },
     "startup": {

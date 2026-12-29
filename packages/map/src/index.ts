@@ -3,6 +3,7 @@
 import "./geojson-vt-worker-factory";
 
 export { boundsCenter, focusSearchResult, searchBounds } from "./search-focus";
+export { setMapRequestFilter, type MapRequestFilter } from "./request-policy";
 // The Mapbox, ArcGIS and Cesium canvases load when a map uses them. A value
 // export of a canvas or its engine here would put that engine's code into the
 // app's first view.

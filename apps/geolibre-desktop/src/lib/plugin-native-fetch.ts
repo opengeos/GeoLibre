@@ -12,6 +12,7 @@
 
 import type { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { redactUrlCredentials } from "@geolibre/core";
+import { assertNetworkAllowed } from "./network-policy";
 import {
   EXPECTED_STATUS_HEADER,
   isDiagnosticRequestHeader,
@@ -207,6 +208,7 @@ export function createPluginHttpSend(
 ): PluginHttpSend {
   return async (request, signal) => {
     signal?.throwIfAborted();
+    assertNetworkAllowed(request.url, "plugin");
     const requestId = crypto.randomUUID();
     const ready = createReady();
     let registered = false;

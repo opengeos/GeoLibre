@@ -39,6 +39,7 @@ from .mssql import (
 from .mssql import (
     router as mssql_router,
 )
+from .network_policy import apply_gdal_environment, network_mode
 from .obia import router as obia_router
 from .pointcloud import router as pointcloud_router
 from .postgis import close_postgis_pool
@@ -82,6 +83,10 @@ async def _lifespan(_app: FastAPI):
         close_postgis_pool()
         close_mssql_pool()
 
+
+# Strict offline mode: GDAL/PROJ network drivers off before any router
+# imports a reader.
+apply_gdal_environment()
 
 app = FastAPI(title="GeoLibre Server", version=__version__, lifespan=_lifespan)
 app.add_exception_handler(MssqlWriteRolledBack, mssql_write_rolled_back_handler)
@@ -212,7 +217,7 @@ app.include_router(obia_router)
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "networkMode": network_mode()}
 
 
 @app.post("/shutdown")

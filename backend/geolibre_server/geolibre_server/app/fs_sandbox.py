@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from .network_policy import EgressBlockedError, check_local_path
 from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
 
 
@@ -105,6 +106,12 @@ def validate_input_path(
     """
     if not input_path.strip():
         raise HTTPException(status_code=400, detail="input_path is required")
+    # Strict offline mode: a remote dataset path would make GDAL open a
+    # socket, so it is refused before any reader sees it.
+    try:
+        check_local_path(input_path)
+    except EgressBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     source = Path(input_path).expanduser()
     # Confine reads to allowlisted roots BEFORE the existence test so
     # out-of-root paths always get the same 403 (a 400/403 split would leak

@@ -161,6 +161,8 @@ export interface DesktopSettings {
    * desktop (Tauri) build; on the web these settings are inert.
    */
   updates: UpdateSettings;
+  /** Network egress preference (strict offline mode). */
+  network: NetworkSettings;
   /** Native-app project restoration policy. Browser builds ignore this setting. */
   startup: StartupSettings;
   /** Configurable elevation-data source used by Quick Analysis tools (issue #4166). */
@@ -231,6 +233,14 @@ export interface ThemeSettings {
   scheme: ThemeScheme;
   /** Hex color backing the "custom" scheme (ignored by the presets). */
   customColor: string;
+}
+
+export interface NetworkSettings {
+  /**
+   * Strict offline mode: refuse every request that would
+   * leave this machine. A `network.mode` in deployment.json overrides this.
+   */
+  strictOffline: boolean;
 }
 
 export interface UpdateSettings {
@@ -393,6 +403,10 @@ export const DEFAULT_UI_PROFILE_SETTINGS: UiProfileSettings = {
   hiddenMenuItems: [],
 };
 
+export const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
+  strictOffline: false,
+};
+
 export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   checkOnStartup: true,
   notificationLevel: "all",
@@ -433,6 +447,7 @@ const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   theme: DEFAULT_THEME_SETTINGS,
   uiProfile: DEFAULT_UI_PROFILE_SETTINGS,
   updates: DEFAULT_UPDATE_SETTINGS,
+  network: DEFAULT_NETWORK_SETTINGS,
   startup: DEFAULT_STARTUP_SETTINGS,
   quickAnalysisDem: DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
 };
@@ -479,6 +494,7 @@ export function normalizeDesktopSettings(settings: unknown): DesktopSettings {
     theme: normalizeThemeSettings(candidate.theme),
     uiProfile: normalizeUiProfileSettings(candidate.uiProfile),
     updates: normalizeUpdateSettings(candidate.updates),
+    network: normalizeNetworkSettings(candidate.network),
     startup: normalizeStartupSettings(candidate.startup),
     quickAnalysisDem: normalizeQuickAnalysisDemSettings(candidate.quickAnalysisDem),
   };
@@ -642,6 +658,17 @@ function normalizeThemeSettings(theme: unknown): ThemeSettings {
     customColor: isHexColor(candidate.customColor)
       ? candidate.customColor.trim().toLowerCase()
       : DEFAULT_THEME_SETTINGS.customColor,
+  };
+}
+
+function normalizeNetworkSettings(network: unknown): NetworkSettings {
+  if (!network || typeof network !== "object") return DEFAULT_NETWORK_SETTINGS;
+  const candidate = network as Partial<NetworkSettings>;
+  return {
+    strictOffline:
+      typeof candidate.strictOffline === "boolean"
+        ? candidate.strictOffline
+        : DEFAULT_NETWORK_SETTINGS.strictOffline,
   };
 }
 

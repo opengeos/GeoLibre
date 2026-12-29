@@ -5,6 +5,8 @@ import "./lib/maplibre-worker";
 import { isEarthdataProxyUrl } from "@geolibre/plugins/earthdata-relay";
 import { installEarthdataFetchAuth } from "./lib/earthdata-fetch-auth";
 import { installOpfsRangeCache } from "./lib/opfs-workspace";
+import { installNetworkPolicyInterceptors, setNetworkPolicyPending } from "./lib/network-policy";
+import { startNetworkPolicy } from "./lib/network-policy-startup";
 import React from "react";
 import ReactDOM from "react-dom/client";
 /* App typeface — see the --font-sans/--font-mono note in index.css.
@@ -91,6 +93,11 @@ installOpfsRangeCache({
 });
 
 installDiagnosticsCapture();
+// Strict offline mode: wraps fetch/XHR/WebSocket/EventSource/
+// sendBeacon above the diagnostics wrapper, so a refused request is never even
+// attempted. The policy itself is resolved once deployment.json has answered
+// (below); cross-origin fetches issued before then wait for it.
+installNetworkPolicyInterceptors(window);
 
 // A deployment-configured app name also titles the browser tab; index.html's
 // static <title> stays the fallback when none is set. Best effort: a title
@@ -107,6 +114,9 @@ applyConfiguredDocumentTitle();
 // marker keeps a 404 at info level.
 const deploymentPolicyReady = loadDeploymentPolicy().then((policy) => {
   applyConfiguredDocumentTitle();
+  // Network policy first: everything after it (regional basemaps, capability
+  // gated features) may already issue requests.
+  startNetworkPolicy();
   // Regional basemaps (served from mainland China) a loaded project names are
   // confirmed by the user first, or refused when the deployment disabled them.
   // Installed before the first render, so no startup project load slips past.
@@ -115,6 +125,8 @@ const deploymentPolicyReady = loadDeploymentPolicy().then((policy) => {
   // app must fail to start rather than render with the default full grant.
   applyDeploymentCapabilities(policy);
 });
+
+setNetworkPolicyPending(deploymentPolicyReady);
 
 const nativeShareAuthReady = isDesktopRuntime()
   ? initializeNativeShareAuth(markColdShareCallback)

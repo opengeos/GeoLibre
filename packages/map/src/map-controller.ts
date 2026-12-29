@@ -45,6 +45,7 @@ import {
   notifyMapCrsChange,
   notifyMapDisplayCrsChange,
 } from "./active-map-crs";
+import { withMapRequestFilter } from "./request-policy";
 import { transformTileRequest } from "./tile-request-headers";
 import {
   type BuiltInMapControl,
@@ -184,7 +185,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       pixelRatio: resolveMapPixelRatio(),
       // The map's only request transform: plugins register headers for their
       // tile services rather than replacing it (see tile-request-headers.ts).
-      transformRequest: transformTileRequest,
+      transformRequest: withMapRequestFilter(transformTileRequest),
     });
     ensureGeneratedImageHandler(this.map);
     // A leftover text selection would otherwise turn a map drag into a native

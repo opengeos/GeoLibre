@@ -5,6 +5,7 @@
 // http://tauri.localhost on Windows); requests are never retried via native HTTP.
 
 import type { fetch as nativeHttpFetch } from "@tauri-apps/plugin-http";
+import { guardNativeFetch } from "./network-policy";
 import { DIAGNOSTIC_REQUEST_HEADERS } from "./diagnostics";
 import { DEFAULT_SHARE_BASE_URL, resolveShareBaseUrl } from "./share-geolibre";
 
@@ -114,5 +115,5 @@ export function createNativeShareFetch(
 export async function installNativeShareFetch(): Promise<void> {
   if (requestOrigin(resolveShareBaseUrl() ?? "") !== shippedShareOrigin()) return;
   const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-  setShareFetch(createNativeShareFetch(tauriFetch));
+  setShareFetch(createNativeShareFetch(guardNativeFetch(tauriFetch)));
 }

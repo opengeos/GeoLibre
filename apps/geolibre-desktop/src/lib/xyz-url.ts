@@ -9,6 +9,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import i18next from "i18next";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
+import { assertNetworkAllowed } from "./network-policy";
 import { fetchUrlBytes, resolveUrlRedirect } from "./native-http";
 import {
   isHttpWmsUrl,
@@ -235,6 +236,7 @@ async function fetchNativeTile(
   // per tile and evict more relevant entries from the 500-record ring buffer.
   // A transient 5xx or 429 is retried: MapLibre would not ask for the tile
   // again until the view changes.
+  assertNetworkAllowed(url);
   const payload = options?.noCache ? { url, noCache: true } : { url };
   const bytes = await fetchTileWithRetry(
     () => invoke<ArrayBuffer | Uint8Array | number[]>("fetch_url_bytes", payload),

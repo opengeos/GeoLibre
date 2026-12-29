@@ -97,6 +97,19 @@ export interface AiPolicy {
   model?: string;
 }
 
+/**
+ * Network egress policy (strict offline mode). `mode` set
+ * here is authoritative: the user's Settings toggle cannot override it.
+ */
+export interface NetworkDeploymentPolicy {
+  mode?: NetworkDeploymentMode;
+  /** Origins (`https://host[:port]`) still reachable in strict-offline mode. */
+  allowedOrigins?: string[];
+}
+
+export type NetworkDeploymentMode = (typeof NETWORK_DEPLOYMENT_MODES)[number];
+export const NETWORK_DEPLOYMENT_MODES = ["online", "strict-offline"] as const;
+
 /** Application branding. */
 export interface BrandingPolicy {
   appName?: string;
@@ -122,6 +135,7 @@ export interface DeploymentPolicy {
    */
   osmInvalid?: true;
   ai?: AiPolicy;
+  network?: NetworkDeploymentPolicy;
   branding?: BrandingPolicy;
 }
 
@@ -140,6 +154,8 @@ export const OVERPASS_URL_PATTERN = new RegExp(
   "^(?:https://(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)*(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]))(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?(?:/[^\\s?#]*)?$",
 );
 const APP_NAME_MAX = 60;
+/** A bare http(s) origin: scheme, host, optional port; no path, query or credentials. */
+const NETWORK_ORIGIN = /^https?:\/\/[^/\s?#@]+$/;
 
 const TOP_LEVEL_KEYS = new Set([
   "$schema",
@@ -154,6 +170,7 @@ const TOP_LEVEL_KEYS = new Set([
   "geolens",
   "osm",
   "ai",
+  "network",
   "branding",
 ]);
 
@@ -427,6 +444,19 @@ function readAi(v: unknown): Result<AiPolicy> {
   return "error" in r ? r : { value: r.value as AiPolicy };
 }
 
+function readNetwork(v: unknown): Result<NetworkDeploymentPolicy> {
+  const obj = readObject(v, ["mode", "allowedOrigins"]);
+  if ("error" in obj) return obj;
+  const r = readFields(obj.value, {
+    mode: (x) =>
+      typeof x === "string" && (NETWORK_DEPLOYMENT_MODES as readonly string[]).includes(x)
+        ? { value: x }
+        : err(`'mode' must be one of: ${NETWORK_DEPLOYMENT_MODES.join(", ")}`),
+    allowedOrigins: (x) => readIdList(x, "allowedOrigins", NETWORK_ORIGIN),
+  });
+  return "error" in r ? r : { value: r.value as NetworkDeploymentPolicy };
+}
+
 function readBranding(v: unknown): Result<BrandingPolicy> {
   const obj = readObject(v, ["appName", "welcome"]);
   if ("error" in obj) return obj;
@@ -454,6 +484,7 @@ const SECTION_READERS: Record<string, (v: unknown) => Result<unknown>> = {
   geolens: readGeoLens,
   osm: readOsm,
   ai: readAi,
+  network: readNetwork,
   branding: readBranding,
 };
 

@@ -15,6 +15,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isCredentialUrlParam, redactUrlCredentials } from "@geolibre/core";
 import { appendDiagnostic, formatUnknown, type DiagnosticInput } from "./diagnostics";
 import { classifyFetchFailure } from "./fetch-error";
+import { assertNetworkAllowed } from "./network-policy";
 import { decodeProcessBase64 } from "./ogc-process-base64";
 
 // Diagnostics URL/detail text is redacted for every native command so a fetch of
@@ -146,6 +147,8 @@ async function invokeNativeHttp<T>(
   options?: FetchUrlResponseOptions,
   payload?: { method: NativeHttpMethod; body?: string; accept?: string; preferAsync?: boolean },
 ): Promise<T> {
+  // Strict offline mode: refused before the Rust side opens a socket.
+  assertNetworkAllowed(url);
   const startedAt = performance.now();
   try {
     // `timeoutSecs` is omitted rather than sent as undefined so the Rust side

@@ -597,5 +597,41 @@
     "parser": {
       "dropped": ["layerLibrary"]
     }
+  },
+  "network-mode-unknown": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": { "mode": "airplane" }
+    },
+    "container": "network.mode must be one of: online, strict-offline",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-origin-wildcard": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": { "mode": "strict-offline", "allowedOrigins": ["*"] }
+    },
+    "container": "network.allowedOrigins[0] must be an http(s) origin",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-origin-path": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": { "allowedOrigins": ["https://tiles.example.com/path"] }
+    },
+    "container": "network.allowedOrigins[0] must be an http(s) origin",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
   }
 }

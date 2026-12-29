@@ -16,6 +16,7 @@ import {
   Mountain,
   Palette,
   SlidersHorizontal,
+  WifiOff,
 } from "lucide-react";
 
 export type SettingsSection =
@@ -31,6 +32,7 @@ export type SettingsSection =
   | "environment"
   | "cloudStorage"
   | "updates"
+  | "network"
   | "startup";
 
 /** A field a deep-link can ask Settings to focus once the section renders. */
@@ -82,6 +84,7 @@ export const SECTION_ITEMS: Array<{
   { id: "environment", labelKey: "settings.section.environment", icon: Braces },
   { id: "cloudStorage", labelKey: "settings.section.cloudStorage", icon: Cloud },
   { id: "updates", labelKey: "settings.section.updates", icon: DownloadCloud },
+  { id: "network", labelKey: "settings.section.network", icon: WifiOff },
   { id: "startup", labelKey: "settings.section.startup", icon: FolderOpen },
 ];
 

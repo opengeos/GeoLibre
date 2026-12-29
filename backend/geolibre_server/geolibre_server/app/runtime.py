@@ -27,6 +27,8 @@ from typing import Any, Callable, Sequence
 
 from pydantic import BaseModel
 
+from .network_policy import is_strict_offline
+
 RUNTIME_DISCOVERY_TIMEOUT_SECS = 5
 RUNTIME_CATALOG_TIMEOUT_SECS = 120
 RUNTIME_SETUP_TIMEOUT_SECS = 600
@@ -236,6 +238,11 @@ def _download_verified(url: str, expected_sha256: str, target: Path) -> None:
         RuntimeBootstrapError: If the download fails, is too large, or its
             digest does not match the pinned value.
     """
+    if is_strict_offline():
+        raise RuntimeBootstrapError(
+            "Strict offline mode: the uv runtime is not bundled and cannot be downloaded. "
+            "Install it beforehand or disable strict offline mode."
+        )
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "GeoLibre uv-bootstrap"},

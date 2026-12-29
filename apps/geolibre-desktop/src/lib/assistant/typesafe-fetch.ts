@@ -1,3 +1,4 @@
+import { guardNativeFetch } from "../network-policy";
 import { isTauri } from "../is-tauri";
 import type { SystemOneFetch } from "./system-one";
 
@@ -40,7 +41,8 @@ async function resolveTransport(): Promise<SystemOneFetch> {
     const { fetch: nativeFetch } = (await import("@tauri-apps/plugin-http")) as {
       fetch: NativeFetch;
     };
-    return (url, init) => nativeFetch(url, init as RequestInit);
+    const guarded = guardNativeFetch(nativeFetch);
+    return (url, init) => guarded(url, init as RequestInit);
   } catch (error) {
     // A missing capability must not disable the feature outright: browser fetch
     // still works wherever the origin happens to be allowed.

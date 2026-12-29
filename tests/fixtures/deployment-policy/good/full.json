@@ -76,6 +76,10 @@
     "enabled": true,
     "model": "gpt-5-mini"
   },
+  "network": {
+    "mode": "strict-offline",
+    "allowedOrigins": ["https://tiles.example.com"]
+  },
   "branding": {
     "appName": "Acme Maps",
     "welcome": false

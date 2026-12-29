@@ -7,6 +7,7 @@
  */
 
 import type { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
+import { assertNetworkAllowed } from "./network-policy";
 import type {
   GeoLibreRemoteDownloadOptions,
   GeoLibreRemoteDownloadResult,
@@ -39,6 +40,7 @@ export function createRemoteDownload(
   options: GeoLibreRemoteDownloadOptions,
 ) => Promise<GeoLibreRemoteDownloadResult | null> {
   return async (url, options) => {
+    assertNetworkAllowed(url);
     const { signal } = options;
     signal?.throwIfAborted();
     // Plugins may be plain JavaScript, so check what the type promises.

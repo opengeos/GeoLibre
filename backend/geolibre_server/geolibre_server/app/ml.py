@@ -47,6 +47,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
+from .network_policy import EgressBlockedError, check_egress
 from .runtime import (
     RuntimeBootstrapError,
     _clean_env,
@@ -146,8 +147,17 @@ def _get_async_client(httpx: Any) -> Any:
         return client
 
 
+def _require_egress(base: str) -> None:
+    """Strict offline mode: an external samgeo-api is unreachable by policy."""
+    try:
+        check_egress(base)
+    except EgressBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
 def _sync_get(httpx: Any, url: str, *, timeout: float) -> Any:
     """Issue a sync GET using the shared httpx.Client when available."""
+    check_egress(url)
     client = _get_sync_client(httpx)
     if client is not None:
         return client.get(url, timeout=timeout)
@@ -483,6 +493,7 @@ async def _forward_get(path: str):
     except RuntimeBootstrapError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     base = await _resolve_base()
+    _require_egress(base)
     try:
         client = _get_async_client(httpx)
         resp = await client.get(f"{base}{path}", timeout=_GET_TIMEOUT_SECS)
@@ -567,6 +578,7 @@ async def _forward_segment(request: Request, path: str) -> Response:
                         )
                     yield chunk
 
+        _require_egress(base)
         try:
             client = _get_async_client(httpx)
             resp = await client.post(

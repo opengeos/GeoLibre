@@ -1,4 +1,5 @@
 import type { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
+import { assertNetworkAllowed } from "./network-policy";
 
 interface ArcGISResponse {
   status: number;
@@ -113,6 +114,7 @@ export function createArcGISRequest(
 ): ArcGISRequest {
   return async (url, signal, body) => {
     signal?.throwIfAborted();
+    assertNetworkAllowed(url);
     const requestId = crypto.randomUUID();
     const ready = createReady();
     let registered = false;
