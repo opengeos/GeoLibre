@@ -1339,7 +1339,11 @@ describe("emerging hot spot (space-time cube)", () => {
     const pts: Array<[number, number, Record<string, unknown>]> = [];
     for (let day = 0; day < 6; day++) {
       const t = BASE + day * DAY_MS;
-      pts.push([0, 0, { t, w: 8 }], [0.4, 0.4, { t, w: 8 }], [0.2, 0.2, { t, w: 20 + day * 2e-10 }]);
+      pts.push(
+        [0, 0, { t, w: 8 }],
+        [0.4, 0.4, { t, w: 8 }],
+        [0.2, 0.2, { t, w: 20 + day * 2e-10 }],
+      );
     }
     const { results } = run(emergingHotSpotTool, pointLayer(pts), {
       ...cubeParams,
