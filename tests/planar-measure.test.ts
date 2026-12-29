@@ -178,6 +178,7 @@ describe("planar measurement", () => {
       seen.join(","),
     );
     // A projected map CRS is used when the host reports one.
+    const seenCodes: string[] = [];
     const swiss = createPlanarMeasureCalculator(
       earth,
       {
@@ -185,10 +186,10 @@ describe("planar measurement", () => {
         definition:
           "+proj=somerc +lat_0=46.9524055555556 +lon_0=7.43958333333333 +k_0=1 +x_0=2600000 +y_0=1200000 +ellps=bessel +towgs84=674.374,15.056,405.346,0,0,0,0 +units=m +no_defs",
       },
-      (grid) => seen.push(grid.code),
+      (grid) => seenCodes.push(grid.code),
     );
     assert.ok(swiss.distance({ lng: 7.44, lat: 46.95 }, { lng: 7.45, lat: 46.95 }) > 700);
-    assert.equal(seen.at(-1), "EPSG:2056");
+    assert.equal(seenCodes.at(-1), "EPSG:2056");
   });
 
   it("the panel's method survives a body switch and is validated", () => {
