@@ -114,7 +114,7 @@
   },
   "dependencies": {
     "@carbonplan/zarr-layer": "0.13.0",
-    "@deck.gl/aggregation-layers": "^9.4.2",
+    "@deck.gl/aggregation-layers": "^10.0.0",
     "@deck.gl/core": "^9.4.2",
     "@deck.gl/geo-layers": "^9.4.2",
     "@deck.gl/layers": "^9.4.2",
