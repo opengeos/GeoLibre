@@ -12,6 +12,8 @@ type ExternalPlugins = typeof import("../apps/geolibre-desktop/src/lib/external-
 const events: string[] = [];
 let sealFails = false;
 let bundleIds: string[] = [];
+/** Added to the manifest of every bundle. */
+let manifestFields: Record<string, unknown> = {};
 
 function entrySource(id: string): string {
   return `globalThis.__sealTestEvents.push("evaluate ${id}");
@@ -46,7 +48,7 @@ function installShims(): void {
             pluginsDirectories: ["/plugins"],
             bundles: bundleIds.map((id) => ({
               archiveName: `${id}.zip`,
-              manifest: { id, name: id, version: "1.0.0", entry: "index.js" },
+              manifest: { id, name: id, version: "1.0.0", entry: "index.js", ...manifestFields },
               entrySource: entrySource(id),
             })),
             errors: [],
@@ -110,6 +112,44 @@ describe("external plugin loading closes credential reads", () => {
       "evaluate seal-first",
       "evaluate seal-second",
     ]);
+  });
+
+  // The desktop shell passes these on from plugin.json without checking them (#4414).
+  it("uses a disk plugin's manifest engines and assistant, and refuses invalid ones", async () => {
+    try {
+      bundleIds = ["manifest-fields"];
+      const assistant = { description: "Searches a catalogue" };
+      manifestFields = { engines: ["maplibre"], assistant };
+      const manager = new PluginManagerCtor();
+      const loaded = await externalPlugins.loadExternalPlugins(manager, [], [], { policy: null });
+      assert.deepEqual(loaded.issues, []);
+      const plugin = manager.list().find(({ id }) => id === "manifest-fields");
+      assert.deepEqual(plugin?.engines, ["maplibre"]);
+      assert.deepEqual(plugin?.assistant, assistant);
+
+      bundleIds = ["manifest-invalid"];
+      for (const runtime of [undefined, "worker"]) {
+        for (const [fields, message] of [
+          [{ engines: "cesium" }, /Plugin engines must be/],
+          [{ engines: ["webgl"] }, /Plugin engines must be/],
+          [{ assistant: { description: "x".repeat(301) } }, /Plugin assistant must be/],
+        ] as const) {
+          events.length = 0;
+          manifestFields = { ...fields, ...(runtime ? { runtime } : {}) };
+          const refused = await externalPlugins.loadExternalPlugins(
+            new PluginManagerCtor(),
+            [],
+            [],
+            { policy: null },
+          );
+          assert.deepEqual(refused.loadedPluginIds, []);
+          assert.match(refused.issues[0].message, message);
+          assert.ok(!events.includes("evaluate manifest-invalid"));
+        }
+      }
+    } finally {
+      manifestFields = {};
+    }
   });
 
   // Plugins call it synchronously, so it can't wait for the readers itself.

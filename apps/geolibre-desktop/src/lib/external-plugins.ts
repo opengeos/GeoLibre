@@ -668,6 +668,26 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
 }
 
 /**
+ * Refuse `engines` or `assistant` values the host cannot use, rather than
+ * letting them reach isPluginEngineSupported or the assistant's prompt.
+ *
+ * @param source - A plugin manifest or an exported plugin.
+ * @throws When either value is declared and not valid.
+ */
+function assertPluginEnginesAndAssistant(source: { engines?: unknown; assistant?: unknown }): void {
+  if (source.engines !== undefined && !isPluginEngineList(source.engines)) {
+    throw new Error(
+      'Plugin engines must be an array of "maplibre", "mapbox", "cesium" or "arcgis".',
+    );
+  }
+  if (source.assistant !== undefined && !isPluginAssistantInfo(source.assistant)) {
+    throw new Error(
+      `Plugin assistant must be an object with a description of at most ${MAX_PLUGIN_ASSISTANT_DESCRIPTION_LENGTH} characters.`,
+    );
+  }
+}
+
+/**
  * Imports an external plugin bundle by creating an ephemeral object URL, verifying its export contract,
  * and propagating manifest engines and assistant metadata when omitted by the candidate plugin.
  *
@@ -684,6 +704,9 @@ async function importExternalPlugin(
   // Declarations present only on the exported plugin object are checked below
   // after module evaluation and before registration or activation.
   assertPluginApiCompatible(bundle.manifest, hostApiVersion);
+  // A folder or zip the desktop shell reads did not go through
+  // isExternalPluginManifest.
+  assertPluginEnginesAndAssistant(bundle.manifest);
   // Plugin code running in the host context can call any Tauri command; saved
   // credentials must be unreadable first (#2858). Sandboxed worker/iframe
   // plugins execute in isolation with explicit manifest capability enforcement.
@@ -718,19 +741,10 @@ async function importExternalPlugin(
     if (candidate.activeByDefault) {
       throw new Error("External plugins cannot use activeByDefault.");
     }
-    // The manifest's engines are validated by isExternalPluginManifest; the
-    // exported plugin's own engines are not, so check them here rather than
-    // letting an unexpected value reach isPluginEngineSupported.
-    if (candidate.engines !== undefined && !isPluginEngineList(candidate.engines)) {
-      throw new Error('Plugin engines must be an array of "maplibre" or "cesium".');
-    }
+    // The exported plugin can declare its own.
+    assertPluginEnginesAndAssistant(candidate);
     if (bundle.manifest.engines && !candidate.engines) {
       candidate.engines = bundle.manifest.engines;
-    }
-    if (candidate.assistant !== undefined && !isPluginAssistantInfo(candidate.assistant)) {
-      throw new Error(
-        `Plugin assistant must be an object with a description of at most ${MAX_PLUGIN_ASSISTANT_DESCRIPTION_LENGTH} characters.`,
-      );
     }
     if (bundle.manifest.assistant && !candidate.assistant) {
       candidate.assistant = bundle.manifest.assistant;
