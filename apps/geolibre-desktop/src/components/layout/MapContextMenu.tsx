@@ -66,8 +66,8 @@ import { useLineOfSightTool } from "../../lib/line-of-sight-store";
 import { useNavigationTool } from "../../lib/navigation/store";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
 import { translateQuickAnalysisDemError } from "../../lib/quick-analysis-dem-settings";
-import { runViewshed } from "../../lib/run-viewshed";
-import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
+import { lazyChunk } from "../../lib/lazy-chunk";
+import { getTerrainVisibility, useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
 import {
   briefingRadiusForViewport,
@@ -75,6 +75,10 @@ import {
   buildSpatialBriefingLabels,
 } from "../../lib/spatial-briefing";
 import { RoutingConsentDialog } from "./RoutingConsentDialog";
+
+// The map mounts this menu at startup, so the viewshed code loads with the
+// first run (issue #4110).
+const loadViewshed = lazyChunk("The viewshed tool", () => import("../../lib/run-viewshed"));
 
 interface ContextMenuState {
   /** Monotonic id so each right-click remounts the menu at the new anchor. */
@@ -306,16 +310,26 @@ export function MapContextMenu({
       setViewshedBusy(true);
       const toolName = t("quickAnalysis.viewshedToolName");
       const reportStatus = beginQuickAnalysisRun(toolName);
-      void runViewshed({
-        lng,
-        lat,
-        radiusMeters,
-        mapControllerRef,
-        signal: controller.signal,
-        layerName: t("quickAnalysis.viewshedLayerName", {
-          radius: formatViewshedRadius(radiusMeters),
-        }),
-      })
+      // Read before the code loads, so a setting changed meanwhile affects only
+      // later runs.
+      const curvature = getTerrainVisibility();
+      const outputFormat = viewshedOutputRaster ? "raster" : "image";
+      void loadViewshed()
+        .then(({ runViewshed }) => {
+          if (controller.signal.aborted) return null;
+          return runViewshed({
+            lng,
+            lat,
+            radiusMeters,
+            mapControllerRef,
+            signal: controller.signal,
+            layerName: t("quickAnalysis.viewshedLayerName", {
+              radius: formatViewshedRadius(radiusMeters),
+            }),
+            curvature,
+            outputFormat,
+          });
+        })
         .then((result) => {
           reportStatus(
             controller.signal.aborted || result
@@ -343,7 +357,7 @@ export function MapContextMenu({
           setViewshedBusy(false);
         });
     },
-    [menu, viewshedBusy, t, formatViewshedRadius, mapControllerRef],
+    [menu, viewshedBusy, viewshedOutputRaster, t, formatViewshedRadius, mapControllerRef],
   );
 
   // Line of sight (#2858) draws transient MapLibre style layers, so it is

@@ -3,13 +3,12 @@ import { Button, ScrollArea, Separator } from "@geolibre/ui";
 import { RASTER_SOURCE_KIND } from "@geolibre/plugins/raster-symbology-texture";
 import { TIME_SLIDER_SOURCE_KIND } from "@geolibre/plugins/time-slider-state";
 import type { MapEngine } from "@geolibre/map";
-import { PanelRightClose } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { NetcdfProfilePanel } from "../NetcdfProfilePanel";
 import { RasterSymbologySection } from "../RasterSymbologySection";
 import { TimeSliderSymbologySection } from "../TimeSliderSymbologySection";
-import { STYLE_PANEL_ASIDE_CLASS, STYLE_PANEL_SCROLL_CLASS } from "./constants";
+import { STYLE_PANEL_SCROLL_CLASS } from "./constants";
 import { WmsLegendSection } from "./WmsLegendSection";
 import { StacRenderingSection } from "./StacRenderingSection";
 import { RasterShaderSection } from "./RasterShaderSection";
@@ -17,8 +16,6 @@ import { RasterStyleSlider } from "./style-inputs";
 
 interface RasterStylePanelProps {
   layer: GeoLibreLayer;
-  resizeHandle: ReactNode;
-  setIsCollapsed: (collapsed: boolean) => void;
   arcgisRasterEffectIgnored: boolean;
   beforeIdControl: ReactNode;
   zoomRangeControls: ReactNode;
@@ -28,16 +25,14 @@ interface RasterStylePanelProps {
 }
 
 /**
- * The Style panel for a raster layer: opacity, the MapLibre raster paint
+ * The Style panel body for a raster layer: opacity, the MapLibre raster paint
  * sliders, and the raster / Time Slider / spectral-profile sections.
  *
  * @param props - The layer, the shared controls and the raster flags.
- * @returns The panel body.
+ * @returns The panel body, to render inside `StylePanelShell`.
  */
 export function RasterStylePanel({
   layer,
-  resizeHandle,
-  setIsCollapsed,
   arcgisRasterEffectIgnored,
   beforeIdControl,
   zoomRangeControls,
@@ -54,23 +49,7 @@ export function RasterStylePanel({
     Boolean(activeRendererKey) && mapControllerRef.current?.capabilities.styleSpec === false;
   const { style } = layer;
   return (
-    <aside aria-label={t("style.panelLabel")} className={STYLE_PANEL_ASIDE_CLASS}>
-      {resizeHandle}
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
-        <span className="truncate text-sm font-semibold">
-          {t("style.headingWithLayer", { name: layer.name })}
-        </span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 shrink-0"
-          title={t("style.collapse")}
-          aria-label={t("style.collapse")}
-          onClick={() => setIsCollapsed(true)}
-        >
-          <PanelRightClose className="h-4 w-4" />
-        </Button>
-      </div>
+    <>
       <ScrollArea className={STYLE_PANEL_SCROLL_CLASS}>
         {/* Padding on the inner content with extra right clearance so the
             overlay scrollbar never covers a control's right edge. */}
@@ -214,6 +193,6 @@ export function RasterStylePanel({
       <p className="p-2 text-[10px] text-muted-foreground">
         {isDeckRasterLayer ? t("style.raster.footerDeck") : t("style.raster.footerMaplibre")}
       </p>
-    </aside>
+    </>
   );
 }
