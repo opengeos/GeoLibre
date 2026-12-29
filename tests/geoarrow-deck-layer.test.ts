@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { createExpression, v8 } from "@maplibre/maplibre-gl-style-spec";
 import {
   DEFAULT_LAYER_STYLE,
+  LARGE_VECTOR_FEATURE_THRESHOLD,
   clearVectorDatasets,
   featureCollectionToGeoArrow,
   registerVectorDataset,
@@ -175,6 +176,8 @@ function assertFillsExactArea(label: string, rings: Ring[]): void {
 function createFakeMapForController() {
   const sources = new Map<string, unknown>();
   const layers = new Map<string, { id: string; type: string; source?: string }>();
+  const listeners = new Map<string, Set<() => void>>();
+  let terrain: { source: string; exaggeration?: number } | null = null;
   const map = {
     getStyle: () => ({ layers: [...layers.values()] }),
     getLayersOrder: () => [...layers.keys()],
@@ -207,16 +210,68 @@ function createFakeMapForController() {
     getLayoutProperty: () => undefined,
     getFilter: () => undefined,
     getZoom: () => 5,
-    getTerrain: () => null,
-    setTerrain: () => {},
-    on: () => {},
-    off: () => {},
+    getTerrain: () => terrain,
+    // Like MapLibre, announces every call: on, off and a new exaggeration.
+    setTerrain: (next: typeof terrain) => {
+      terrain = next;
+      for (const listener of listeners.get("terrain") ?? []) listener();
+    },
+    on: (type: string, listener: () => void) => {
+      listeners.set(type, (listeners.get(type) ?? new Set()).add(listener));
+    },
+    off: (type: string, listener: () => void) => {
+      listeners.get(type)?.delete(listener);
+    },
     once: () => {},
     triggerRepaint: () => {},
     remove: () => {},
     stop: () => {},
   };
-  return { map, sources, layers };
+  return { map, sources, layers, listeners };
+}
+
+/** A controller on a fake map, drawing one layer too large to keep in the store. */
+function createLargeLayerController() {
+  const batch = featureCollectionToGeoArrow(
+    {
+      type: "FeatureCollection",
+      features: Array.from({ length: LARGE_VECTOR_FEATURE_THRESHOLD + 1 }, (_, index) => ({
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [(index % 300) / 100, Math.floor(index / 300) / 100],
+        },
+        properties: { index },
+      })),
+    },
+    { columnar: true },
+  );
+  assert.ok(batch);
+  const layer: GeoLibreLayer = {
+    id: "large",
+    name: "Large",
+    type: "geojson",
+    source: {},
+    visible: true,
+    opacity: 1,
+    style: DEFAULT_LAYER_STYLE,
+    metadata: {},
+    datasetId: registerVectorDataset(batch),
+  };
+  const fake = createFakeMapForController();
+  const controller = new MapController();
+  Object.assign(controller, { map: fake.map, styleReady: true });
+  const published: string[][] = [];
+  controller.setGeoArrowDeckHost({
+    syncGeoArrowLayers: (descriptors) => published.push(descriptors.map(({ id }) => id)),
+  });
+  /** What draws the layer: deck.gl, MapLibre's layers, or (a fault) both or neither. */
+  const drawnBy = () => ({
+    deck: published.at(-1) ?? [],
+    maplibre: [...fake.layers.values()].map(({ type }) => type),
+    source: (fake.sources.get("source-large") as { type: string } | undefined)?.type,
+  });
+  return { ...fake, controller, layer, drawnBy };
 }
 
 describe("geoarrow-deck-layer", () => {
@@ -1125,6 +1180,91 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(mpPick0?.feature.properties?.name, "Archipelago A");
     assert.equal(mpPick1?.featureIndex, 1);
     assert.equal(mpPick1?.feature.properties?.name, "Island B");
+  });
+
+  it("hands a large layer to MapLibre while 3D terrain is on", async () => {
+    clearVectorDatasets();
+    const { controller, layer, drawnBy } = createLargeLayerController();
+    const onDeck = { deck: ["large"], maplibre: [], source: undefined };
+    const onMapLibre = { deck: [], maplibre: ["circle"], source: "vector" };
+
+    controller.syncLayers([layer]);
+    assert.deepEqual(drawnBy(), onDeck);
+
+    // The layer itself does not change, so only the terrain switch can move it.
+    controller.setTerrainEnabled(true);
+    await Promise.resolve();
+    assert.deepEqual(drawnBy(), onMapLibre);
+    assert.equal(controller.isGeoArrowDeckLayer("large"), false);
+    const exported = await controller.getLayerGeoJson("large");
+    assert.equal(exported?.features.length, LARGE_VECTOR_FEATURE_THRESHOLD + 1);
+
+    controller.setTerrainEnabled(false);
+    await Promise.resolve();
+    assert.deepEqual(drawnBy(), onDeck);
+
+    // A layer added over terrain never goes to deck.gl at all.
+    controller.syncLayers([]);
+    controller.setTerrainEnabled(true);
+    controller.syncLayers([layer]);
+    assert.deepEqual(drawnBy(), onMapLibre);
+    controller.destroy();
+    clearVectorDatasets();
+  });
+
+  it("keeps a large layer's tiles when terrain changes but stays on", async () => {
+    clearVectorDatasets();
+    const { controller, layer, map, sources, drawnBy } = createLargeLayerController();
+    controller.setTerrainEnabled(true);
+    controller.syncLayers([layer]);
+    const tiles = sources.get("source-large");
+    assert.ok(tiles);
+
+    let syncs = 0;
+    const syncLayers = controller.syncLayers.bind(controller);
+    controller.syncLayers = (next) => {
+      syncs += 1;
+      syncLayers(next);
+    };
+    // The terrain control sets a new exaggeration on the map itself.
+    const terrain = map.getTerrain();
+    assert.ok(terrain);
+    map.setTerrain({ ...terrain, exaggeration: 2 });
+    await Promise.resolve();
+    assert.equal(syncs, 1);
+    assert.equal(sources.get("source-large"), tiles);
+
+    // Replacing the elevation source switches terrain off and back on.
+    syncs = 0;
+    await controller.setTerrainCogSource(null);
+    await Promise.resolve();
+    assert.equal(syncs, 1);
+    assert.equal(controller.isTerrainEnabled(), true);
+    assert.equal(sources.get("source-large"), tiles);
+    assert.deepEqual(drawnBy().deck, []);
+    controller.destroy();
+    clearVectorDatasets();
+  });
+
+  it("listens for terrain only while a layer depends on it", () => {
+    clearVectorDatasets();
+    const { controller, layer, listeners } = createLargeLayerController();
+    const listening = () => listeners.get("terrain")?.size ?? 0;
+    // MapLibre draws a filtered layer with or without terrain.
+    const filtered: GeoLibreLayer = { ...layer, filterExpression: [">", ["get", "index"], 5] };
+
+    controller.syncLayers([filtered]);
+    assert.equal(listening(), 0);
+    controller.syncLayers([layer]);
+    controller.syncLayers([layer, { ...filtered, id: "filtered" }]);
+    assert.equal(listening(), 1);
+    controller.syncLayers([filtered]);
+    assert.equal(listening(), 0);
+    controller.syncLayers([layer]);
+    assert.equal(listening(), 1);
+    controller.destroy();
+    assert.equal(listening(), 0);
+    clearVectorDatasets();
   });
 
   it("wires binary GeoArrow layers through MapController without GeoJSON materialization", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "geolibre",
-  "version": "3.16.0",
+  "version": "3.17.0",
   "private": true,
   "description": "GeoLibre: a free and open-source, lightweight, cloud-native GIS platform for visualizing, exploring, and analyzing geospatial data. It runs in the web browser, on the desktop, on mobile, and inside Jupyter notebooks, all while keeping your data local and private",
   "workspaces": [
@@ -117,6 +117,9 @@
     "filelist": {
       ".": "^2.0.2",
       "minimatch": "^11.0.5"
+    },
+    "htmlparser2": {
+      "domutils": "^4.1.2"
     },
     "maplibre-gl": "6.23.1",
     "miniflare": {

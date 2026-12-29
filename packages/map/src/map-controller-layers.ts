@@ -208,6 +208,14 @@ export class MapControllerLayers extends MapControllerStyle {
     this.syncLayers(this.syncedLayers);
   });
 
+  private terrainHandler: (() => void) | null = null;
+
+  /**
+   * Layers bound for the GeoArrow deck.gl overlay that MapLibre draws instead
+   * while 3D terrain is on. Empty while it is off.
+   */
+  private readonly terrainNativeLayerIds = new Set<string>();
+
   private geoArrowDeckPublished = true;
 
   private customHostHasLayers = false;
@@ -392,6 +400,17 @@ export class MapControllerLayers extends MapControllerStyle {
   async getLayerGeoJson(layerId: string): Promise<FeatureCollection | null> {
     if (!this.map) return null;
     const map = this.map;
+    // Layers routed through the zero-copy GeoArrow deck.gl path have no
+    // MapLibre source, and the vector tiles drawn in their place over terrain
+    // cannot be read back; materialize the rendered GeoArrow batch directly so
+    // exports (e.g. StoryMapPanel) match the live map even if inline geojson differs.
+    if (this.geoArrowDeckLayerIds.has(layerId) || this.terrainNativeLayerIds.has(layerId)) {
+      const syncedLayer = this.syncedLayers.find((item) => item.id === layerId);
+      const renderedBatch = resolveLayerGeoArrow(syncedLayer);
+      return renderedBatch
+        ? (geoArrowToFeatureCollection(renderedBatch) as FeatureCollection)
+        : null;
+    }
     for (const nativeId of this.getNativeLayerIdsByLayerId(layerId)) {
       const styleLayer = map.getLayer(nativeId);
       const sourceId =
@@ -415,16 +434,6 @@ export class MapControllerLayers extends MapControllerStyle {
         // A source still loading (or a URL that failed) has no usable data;
         // fall through so the export simply omits this layer's features.
       }
-    }
-    // Layers routed through the zero-copy GeoArrow deck.gl path have no
-    // MapLibre source; materialize the rendered GeoArrow batch directly so
-    // exports (e.g. StoryMapPanel) match the live map even if inline geojson differs.
-    const syncedLayer = this.syncedLayers.find((item) => item.id === layerId);
-    if (syncedLayer && this.geoArrowDeckLayerIds.has(layerId)) {
-      const renderedBatch = resolveLayerGeoArrow(syncedLayer);
-      return renderedBatch
-        ? (geoArrowToFeatureCollection(renderedBatch) as FeatureCollection)
-        : null;
     }
     return null;
   }
@@ -822,6 +831,12 @@ export class MapControllerLayers extends MapControllerStyle {
     const nextGeoArrowIds = new Set<string>();
     const topDownGeoArrowDescriptors: GeoArrowDeckLayerDescriptor[] = [];
     let geoArrowDeckChanged = false;
+    // deck.gl draws these layers at sea level, so 3D terrain covers them or, on
+    // the globe, they appear out of place over high ground.
+    // MapLibre puts its own layers on the terrain, so it takes them over.
+    // `getTerrain` is optional-chained so test doubles without it still work.
+    const terrainOn = Boolean(map.getTerrain?.());
+    this.terrainNativeLayerIds.clear();
 
     let beforeStyleLayerId: string | undefined;
     for (let index = layers.length - 1; index >= 0; index -= 1) {
@@ -832,11 +847,13 @@ export class MapControllerLayers extends MapControllerStyle {
       const geoarrow = resolveLayerGeoArrow(layer);
       const zoomDependent = hasZoomDependentClusterFilter([layer]) || hasLineGapLabels([layer]);
       const zoom = zoomDependent ? map.getZoom() : undefined;
-      const useGeoArrowDeck =
+      const canUseGeoArrowDeck =
         deckHost !== null &&
         !this.activeCrs &&
         !external &&
         canRenderLayerWithGeoArrowDeck(layer, geoarrow);
+      if (canUseGeoArrowDeck && terrainOn) this.terrainNativeLayerIds.add(layer.id);
+      const useGeoArrowDeck = canUseGeoArrowDeck && !terrainOn;
       const activeMask = this.geoArrowFilterMasks.get(layer.id);
       const filterMask = useGeoArrowDeck ? activeMask : undefined;
 
@@ -1005,6 +1022,7 @@ export class MapControllerLayers extends MapControllerStyle {
     this.syncClusterZoomListener(layers);
     this.syncPendingNativeFilterListener(layers);
     void this.bufferResync.afterSync(layers);
+    this.syncTerrainListener();
   }
 
   /**
@@ -1079,6 +1097,40 @@ export class MapControllerLayers extends MapControllerStyle {
     if (!this.clusterZoomHandler) return;
     this.map?.off("zoomend", this.clusterZoomHandler);
     this.clusterZoomHandler = null;
+  }
+
+  /**
+   * Keep a `terrain` resync attached exactly while 3D terrain decides which
+   * renderer draws some layer. Switching terrain changes no layer record, so
+   * nothing else would sync the layers again.
+   */
+  private syncTerrainListener(): void {
+    const wanted = this.geoArrowDeckLayerIds.size > 0 || this.terrainNativeLayerIds.size > 0;
+    if (wanted === (this.terrainHandler !== null)) return;
+    if (!wanted) {
+      this.removeTerrainListener();
+      return;
+    }
+    let syncQueued = false;
+    const handler = () => {
+      // Replacing the DEM switches terrain off and on again in one go. Sync once
+      // that is over, or the layers' tiles would be dropped and built again.
+      if (syncQueued) return;
+      syncQueued = true;
+      queueMicrotask(() => {
+        syncQueued = false;
+        if (this.terrainHandler !== handler) return;
+        this.syncLayers(this.syncedLayers);
+      });
+    };
+    this.terrainHandler = handler;
+    this.map?.on("terrain", handler);
+  }
+
+  protected removeTerrainListener(): void {
+    if (!this.terrainHandler) return;
+    this.map?.off("terrain", this.terrainHandler);
+    this.terrainHandler = null;
   }
 
   private styleLoadHandler: (() => void) | null = null;

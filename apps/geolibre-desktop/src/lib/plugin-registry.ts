@@ -7,7 +7,13 @@
 import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geolibre/core";
 import { MAX_PLUGIN_API_VERSION_LENGTH } from "@geolibre/plugins/runtime";
 import { getDeploymentPolicy } from "./deployment-env";
-import { isValidPluginBundleHash, pinPluginBundle } from "./plugin-integrity";
+import {
+  acceptPluginInstall,
+  getPluginBundlePin,
+  isLegacyPluginBundleHash,
+  isValidPluginBundleHash,
+  pinPluginBundle,
+} from "./plugin-integrity";
 import { readBodyBytesWithCap } from "./capped-body";
 
 /** A single curated plugin in the marketplace registry. */
@@ -276,7 +282,13 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  */
 export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
   if (entry.bundleSha256) {
+    // The announced hash replaces any earlier pin. Where that was a v2 one, the
+    // manifest was reviewed too: the next load is no first load, and a plugin
+    // with fields v1 leaves out is held back for the user to accept.
+    const pinned = getPluginBundlePin(entry.manifestUrl);
+    const firstLoad = pinned === null || isLegacyPluginBundleHash(pinned);
     pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id);
+    if (firstLoad) acceptPluginInstall(entry.manifestUrl, entry.bundleSha256);
   }
 }
 

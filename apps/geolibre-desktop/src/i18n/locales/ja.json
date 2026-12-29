@@ -3596,7 +3596,23 @@
     "fillColorForLayer": "{{name}} の塗りつぶしの色",
     "strokeColor": "線の色",
     "strokeColorForLayer": "{{name}} の線の色",
-    "resetLayer": "メインに合わせてリセット"
+    "resetLayer": "メインに合わせてリセット",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "この地図に {{name}} をすべて表示"
+  },
+  "smallMultiples": {
+    "title": "スモールマルチプル",
+    "description": "レイヤーを、連動して動く小さな地図に分割します。フィールドの値ごとに 1 つの地図を表示します。",
+    "layer": "レイヤー",
+    "field": "フィールド",
+    "chooseField": "フィールドを選択",
+    "splitBy": "分割の基準",
+    "maps": "値ごとに 1 つの地図",
+    "mainMapHint": "メイン地図には引き続きすべての値が表示されます。",
+    "limit": "{{total}} 個の値のうち、最大 {{max}} 個を横に並べられます。",
+    "tooManyValues": "このフィールドは値の種類が多すぎます。カテゴリや年など、値の種類が少ないフィールドを選択してください。",
+    "noLayers": "先にベクターレイヤーを追加してください。",
+    "show_other": "{{count}} 個の地図を表示"
   },
   "overviewMap": {
     "title": "概観",
@@ -5224,6 +5240,7 @@
       "resetPitch": "ピッチをリセット",
       "resetPitchBearing": "ピッチとベアリングをリセット",
       "setView": "ビューを設定",
+      "smallMultiples": "スモールマルチプル",
       "viewComments": "コメントを表示",
       "zoomIn": "ズームイン",
       "zoomOut": "ズームアウト",
@@ -5585,6 +5602,7 @@
       "splitViewGrid2x2": "2 × 2 グリッド",
       "splitViewGrid2x3": "2 × 3 グリッド",
       "splitViewGrid3x3": "3 × 3 グリッド",
+      "smallMultiples": "スモールマルチプル…",
       "splitViewSync": "ビューを同期",
       "splitViewSyncLayers": "ビュー間でレイヤーをロック",
       "splitViewMirrorLayers": "メインのレイヤーをミラー",
@@ -6796,6 +6814,17 @@
       "needsWebAddress": "点群タイルセットで読み取れるのはウェブアドレス（http または https）のタイルのみです。{{address}} は読み取れません。"
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "このカタログには検索機能がないため、検索をスクリプトとして書き出せません。",
+      "credential": "カタログのアドレスにパスワード、トークン、またはキーが含まれています。スクリプトにすると共有されてしまうため、書き出しません。",
+      "directionControl": "検索にテキスト方向の制御文字が含まれており、スクリプトの見た目と実際の動作が異なってしまいます。",
+      "tooLarge": "検索が大きすぎるため、スクリプトとして書き出せません。検索範囲を小さくしてください。",
+      "notHttp": "カタログの検索アドレスが http または https ではないため、スクリプトとして書き出しません。",
+      "credentialField": "検索に「{{field}}」が含まれており、パスワード、トークン、またはキーのように見えます。スクリプトにすると共有されてしまうため、書き出しません。",
+      "getOnly": "このカタログは GET リクエストでのみ検索に応答しました。スクリプトはまだこれに対応していません。"
+    }
+  },
   "stacPlugin": {
     "title": "STAC カタログ",
     "footprintLayerName": "STAC 検索範囲",
@@ -6870,6 +6899,14 @@
     "pointCloudsGroup": "STAC 点群（{{count}}）",
     "pointCloudsVpc": ".vpc として保存",
     "pointCloudsVpcHint": "選択した結果の点群を仮想点群（.vpc）として保存します。これは GeoLibre が 1 つのレイヤーとして開くタイルの一覧です",
+    "exportScript": "スクリプトをエクスポート…",
+    "exportScriptHint": "この検索を、GeoLibre を使わずにカタログへ同じリクエストを送るスクリプトとして保存します",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "検索を {{fileName}} として保存しました。",
     "pointCloudsVpcSaved_other": "{{count}} 個のタイルからなる仮想点群を保存しました。",
     "pointCloudsVpcLeftOut_other": "{{count}} 件の結果を一覧に含められませんでした。COPC または EPT ファイルではないか、フットプリントまたは共有可能なウェブアドレスがありません。",
     "mosaicTruncated_other": "最初の {{count}} シーンのみを使用しました。",

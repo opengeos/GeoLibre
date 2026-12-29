@@ -96,6 +96,11 @@ pub(crate) struct ExternalPluginManifest {
     permissions: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     capabilities: Option<Vec<String>>,
+    // Not read here: passed on for the web side, which validates them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engines: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assistant: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -2375,6 +2380,37 @@ mod tests {
             |_| true,
         );
         assert!(missing_errors.is_empty());
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn keeps_manifest_engines_and_assistant() {
+        let manifest_json = r#"{"id":"kept","name":"Kept","version":"1.0.0","entry":"index.js","engines":["maplibre"],"assistant":{"description":"Searches a catalogue"}}"#;
+        let root = env::temp_dir().join(format!("geolibre-manifest-fields-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = root.join("kept");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("plugin.json"), manifest_json).unwrap();
+        fs::write(folder.join("index.js"), "export default {};").unwrap();
+        let zip_path = root.join("kept.zip");
+        fs::write(
+            &zip_path,
+            zip_with_contents(&[
+                ("plugin.json", manifest_json.as_bytes()),
+                ("index.js", b"export default {};"),
+            ]),
+        )
+        .unwrap();
+
+        let from_folder =
+            super::load_external_plugin_directory_checked(&folder, "kept", &|_| false).unwrap();
+        let from_zip = super::load_external_plugin_archive(&zip_path, "kept.zip").unwrap();
+        let expected: serde_json::Value = serde_json::from_str(manifest_json).unwrap();
+        for bundle in [from_folder, from_zip] {
+            // What the web side receives.
+            assert_eq!(serde_json::to_value(&bundle.manifest).unwrap(), expected);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(not(feature = "mas"))]

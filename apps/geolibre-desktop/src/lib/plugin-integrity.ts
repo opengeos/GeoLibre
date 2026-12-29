@@ -148,9 +148,22 @@ interface PinRecord {
   pluginId?: string;
 }
 
-function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
+/**
+ * Registry installs accepted in this page session whose bundle has not been
+ * checked yet, by manifest URL, with the announced hash. The install is the
+ * user's acceptance of the entry, so its first check lets an `assistant` block
+ * through, which a v1 hash does not cover. Kept in memory on purpose: a load
+ * that comes after a restart is no longer the one the user asked for.
+ */
+const acceptedInstalls = new Map<string, string>();
+
+function hasUnreviewedV2ManifestFields(
+  manifest: PluginBundleForHashing["manifest"],
+  options: { ignoreAssistant?: boolean } = {},
+): boolean {
   if (!manifest) return false;
   if (manifest.activeByDefault === true) return true;
+  if (options.ignoreAssistant) return false;
   const assistant = manifest.assistant;
   if (assistant === undefined || assistant === null) return false;
   if (typeof assistant === "string") return assistant.trim().length > 0;
@@ -220,6 +233,7 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param hash - The bundle hash to trust from now on.
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
+ * @param pluginId - The plugin id the pin belongs to, when known.
  */
 export function pinPluginBundle(
   url: string,
@@ -237,11 +251,23 @@ export function pinPluginBundle(
 }
 
 /**
+ * Let the next integrity check of a URL accept the bundle of a registry install,
+ * if it matches the announced hash. Call it with the pin already written.
+ *
+ * @param url - The plugin manifest URL.
+ * @param hash - The bundle hash the registry announces.
+ */
+export function acceptPluginInstall(url: string, hash: string): void {
+  acceptedInstalls.set(url, hash);
+}
+
+/**
  * Forget the pin for a URL (e.g. when it is removed from settings).
  *
  * @param url - The plugin manifest URL.
  */
 export function removePluginBundlePin(url: string): void {
+  acceptedInstalls.delete(url);
   const pins = readPins();
   if (url in pins) {
     delete pins[url];
@@ -292,6 +318,9 @@ export async function verifyPluginBundleIntegrity(
 ): Promise<PluginBundleIntegrity> {
   const currentHash = precomputedHash ?? (await computePluginBundleHash(bundle));
   const pin = readPins()[url];
+  // Used up by this check, whatever its outcome.
+  const accepted = pin !== undefined && acceptedInstalls.get(url) === pin.hash;
+  acceptedInstalls.delete(url);
   if (!pin) {
     pinPluginBundle(url, currentHash, version, bundle.manifest?.id);
     return { status: "pinned-first-use" };
@@ -310,11 +339,19 @@ export async function verifyPluginBundleIntegrity(
     const legacyHash = await computeLegacyPluginBundleHash(bundle);
     const knownPluginId = pin.pluginId ?? expectedPluginId;
     const idMatches = knownPluginId === undefined || bundle.manifest?.id === knownPluginId;
-    if (pin.hash === legacyHash && idMatches && !hasUnreviewedV2ManifestFields(bundle.manifest)) {
+    if (
+      pin.hash === legacyHash &&
+      idMatches &&
+      !hasUnreviewedV2ManifestFields(bundle.manifest, { ignoreAssistant: accepted })
+    ) {
       // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
       // unreviewed assistant or activeByDefault declarations (and matches any
       // pinned or expected plugin id). Otherwise report "changed" so the user
       // explicitly reviews and accepts the newly covered v2 manifest fields.
+      // The first check of a registry install has that acceptance: the registry
+      // announces v1 hashes, so holding it back would block every new install
+      // of a plugin with an assistant block (#4403). Turning itself on by
+      // default is not part of it, and stays for the user to review.
       pinPluginBundle(
         url,
         currentHash,

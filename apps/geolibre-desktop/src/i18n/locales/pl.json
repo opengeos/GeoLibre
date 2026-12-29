@@ -3899,7 +3899,26 @@
     "fillColorForLayer": "Kolor wypełnienia warstwy {{name}}",
     "strokeColor": "Kolor obrysu",
     "strokeColorForLayer": "Kolor obrysu warstwy {{name}}",
-    "resetLayer": "Przywróć z mapy głównej"
+    "resetLayer": "Przywróć z mapy głównej",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Pokaż całą warstwę {{name}} na tej mapie"
+  },
+  "smallMultiples": {
+    "title": "Seria małych map",
+    "description": "Podziel warstwę na małe mapy, które przesuwają się razem, po jednej dla każdej wartości pola.",
+    "layer": "Warstwa",
+    "field": "Pole",
+    "chooseField": "Wybierz pole",
+    "splitBy": "Podziel według",
+    "maps": "Osobna mapa dla każdej wartości",
+    "mainMapHint": "Mapa główna nadal pokazuje wszystkie wartości.",
+    "limit": "Obok niej zmieści się maksymalnie {{max}} z {{total}} wartości.",
+    "tooManyValues": "To pole ma zbyt wiele różnych wartości. Wybierz pole, które ma ich mniej, na przykład kategorię lub rok.",
+    "noLayers": "Najpierw dodaj warstwę wektorową.",
+    "show_one": "Pokaż {{count}} mapę",
+    "show_few": "Pokaż {{count}} mapy",
+    "show_many": "Pokaż {{count}} map",
+    "show_other": "Pokaż {{count}} mapy"
   },
   "overviewMap": {
     "title": "Przegląd",
@@ -5502,6 +5521,7 @@
       "resetPitch": "Wyzeruj nachylenie",
       "resetPitchBearing": "Wyzeruj nachylenie i azymut",
       "setView": "Ustaw widok",
+      "smallMultiples": "Seria małych map",
       "viewComments": "Wyświetl komentarze",
       "zoomIn": "Przybliż",
       "zoomOut": "Oddal",
@@ -5857,6 +5877,7 @@
       "splitViewGrid2x2": "Siatka 2 × 2",
       "splitViewGrid2x3": "Siatka 2 × 3",
       "splitViewGrid3x3": "Siatka 3 × 3",
+      "smallMultiples": "Seria małych map…",
       "splitViewSync": "Synchronizuj widoki",
       "splitViewSyncLayers": "Zablokuj warstwy we wszystkich widokach",
       "splitViewMirrorLayers": "Odzwierciedl warstwy mapy głównej",
@@ -7198,6 +7219,17 @@
       "needsWebAddress": "Zestaw kafelków chmury punktów może odczytywać kafelki tylko spod adresów internetowych (http lub https), a nie {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Ten katalog nie udostępnia wyszukiwania, więc nie można zapisać go jako skryptu.",
+      "credential": "Adres katalogu zawiera hasło, token lub klucz. Skrypt by je ujawnił, dlatego nie zostanie utworzony.",
+      "directionControl": "Wyszukiwanie zawiera znak sterujący kierunkiem tekstu, przez który treść skryptu wyglądałaby inaczej niż jego działanie.",
+      "tooLarge": "Wyszukiwanie jest zbyt duże, aby zapisać je jako skrypt. Użyj mniejszego obszaru wyszukiwania.",
+      "notHttp": "Adres wyszukiwania katalogu nie jest adresem http ani https, dlatego nie zostanie zapisany jako skrypt.",
+      "credentialField": "Wyszukiwanie zawiera „{{field}}”, co wygląda na hasło, token lub klucz. Skrypt by je ujawnił, dlatego nie zostanie utworzony.",
+      "getOnly": "Ten katalog odpowiedział na wyszukiwanie tylko jako żądanie GET, którego skrypt jeszcze nie powtarza."
+    }
+  },
   "stacPlugin": {
     "title": "Katalogi STAC",
     "footprintLayerName": "Obrysy wyszukiwania STAC",
@@ -7287,6 +7319,14 @@
     "pointCloudsGroup": "Chmury punktów STAC ({{count}})",
     "pointCloudsVpc": "Zapisz jako .vpc",
     "pointCloudsVpcHint": "Zapisz chmury punktów z wybranych wyników jako wirtualną chmurę punktów (.vpc), czyli listę kafelków, którą GeoLibre otwiera jako jedną warstwę",
+    "exportScript": "Eksportuj skrypt…",
+    "exportScriptHint": "Zapisz to wyszukiwanie jako skrypt, który wysyła to samo żądanie do katalogu bez GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Notatnik Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Zapisano wyszukiwanie jako {{fileName}}.",
     "pointCloudsVpcSaved_one": "Zapisano wirtualną chmurę punktów z {{count}} kafelka.",
     "pointCloudsVpcSaved_few": "Zapisano wirtualną chmurę punktów z {{count}} kafelków.",
     "pointCloudsVpcSaved_many": "Zapisano wirtualną chmurę punktów z {{count}} kafelków.",

@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "رنگ پرشدگی برای {{name}}",
     "strokeColor": "رنگ خط دور",
     "strokeColorForLayer": "رنگ خط دور برای {{name}}",
-    "resetLayer": "بازنشانی به نقشهٔ اصلی"
+    "resetLayer": "بازنشانی به نقشهٔ اصلی",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "نمایش همهٔ {{name}} در این نقشه"
+  },
+  "smallMultiples": {
+    "title": "نقشه‌های کوچک چندگانه",
+    "description": "یک لایه را به نقشه‌های کوچکی تقسیم کنید که با هم حرکت می‌کنند، یکی برای هر مقدار فیلد.",
+    "layer": "لایه",
+    "field": "فیلد",
+    "chooseField": "یک فیلد انتخاب کنید",
+    "splitBy": "تقسیم بر اساس",
+    "maps": "یک نقشه برای هر مقدار",
+    "mainMapHint": "نقشهٔ اصلی همچنان همهٔ مقدارها را نشان می‌دهد.",
+    "limit": "حداکثر {{max}} مقدار از {{total}} مقدار کنار آن جا می‌شود.",
+    "tooManyValues": "این فیلد مقدارهای متفاوت بسیار زیادی دارد. فیلدی با مقدارهای کمتر انتخاب کنید، مانند دسته یا سال.",
+    "noLayers": "ابتدا یک لایهٔ برداری بیفزایید.",
+    "show_one": "نمایش {{count}} نقشه",
+    "show_other": "نمایش {{count}} نقشه"
   },
   "overviewMap": {
     "title": "نمای کلی",
@@ -5334,6 +5351,7 @@
       "resetPitch": "بازنشانی شیب",
       "resetPitchBearing": "بازنشانی شیب و سمت",
       "setView": "تعیین نما",
+      "smallMultiples": "نقشه‌های کوچک چندگانه",
       "viewComments": "دیدن دیدگاه‌ها",
       "zoomIn": "بزرگ‌نمایی",
       "zoomOut": "کوچک‌نمایی",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "شبکهٔ ۲ × ۲",
       "splitViewGrid2x3": "شبکهٔ ۲ × ۳",
       "splitViewGrid3x3": "شبکهٔ ۳ × ۳",
+      "smallMultiples": "نقشه‌های کوچک چندگانه…",
       "splitViewSync": "هم‌گام‌سازی نماها",
       "splitViewSyncLayers": "قفل کردن لایه‌ها در همهٔ نماها",
       "splitViewMirrorLayers": "همسان‌سازی با لایه‌های نقشهٔ اصلی",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "مجموعهٔ کاشی ابر نقاط تنها می‌تواند کاشی‌ها را از نشانی‌های وب (http یا https) بخواند، نه از {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "این فهرست قابلیت جستجو ندارد، بنابراین نمی‌توان جستجو را به‌صورت اسکریپت نوشت.",
+      "credential": "نشانی فهرست شامل گذرواژه، توکن یا کلید است. اسکریپت آن را فاش می‌کند، بنابراین نوشته نمی‌شود.",
+      "directionControl": "جستجو شامل یک نویسهٔ کنترل جهت متن است که باعث می‌شود اسکریپت متفاوت با کاری که انجام می‌دهد خوانده شود.",
+      "tooLarge": "جستجو برای نوشتن به‌صورت اسکریپت بیش از حد بزرگ است. از ناحیهٔ جستجوی کوچک‌تری استفاده کنید.",
+      "notHttp": "نشانی جستجوی فهرست یک نشانی http یا https نیست، بنابراین به‌صورت اسکریپت نوشته نمی‌شود.",
+      "credentialField": "جستجو شامل «{{field}}» است که شبیه گذرواژه، توکن یا کلید است. اسکریپت آن را فاش می‌کند، بنابراین نوشته نمی‌شود.",
+      "getOnly": "این فهرست فقط به‌صورت درخواست GET به جستجو پاسخ داد که اسکریپت هنوز آن را تکرار نمی‌کند."
+    }
+  },
   "stacPlugin": {
     "title": "فهرست‌های STAC",
     "footprintLayerName": "ردپاهای جستجوی STAC",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "ابرهای نقطهٔ STAC ({{count}})",
     "pointCloudsVpc": "ذخیره با قالب ‎.vpc",
     "pointCloudsVpcHint": "ذخیرهٔ ابرهای نقاط نتایج انتخاب‌شده به‌صورت ابر نقاط مجازی (‎.vpc)، فهرستی از کاشی‌ها که GeoLibre آن را به‌صورت یک لایه باز می‌کند",
+    "exportScript": "برون‌بری اسکریپت…",
+    "exportScriptHint": "ذخیرهٔ این جستجو به‌صورت اسکریپتی که همان درخواست را بدون GeoLibre به فهرست می‌فرستد",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "دفترچهٔ Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "جستجو با نام {{fileName}} ذخیره شد.",
     "pointCloudsVpcSaved_one": "یک ابر نقاط مجازی با {{count}} کاشی ذخیره شد.",
     "pointCloudsVpcSaved_other": "یک ابر نقاط مجازی با {{count}} کاشی ذخیره شد.",
     "pointCloudsVpcLeftOut_one": "{{count}} نتیجه را نمی‌شد فهرست کرد: فایل COPC یا EPT نیست، یا ردپا یا نشانی وب قابل هم‌رسانی ندارد.",

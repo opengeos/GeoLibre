@@ -3596,7 +3596,23 @@
     "fillColorForLayer": "{{name}} 的填充颜色",
     "strokeColor": "描边颜色",
     "strokeColorForLayer": "{{name}} 的描边颜色",
-    "resetLayer": "重置为主地图"
+    "resetLayer": "重置为主地图",
+    "layerFilter": "{{field}}：{{value}}",
+    "clearLayerFilter": "在此地图中显示 {{name}} 的全部内容"
+  },
+  "smallMultiples": {
+    "title": "小多图",
+    "description": "将图层拆分为多个同步移动的小地图，字段的每个值对应一个。",
+    "layer": "图层",
+    "field": "字段",
+    "chooseField": "选择字段",
+    "splitBy": "拆分依据",
+    "maps": "每个值对应一个地图",
+    "mainMapHint": "主地图仍显示所有值。",
+    "limit": "旁边最多可容纳 {{total}} 个值中的 {{max}} 个。",
+    "tooManyValues": "此字段的不同值过多。请选择值较少的字段，例如类别或年份。",
+    "noLayers": "请先添加矢量图层。",
+    "show_other": "显示 {{count}} 个地图"
   },
   "overviewMap": {
     "title": "鹰眼图",
@@ -5224,6 +5240,7 @@
       "resetPitch": "重置倾斜角",
       "resetPitchBearing": "重置倾斜角和方位角",
       "setView": "设置视图",
+      "smallMultiples": "小多图",
       "viewComments": "查看评论",
       "zoomIn": "放大",
       "zoomOut": "缩小",
@@ -5585,6 +5602,7 @@
       "splitViewGrid2x2": "2 × 2 网格",
       "splitViewGrid2x3": "2 × 3 网格",
       "splitViewGrid3x3": "3 × 3 网格",
+      "smallMultiples": "小多图…",
       "splitViewSync": "同步视图",
       "splitViewSyncLayers": "在各视图间锁定图层",
       "splitViewMirrorLayers": "同步主地图图层",
@@ -6796,6 +6814,17 @@
       "needsWebAddress": "点云瓦片集只能读取网址（http 或 https）上的瓦片，不能读取 {{address}}。"
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "此目录不提供搜索功能，因此无法将搜索写成脚本。",
+      "credential": "目录地址中包含密码、令牌或密钥。脚本会将其泄露，因此不会生成脚本。",
+      "directionControl": "搜索中包含文本方向控制字符，会使脚本看起来与实际执行的操作不一致。",
+      "tooLarge": "搜索内容过大，无法写成脚本。请使用较小的搜索区域。",
+      "notHttp": "目录的搜索地址不是 http 或 https 地址，因此不会写成脚本。",
+      "credentialField": "搜索中包含“{{field}}”，看起来像密码、令牌或密钥。脚本会将其泄露，因此不会生成脚本。",
+      "getOnly": "此目录仅以 GET 请求响应了搜索，脚本目前尚不能重现该请求。"
+    }
+  },
   "stacPlugin": {
     "title": "STAC 目录",
     "footprintLayerName": "STAC 搜索范围",
@@ -6870,6 +6899,14 @@
     "pointCloudsGroup": "STAC 点云（{{count}}）",
     "pointCloudsVpc": "另存为 .vpc",
     "pointCloudsVpcHint": "将所选结果的点云保存为虚拟点云（.vpc），即 GeoLibre 可作为一个图层打开的瓦片列表",
+    "exportScript": "导出脚本…",
+    "exportScriptHint": "将此搜索保存为脚本，无需 GeoLibre 即可向目录发出相同的请求",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "已将搜索保存为 {{fileName}}。",
     "pointCloudsVpcSaved_other": "已保存包含 {{count}} 个瓦片的虚拟点云。",
     "pointCloudsVpcLeftOut_other": "{{count}} 个结果无法列入：它们不是 COPC 或 EPT 文件，或者没有覆盖范围或可共享的网址。",
     "mosaicTruncated_other": "仅使用了前 {{count}} 景影像。",

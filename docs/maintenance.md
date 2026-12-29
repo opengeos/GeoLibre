@@ -1921,6 +1921,14 @@ nested `node_modules/.../<pkg>` entries from `package-lock.json` (and from
 `node_modules`), then run `npm install` again so it resolves them fresh. Confirm
 with `npm ls <pkg>` before you commit.
 
+CI installs with the npm that ships with Node 22 (npm 10), which rejects some
+overrides that npm 12 accepts, such as one nested two levels deep. After changing
+`overrides`, also run `npx npm@10 ci --ignore-scripts --dry-run`.
+
+The `htmlparser2` → `domutils` override keeps the tests' HTML parser, `linkedom`,
+off `domutils` 3, which has published advisories and no patched 3.x release. Drop
+it once `linkedom` depends on an `htmlparser2` that asks for `domutils` 4 itself.
+
 If no other package already installs a copy that satisfies the override, npm
 does not fetch one. It leaves the package out of the tree and `npm audit`
 reports 0 vulnerabilities, which looks like a fix but isn't. That is why the

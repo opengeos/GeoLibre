@@ -3699,7 +3699,24 @@
     "fillColorForLayer": "Colore di riempimento per {{name}}",
     "strokeColor": "Colore del contorno",
     "strokeColorForLayer": "Colore del contorno per {{name}}",
-    "resetLayer": "Ripristina come la principale"
+    "resetLayer": "Ripristina come la principale",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Mostra tutto {{name}} in questa mappa"
+  },
+  "smallMultiples": {
+    "title": "Piccole mappe multiple",
+    "description": "Dividi un layer in piccole mappe che si muovono insieme, una per ogni valore di un campo.",
+    "layer": "Layer",
+    "field": "Campo",
+    "chooseField": "Scegli un campo",
+    "splitBy": "Dividi per",
+    "maps": "Una mappa per ogni valore",
+    "mainMapHint": "La mappa principale continua a mostrare tutti i valori.",
+    "limit": "Accanto c'è spazio per un massimo di {{max}} dei {{total}} valori.",
+    "tooManyValues": "Questo campo ha troppi valori diversi. Scegline uno che ne ha meno, ad esempio una categoria o un anno.",
+    "noLayers": "Aggiungi prima un layer vettoriale.",
+    "show_one": "Mostra {{count}} mappa",
+    "show_other": "Mostra {{count}} mappe"
   },
   "overviewMap": {
     "title": "Inquadramento",
@@ -5336,6 +5353,7 @@
       "resetPitch": "Ripristina inclinazione",
       "resetPitchBearing": "Ripristina inclinazione e orientamento",
       "setView": "Imposta vista",
+      "smallMultiples": "Piccole mappe multiple",
       "viewComments": "Mostra i commenti",
       "zoomIn": "Aumenta zoom",
       "zoomOut": "Riduci zoom",
@@ -5697,6 +5715,7 @@
       "splitViewGrid2x2": "Griglia 2 × 2",
       "splitViewGrid2x3": "Griglia 2 × 3",
       "splitViewGrid3x3": "Griglia 3 × 3",
+      "smallMultiples": "Piccole mappe multiple…",
       "splitViewSync": "Sincronizza viste",
       "splitViewSyncLayers": "Blocca i layer tra le viste",
       "splitViewMirrorLayers": "Rispecchia i layer principali",
@@ -6944,6 +6963,17 @@
       "needsWebAddress": "Un set di tile di nuvole di punti può leggere solo tile a indirizzi web (http o https), non {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Questo catalogo non offre una ricerca, quindi non è possibile scriverla come script.",
+      "credential": "L'indirizzo del catalogo contiene una password, un token o una chiave. Uno script li divulgherebbe, quindi non ne viene scritto nessuno.",
+      "directionControl": "La ricerca contiene un carattere di controllo della direzione del testo, che farebbe leggere lo script in modo diverso da ciò che fa.",
+      "tooLarge": "La ricerca è troppo grande per essere scritta come script. Usa un'area di ricerca più piccola.",
+      "notHttp": "L'indirizzo di ricerca del catalogo non è un indirizzo http o https, quindi non viene scritto come script.",
+      "credentialField": "La ricerca contiene «{{field}}», che sembra una password, un token o una chiave. Uno script li divulgherebbe, quindi non ne viene scritto nessuno.",
+      "getOnly": "Questo catalogo ha risposto alla ricerca solo come richiesta GET, che uno script non ripete ancora."
+    }
+  },
   "stacPlugin": {
     "title": "Cataloghi STAC",
     "footprintLayerName": "Impronte di ricerca STAC",
@@ -7023,6 +7053,14 @@
     "pointCloudsGroup": "Nuvole di punti STAC ({{count}})",
     "pointCloudsVpc": "Salva come .vpc",
     "pointCloudsVpcHint": "Salva le nuvole di punti dei risultati selezionati come nuvola di punti virtuale (.vpc), un elenco di tile che GeoLibre apre come un unico layer",
+    "exportScript": "Esporta script…",
+    "exportScriptHint": "Salva questa ricerca come script che invia la stessa richiesta al catalogo senza GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Ricerca salvata come {{fileName}}.",
     "pointCloudsVpcSaved_one": "Salvata una nuvola di punti virtuale di {{count}} tile.",
     "pointCloudsVpcSaved_other": "Salvata una nuvola di punti virtuale di {{count}} tile.",
     "pointCloudsVpcLeftOut_one": "Non è stato possibile elencare {{count}} risultato: non è un file COPC o EPT, oppure non ha un'impronta o un indirizzo web condivisibile.",

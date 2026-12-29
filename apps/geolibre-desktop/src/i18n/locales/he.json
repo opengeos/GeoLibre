@@ -3798,7 +3798,25 @@
     "fillColorForLayer": "צבע מילוי עבור {{name}}",
     "strokeColor": "צבע קו המתאר",
     "strokeColorForLayer": "צבע קו המתאר עבור {{name}}",
-    "resetLayer": "איפוס לפי הראשית"
+    "resetLayer": "איפוס לפי הראשית",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "הצגת כל {{name}} במפה זו"
+  },
+  "smallMultiples": {
+    "title": "מפות קטנות מרובות",
+    "description": "פיצול שכבה למפות קטנות שנעות יחד, אחת לכל ערך של שדה.",
+    "layer": "שכבה",
+    "field": "שדה",
+    "chooseField": "בחר שדה",
+    "splitBy": "פיצול לפי",
+    "maps": "מפה אחת לכל ערך",
+    "mainMapHint": "המפה הראשית ממשיכה להציג את כל הערכים.",
+    "limit": "עד {{max}} מתוך {{total}} הערכים נכנסים לצידה.",
+    "tooManyValues": "בשדה זה יש יותר מדי ערכים שונים. יש לבחור שדה עם פחות ערכים, כגון קטגוריה או שנה.",
+    "noLayers": "יש להוסיף תחילה שכבה וקטורית.",
+    "show_one": "הצגת מפה {{count}}",
+    "show_two": "הצגת {{count}} מפות",
+    "show_other": "הצגת {{count}} מפות"
   },
   "overviewMap": {
     "title": "סקירה",
@@ -5444,6 +5462,7 @@
       "resetPitch": "איפוס הטיה",
       "resetPitchBearing": "איפוס הטיה ואזימוט",
       "setView": "קביעת תצוגה",
+      "smallMultiples": "מפות קטנות מרובות",
       "viewComments": "הצגת הערות",
       "zoomIn": "התקרבות",
       "zoomOut": "התרחקות",
@@ -5805,6 +5824,7 @@
       "splitViewGrid2x2": "רשת 2 × 2",
       "splitViewGrid2x3": "רשת 2 × 3",
       "splitViewGrid3x3": "רשת 3 × 3",
+      "smallMultiples": "מפות קטנות מרובות…",
       "splitViewSync": "סנכרון תצוגות",
       "splitViewSyncLayers": "נעילת שכבות בכל התצוגות",
       "splitViewMirrorLayers": "שיקוף שכבות ראשיות",
@@ -7153,6 +7173,17 @@
       "needsWebAddress": "מערך אריחי ענן נקודות יכול לקרוא אריחים רק מכתובות אינטרנט (http או https), ולא מ-{{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "קטלוג זה אינו מציע חיפוש, ולכן לא ניתן לכתוב את החיפוש כסקריפט.",
+      "credential": "כתובת הקטלוג מכילה סיסמה, אסימון או מפתח. סקריפט היה חושף אותם, ולכן לא נכתב סקריפט.",
+      "directionControl": "החיפוש מכיל תו בקרה של כיוון טקסט, שהיה גורם לסקריפט להיקרא אחרת ממה שהוא עושה.",
+      "tooLarge": "החיפוש גדול מכדי להיכתב כסקריפט. יש להשתמש באזור חיפוש קטן יותר.",
+      "notHttp": "כתובת החיפוש של הקטלוג אינה כתובת http או https, ולכן היא אינה נכתבת כסקריפט.",
+      "credentialField": "החיפוש מכיל את \"{{field}}\", שנראה כמו סיסמה, אסימון או מפתח. סקריפט היה חושף אותם, ולכן לא נכתב סקריפט.",
+      "getOnly": "קטלוג זה השיב לחיפוש רק כבקשת GET, שסקריפט עדיין אינו משחזר."
+    }
+  },
   "stacPlugin": {
     "title": "קטלוגי STAC",
     "footprintLayerName": "טביעות רגל של חיפוש STAC",
@@ -7237,6 +7268,14 @@
     "pointCloudsGroup": "ענני נקודות STAC ({{count}})",
     "pointCloudsVpc": "שמירה כ-‎.vpc",
     "pointCloudsVpcHint": "שמירת ענני הנקודות של התוצאות שנבחרו כענן נקודות וירטואלי (‎.vpc), רשימת אריחים ש-GeoLibre פותח כשכבה אחת",
+    "exportScript": "ייצוא סקריפט…",
+    "exportScriptHint": "שמירת חיפוש זה כסקריפט ששולח את אותה בקשה לקטלוג ללא GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "מחברת Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "החיפוש נשמר בשם {{fileName}}.",
     "pointCloudsVpcSaved_one": "נשמר ענן נקודות וירטואלי של {{count}} אריח.",
     "pointCloudsVpcSaved_two": "נשמר ענן נקודות וירטואלי של {{count}} אריחים.",
     "pointCloudsVpcSaved_other": "נשמר ענן נקודות וירטואלי של {{count}} אריחים.",

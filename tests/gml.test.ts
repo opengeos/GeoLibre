@@ -277,6 +277,142 @@ describe("parseGmlFeatureCollection", () => {
     );
   });
 
+  it("reads the geometry that INSPIRE nests in buildings and addresses", () => {
+    const { features } = parseGmlFeatureCollection(
+      `<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"
+        xmlns:ad="http://inspire.ec.europa.eu/schemas/ad/4.0" xmlns:base="http://inspire.ec.europa.eu/schemas/base/3.3"
+        xmlns:bu="http://inspire.jrc.ec.europa.eu/schemas/bu-core2d/2.0">
+        <wfs:member><ad:Address gml:id="ad.1">
+          <ad:inspireId><base:Identifier><base:localId>1001</base:localId><base:namespace>XX.AD</base:namespace></base:Identifier></ad:inspireId>
+          <ad:position><ad:GeographicPosition>
+            <ad:geometry><gml:Point srsName="urn:ogc:def:crs:EPSG::4258"><gml:pos>52.09 5.12</gml:pos></gml:Point></ad:geometry>
+            <ad:default>true</ad:default>
+          </ad:GeographicPosition></ad:position>
+        </ad:Address></wfs:member>
+        <wfs:member><bu:Building gml:id="bu.1">
+          <gml:boundedBy><gml:Envelope srsName="urn:ogc:def:crs:EPSG::4258">
+            <gml:lowerCorner>40 -4</gml:lowerCorner><gml:upperCorner>41 -3</gml:upperCorner>
+          </gml:Envelope></gml:boundedBy>
+          <bu:geometry><bu:BuildingGeometry>
+            <bu:geometry><gml:Surface srsName="urn:ogc:def:crs:EPSG::4258"><gml:patches><gml:PolygonPatch>
+              <gml:exterior><gml:LinearRing><gml:posList>40 -4 40 -3 41 -3 40 -4</gml:posList></gml:LinearRing></gml:exterior>
+            </gml:PolygonPatch></gml:patches></gml:Surface></bu:geometry>
+            <bu:horizontalGeometryReference>footPrint</bu:horizontalGeometryReference>
+          </bu:BuildingGeometry></bu:geometry>
+          <bu:currentUse>residential</bu:currentUse>
+        </bu:Building></wfs:member>
+      </wfs:FeatureCollection>`,
+    );
+    assert.deepEqual(features, [
+      {
+        type: "Feature",
+        id: "ad.1",
+        properties: { inspireId: "1001 XX.AD", position: true },
+        geometry: { type: "Point", coordinates: [5.12, 52.09] },
+      },
+      {
+        type: "Feature",
+        id: "bu.1",
+        properties: { geometry: "footPrint", currentUse: "residential" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-4, 40],
+              [-3, 40],
+              [-3, 41],
+              [-4, 40],
+            ],
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("takes the nested geometry that INSPIRE marks as the main one", () => {
+    const position = (pos: string, isDefault: boolean) =>
+      `<ad:position><ad:GeographicPosition>
+        <ad:geometry><gml:Point><gml:pos>${pos}</gml:pos></gml:Point></ad:geometry>
+        <ad:default>${isDefault}</ad:default>
+      </ad:GeographicPosition></ad:position>`;
+    const { features } = parseGmlFeatureCollection(
+      `<FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:ad="urn:ad" xmlns:bu="urn:bu">
+        <member><ad:Address>${position("1 1", false)}${position("2 2", true)}${position("3 3", false)}</ad:Address></member>
+        <member><ad:Address>${position("4 4", false)}${position("5 5", false)}</ad:Address></member>
+        <member><bu:Building>
+          <bu:geometry2D><bu:BuildingGeometry2D>
+            <bu:geometry><gml:Point><gml:pos>6 6</gml:pos></gml:Point></bu:geometry>
+            <bu:referenceGeometry>false</bu:referenceGeometry>
+          </bu:BuildingGeometry2D></bu:geometry2D>
+          <bu:geometry2D><bu:BuildingGeometry2D>
+            <bu:geometry><gml:Point><gml:pos>7 7</gml:pos></gml:Point></bu:geometry>
+            <bu:referenceGeometry>true</bu:referenceGeometry>
+          </bu:BuildingGeometry2D></bu:geometry2D>
+        </bu:Building></member>
+      </FeatureCollection>`,
+    );
+    assert.deepEqual(
+      features.map((feature) => feature.geometry),
+      [2, 4, 7].map((value) => ({ type: "Point", coordinates: [value, value] })),
+    );
+  });
+
+  it("does not take a nested bounding box for the shape of a feature", () => {
+    const { features } = parseGmlFeatureCollection(
+      `<FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="urn:app">
+        <member><app:Sheet><app:coverage><app:Coverage>
+          <app:extent><gml:Envelope><gml:lowerCorner>7 7</gml:lowerCorner><gml:upperCorner>9 9</gml:upperCorner></gml:Envelope></app:extent>
+          <app:name>A1</app:name>
+        </app:Coverage></app:coverage></app:Sheet></member>
+      </FeatureCollection>`,
+    );
+    assert.equal(features[0]?.geometry, null);
+    assert.deepEqual(features[0]?.properties, { coverage: "A1" });
+  });
+
+  it("takes the geometry of a related feature only without a geometry property", () => {
+    const street = (pos: string) =>
+      `<app:street><app:Street><app:center><gml:Point><gml:pos>${pos}</gml:pos></gml:Point></app:center></app:Street></app:street>`;
+    const { features } = parseGmlFeatureCollection(
+      `<FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="urn:app">
+        <member><app:House>${street("8 8")}</app:House></member>
+        <member><app:House>${street("")}${street("9 9")}</app:House></member>
+        <member><app:House>${street("8 8")}<app:outline><gml:LineString/></app:outline>${street("9 9")}</app:House></member>
+      </FeatureCollection>`,
+    );
+    assert.deepEqual(
+      features.map((feature) => feature.geometry),
+      [{ type: "Point", coordinates: [8, 8] }, { type: "Point", coordinates: [9, 9] }, null],
+    );
+  });
+
+  it("does not split a word at the markup inside a text", () => {
+    const { features } = parseGmlFeatureCollection(
+      `<FeatureCollection xmlns:app="urn:app"><member><app:Street>
+        <app:name>Ma<app:i>in</app:i> Street</app:name>
+      </app:Street></member></FeatureCollection>`,
+    );
+    assert.deepEqual(features[0]?.properties, { name: "Main Street" });
+  });
+
+  it("takes the feature's own geometry before that of a related feature", () => {
+    const { features } = parseGmlFeatureCollection(
+      `<FeatureCollection xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="urn:app">
+        <member><app:House>
+          <app:street><app:Street>
+            <gml:boundedBy><gml:Envelope><gml:lowerCorner>7 7</gml:lowerCorner><gml:upperCorner>9 9</gml:upperCorner></gml:Envelope></gml:boundedBy>
+            <app:name>Main Street</app:name>
+            <app:center><gml:Point><gml:pos>8 8</gml:pos></gml:Point></app:center>
+            <app:Surface>gravel</app:Surface>
+          </app:Street></app:street>
+          <app:entrance><gml:Point><gml:pos>1 2</gml:pos></gml:Point></app:entrance>
+        </app:House></member>
+      </FeatureCollection>`,
+    );
+    assert.deepEqual(features[0]?.geometry, { type: "Point", coordinates: [1, 2] });
+    assert.deepEqual(features[0]?.properties, { street: "Main Street gravel" });
+  });
+
   it("returns an empty collection for zero members", () => {
     const gml = `<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" numberReturned="0"/>`;
     assert.deepEqual(parseGmlFeatureCollection(gml).features, []);

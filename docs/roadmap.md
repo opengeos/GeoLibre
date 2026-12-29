@@ -732,7 +732,7 @@
 - [x] **Smaller workflow upgrades**: click a status bar readout to type in coordinates, zoom, bearing, or pitch; register local files, network paths, and URLs as Quick Data sources; Street View can follow the panorama on the map; Planet Open Data gains release search and map previews; browser builds can keep service credentials for the session only; and About shows third-party license texts offline
 - [x] **Plugins, Python, and scripting**: plugins declare a plugin API version separate from the app version, deployment policy can disable built-in plugins with `plugins.disabledBuiltins`, a `focusLocation` scripting command frames search results with terrain-draped highlights, and the Python `add_wfs` infers the WFS version from the endpoint
 
-## v3.16: Cinematic flight videos, animated winds, live Google Sheets, find similar features, and a faster start (current)
+## v3.16: Cinematic flight videos, animated winds, live Google Sheets, find similar features, and a faster start
 
 - [x] **Cinematic flight videos**: Route Animation's **Follow** gains camera views (chase, bird's eye, left and right side, front, orbit, a sweep that shows both sides of a valley, and pilot), the built-in drone, plane, and helicopter are detailed new models, and **Save as MP4** takes a resolution up to 1080p and 24, 30, or 60 fps and encodes frame by frame where the browser supports it, so a slow computer still gives a smooth video. See [Map controls](user-guide/map-controls.md)
 - [x] **Winds that move**: the Dynamical plugin draws forecast winds as arrows that follow the map view or, on MapLibre, as moving lines, both stepping with the time sliders. See [Dynamical](user-guide/web-services.md#dynamical)
@@ -748,6 +748,11 @@
 - [x] **Faster start**: the alternate map engines, processing tools, assistant, print layout, and many dialogs load when they are first used, which cuts the code downloaded for the first view by more than a third
 - [x] **Smaller workflow upgrades**: **Extract subset** picks which bands to take from a COG, and the Wayback plugin shows when historical imagery was acquired, not only when it was released
 - [x] **For plugins and deployments**: a deployment can publish a read-only Layer Library of preconfigured layers, and plugins can record the map to video and set a layer's popup and capabilities. See [Deployment policy](deployment-policy.md) and the [Plugin API](plugin-api.md)
+
+## v3.17: Small multiples, and STAC searches you can take away as a script (current)
+
+- [x] **Small multiples**: split a layer into up to 12 small maps beside the main one, one for each category, year, month, or day of a field, all in the layer's own colors and moving together, so values that hide one another on a single map can be compared side by side. The maps are saved with the project as ordinary split view panes. See [Small multiples](user-guide/styling.md#small-multiples)
+- [x] **STAC searches as scripts**: save the search behind your results as a Python script, a Jupyter notebook, an R or Rust program, or a bash script that makes the same request without GeoLibre, and that never carries a password, token, or key it recognizes. See [STAC Catalogs](user-guide/web-services.md#stac-catalogs)
 
 ## Plugin marketplace and registry (design)
 
