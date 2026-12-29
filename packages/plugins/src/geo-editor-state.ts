@@ -1,4 +1,5 @@
 import { isDuckDBQueryLayer, SQL_QUERY_SOURCE_KIND, type GeoLibreLayer } from "@geolibre/core";
+import type { GeometryValidityReport } from "./plugins/geo-editor-validity";
 
 type Native = typeof import("./plugins/maplibre-geo-editor");
 type GeoEditorRuntime = Pick<
@@ -7,6 +8,8 @@ type GeoEditorRuntime = Pick<
   | "getLastGeometryEditEnd"
   | "isGeoEditorUsingRightClick"
   | "subscribeGeometryEdit"
+  | "getGeometryValidityReport"
+  | "subscribeGeometryValidity"
   | "startLayerGeometryEdit"
   | "selectGeometryEditFeature"
   | "endLayerGeometryEdit"
@@ -20,24 +23,53 @@ type GeoEditorRuntime = Pick<
 let runtime: GeoEditorRuntime | undefined;
 let disconnect: (() => void) | undefined;
 const listeners = new Set<() => void>();
-function notify(): void {
-  for (const listener of listeners) {
+const validityListeners = new Set<() => void>();
+function notifyAll(set: Set<() => void>, what: string): void {
+  for (const listener of set) {
     try {
       listener();
     } catch (error) {
-      console.error("A geometry edit session listener failed:", error);
+      console.error(`A ${what} listener failed:`, error);
     }
   }
 }
+function notify(): void {
+  notifyAll(listeners, "geometry edit session");
+}
+function notifyValidity(): void {
+  notifyAll(validityListeners, "geometry validity");
+}
+
+const EMPTY_VALIDITY: GeometryValidityReport = {
+  issues: [],
+  invalidFeatures: [],
+  checkedFeatures: 0,
+};
 
 /** Connect host observers after either a catalog or direct SDK import. */
 export function provideGeoEditorRuntime(provider: GeoEditorRuntime): void {
   if (provider === runtime) return;
   disconnect?.();
   runtime = provider;
-  disconnect = provider.subscribeGeometryEdit(notify);
+  const unsubscribeSession = provider.subscribeGeometryEdit(notify);
+  const unsubscribeValidity = provider.subscribeGeometryValidity(notifyValidity);
+  disconnect = () => {
+    unsubscribeSession();
+    unsubscribeValidity();
+  };
   notify();
+  notifyValidity();
 }
+
+/** Validity of the features in the editor; empty when the editor is not loaded. */
+export const getGeometryValidityReport: Native["getGeometryValidityReport"] = () =>
+  runtime?.getGeometryValidityReport() ?? EMPTY_VALIDITY;
+export const subscribeGeometryValidity: Native["subscribeGeometryValidity"] = (listener) => {
+  validityListeners.add(listener);
+  return () => {
+    validityListeners.delete(listener);
+  };
+};
 
 export const getGeometryEditTargetLayerId: Native["getGeometryEditTargetLayerId"] = () =>
   runtime?.getGeometryEditTargetLayerId() ?? null;
@@ -72,6 +104,12 @@ export const subscribeGeometryEdit: Native["subscribeGeometryEdit"] = (listener)
   };
 };
 export type { GeometryEditEnd } from "./plugins/maplibre-geo-editor";
+export type {
+  FeatureValidityIssue,
+  GeometryValidityCode,
+  GeometryValidityIssue,
+  GeometryValidityReport,
+} from "./plugins/geo-editor-validity";
 
 /** Metadata sourceKind marking the editor Sketches layer. */
 export const SKETCHES_SOURCE_KIND = "geoeditor-sketches";

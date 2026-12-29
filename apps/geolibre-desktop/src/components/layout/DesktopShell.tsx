@@ -164,6 +164,7 @@ import { useProjectReadyMarkers } from "../../hooks/desktop-shell/useProjectRead
 import { useProjectUrlSettled } from "../../hooks/desktop-shell/useProjectUrlSettled";
 import { useKnowledgeCard } from "../../hooks/desktop-shell/useKnowledgeCard";
 import { useLayerEditActions } from "../../hooks/desktop-shell/useLayerEditActions";
+import { useGeometryValidityNotices } from "../../hooks/desktop-shell/useGeometryValidityNotices";
 import { useIdentifyEditActions } from "../../hooks/desktop-shell/useIdentifyEditActions";
 import { useLayerImport } from "../../hooks/desktop-shell/useLayerImport";
 import { useMapControlLabels } from "../../hooks/desktop-shell/useMapControlLabels";
@@ -418,6 +419,7 @@ export function DesktopShell({
     clearDropMessageLater,
     t,
   });
+  useGeometryValidityNotices(t);
   const identifyEditActions = useIdentifyEditActions({
     canEditLayer: collaboration.canEditLayer,
     editFeatureGeometry: handleEditFeatureGeometry,

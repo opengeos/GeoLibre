@@ -13211,6 +13211,24 @@
   "zarrPanel": {
     "selectorUnmatched": "Selector value not found ({{values}}). Use a coordinate value, a date on the time axis, or an index."
   },
+  "geometryValidity": {
+    "flagged_one": "{{count}} feature in the editor has invalid geometry",
+    "flagged_other": "{{count}} features in the editor have invalid geometry",
+    "savedWithIssues_one": "Saved with {{count}} feature whose geometry is invalid. Fix it in the editor or run Check validity.",
+    "savedWithIssues_other": "Saved with {{count}} features whose geometry is invalid. Fix them in the editor or run Check validity.",
+    "featureIssue": "Feature {{id}}: {{issue}}",
+    "near": " near {{lng}}, {{lat}}",
+    "more_one": "…and {{count}} more issue",
+    "more_other": "…and {{count}} more issues",
+    "issue": {
+      "selfIntersection": "the ring crosses itself",
+      "ringNotClosed": "the ring is not closed",
+      "tooFewPoints": "too few points",
+      "duplicateVertex": "repeated vertex",
+      "invalidCoordinate": "invalid coordinate",
+      "ringCrossing": "a hole crosses the outer ring"
+    }
+  },
   "attributeForm": {
     "error": {
       "required": "A value is required",

@@ -60,6 +60,11 @@ import {
   reconcileEditedFeatures,
   tagFeatureKeys,
 } from "./geo-editor-geometry";
+import {
+  sameValidityReport,
+  validateFeatureCollection,
+  type GeometryValidityReport,
+} from "./geo-editor-validity";
 import type { MapboxGl } from "./geo-editor-mapbox";
 import {
   ARCGIS_FEATURE_SOURCE_KIND,
@@ -347,6 +352,49 @@ let viewImportBaseline: ViewImportBaseline | null = null;
 let viewImportLoadCounter = 0;
 
 const GEOMAN_EDIT_SYNC_EVENTS = ["gm:dragend", "gm:editend", "gm:rotateend"] as const;
+
+// --- Geometry validity during editing ---------------------------------------
+
+const EMPTY_VALIDITY_REPORT: GeometryValidityReport = {
+  issues: [],
+  invalidFeatures: [],
+  checkedFeatures: 0,
+};
+let geometryValidityReport: GeometryValidityReport = EMPTY_VALIDITY_REPORT;
+const geometryValidityListeners = new Set<() => void>();
+
+/** The validity of the features currently in the editor (sketches or the edit target). */
+export function getGeometryValidityReport(): GeometryValidityReport {
+  return geometryValidityReport;
+}
+
+/** Subscribe to validity changes (for `useSyncExternalStore`). */
+export function subscribeGeometryValidity(listener: () => void): () => void {
+  geometryValidityListeners.add(listener);
+  return () => {
+    geometryValidityListeners.delete(listener);
+  };
+}
+
+/**
+ * Re-check the editor's collection and notify listeners when the problems
+ * changed. Called after every draw/edit operation and at session start/end,
+ * so a self-intersecting ring is flagged while it is being drawn.
+ */
+function refreshGeometryValidity(collection?: FeatureCollection | null): void {
+  const next = geoEditorControl
+    ? validateFeatureCollection(collection ?? geoEditorControl.getAllFeatureCollection())
+    : EMPTY_VALIDITY_REPORT;
+  if (sameValidityReport(geometryValidityReport, next)) return;
+  geometryValidityReport = next;
+  for (const listener of geometryValidityListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error("A geometry validity listener failed:", error);
+    }
+  }
+}
 
 /**
  * MapLibre v6 narrowed the catch-all `Map#on`/`off` overload from `type: string`
@@ -1111,6 +1159,7 @@ export function withoutSupersededSketchCopies(
 
 function syncSketchesToStore(createdFeature?: Feature): void {
   if (!geoEditorControl || restoringSketchesToEditor) return;
+  refreshGeometryValidity();
 
   // During a geometry-edit session edits live in the editor and are written
   // back only on save. Writing per operation would rebuild the target layer's
@@ -1751,6 +1800,9 @@ export async function startLayerGeometryEdit(
   geoEditorControl.setAttributeSchema(geoEditorAttributeSchema());
   geoEditorControl.enableSelectMode();
   applySketchesMapDisplay();
+  // Pre-existing problems in the layer are reported at once, so the user
+  // knows the session started on invalid data rather than caused it.
+  refreshGeometryValidity();
   notifyGeometryEdit();
   return true;
 }
@@ -1840,6 +1892,7 @@ export async function endLayerGeometryEdit(
     // new edit while the previous restore is still clearing/loading the editor.
     await restoreSketchesAfterSession();
     applySketchesMapDisplay();
+    refreshGeometryValidity();
     notifyGeometryEdit();
   }
 }
@@ -2647,6 +2700,8 @@ provideGeoEditorRuntime({
   getLastGeometryEditEnd,
   isGeoEditorUsingRightClick,
   subscribeGeometryEdit,
+  getGeometryValidityReport,
+  subscribeGeometryValidity,
   startLayerGeometryEdit,
   selectGeometryEditFeature,
   endLayerGeometryEdit,

@@ -14043,6 +14043,36 @@
   "zarrPanel": {
     "selectorUnmatched": "لم يتم العثور على قيمة المحدد ({{values}}). استخدم قيمة إحداثية أو تاريخًا على محور الزمن أو فهرسًا."
   },
+  "geometryValidity": {
+    "flagged_zero": "لا توجد معالم ذات هندسة غير صالحة في المحرر ({{count}})",
+    "flagged_one": "معلم واحد ({{count}}) في المحرر هندسته غير صالحة",
+    "flagged_two": "معلمان ({{count}}) في المحرر هندستهما غير صالحة",
+    "flagged_few": "{{count}} معالم في المحرر هندستها غير صالحة",
+    "flagged_many": "{{count}} معلمًا في المحرر هندستها غير صالحة",
+    "flagged_other": "{{count}} معلم في المحرر هندسته غير صالحة",
+    "savedWithIssues_zero": "تم الحفظ دون معالم غير صالحة ({{count}}).",
+    "savedWithIssues_one": "تم الحفظ مع معلم واحد ({{count}}) هندسته غير صالحة. أصلحه في المحرر أو شغّل أداة فحص الصلاحية.",
+    "savedWithIssues_two": "تم الحفظ مع معلمين ({{count}}) هندستهما غير صالحة. أصلحهما في المحرر أو شغّل أداة فحص الصلاحية.",
+    "savedWithIssues_few": "تم الحفظ مع {{count}} معالم هندستها غير صالحة. أصلحها في المحرر أو شغّل أداة فحص الصلاحية.",
+    "savedWithIssues_many": "تم الحفظ مع {{count}} معلمًا هندستها غير صالحة. أصلحها في المحرر أو شغّل أداة فحص الصلاحية.",
+    "savedWithIssues_other": "تم الحفظ مع {{count}} معلم هندسته غير صالحة. أصلحها في المحرر أو شغّل أداة فحص الصلاحية.",
+    "featureIssue": "المعلم {{id}}: {{issue}}",
+    "near": " قرب {{lng}}، {{lat}}",
+    "more_zero": "…ولا مشكلات أخرى ({{count}})",
+    "more_one": "…ومشكلة أخرى ({{count}})",
+    "more_two": "…ومشكلتان أخريان ({{count}})",
+    "more_few": "…و{{count}} مشكلات أخرى",
+    "more_many": "…و{{count}} مشكلةً أخرى",
+    "more_other": "…و{{count}} مشكلة أخرى",
+    "issue": {
+      "selfIntersection": "الحلقة تتقاطع مع نفسها",
+      "ringNotClosed": "الحلقة غير مغلقة",
+      "tooFewPoints": "عدد النقاط غير كافٍ",
+      "duplicateVertex": "رأس مكرر",
+      "invalidCoordinate": "إحداثي غير صالح",
+      "ringCrossing": "فجوة تتقاطع مع الحلقة الخارجية"
+    }
+  },
   "attributeForm": {
     "error": {
       "required": "القيمة مطلوبة",

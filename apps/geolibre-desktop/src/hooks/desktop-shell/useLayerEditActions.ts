@@ -6,6 +6,7 @@ import { arcGISLayerCreationTemplates } from "@geolibre/plugins/arcgis-defaults"
 import {
   endLayerGeometryEdit,
   getGeometryEditTargetLayerId,
+  getGeometryValidityReport,
   selectGeometryEditFeature,
   startLayerGeometryEdit,
 } from "@geolibre/plugins/geo-editor-state";
@@ -18,6 +19,8 @@ import {
 } from "../../lib/geometry-edit-session";
 import { useCreationTemplatePrompt } from "../useCreationTemplatePrompt";
 import { createAppAPI, getPluginManager } from "../usePlugins";
+import { notify } from "../../lib/notify";
+import { describeValidityReport } from "./useGeometryValidityNotices";
 
 const maplibreGeoEditorPlugin = builtInPluginMetadata(GEO_EDITOR_PLUGIN_ID);
 
@@ -86,7 +89,17 @@ export function useLayerEditActions({
     async (layerId: string, { askForTemplate = true }: { askForTemplate?: boolean } = {}) => {
       const appAPI = createAppAPI(mapControllerRef);
       if (getGeometryEditTargetLayerId() === layerId) {
+        // The save goes through (the user may fix the data later or
+        // with the Check validity tool), but invalid geometry is flagged once
+        // more at the moment it lands in the layer.
+        const validity = getGeometryValidityReport();
         await endLayerGeometryEdit(appAPI, { save: true });
+        if (validity.issues.length > 0) {
+          notify.warning(
+            t("geometryValidity.savedWithIssues", { count: validity.invalidFeatures.length }),
+            { description: describeValidityReport(t, validity).description },
+          );
+        }
         return;
       }
       // Guard against concurrent invocations: this handler awaits before it sets
