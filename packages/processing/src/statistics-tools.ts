@@ -163,7 +163,10 @@ function twoSidedP(z: number): number {
   return 2 * (1 - normalCdf(Math.abs(z)));
 }
 
-/** Relative spread of equal values that were computed in different ways: 0.3 and 0.1 + 0.2. */
+/**
+ * Relative spread of equal values that were computed in different ways: 0.3 and 0.1 + 0.2.
+ * It reaches 1 at about 5.6e14, so whole numbers up to there always stay different.
+ */
 const EQUAL_VALUES_TOLERANCE = 8 * Number.EPSILON;
 
 /**
@@ -622,7 +625,7 @@ function readWeightsParams(ctx: ProcessingContext): {
  * it. A value this close to the mean has an I of 0 in practice, so it ties too.
  * Otherwise the sign of the rounding error would pick the side of each permutation.
  */
-const PERMUTATION_TIE_TOLERANCE = 1e-11;
+const PERMUTATION_TIE_TOLERANCE = 1e-9;
 
 /**
  * Pseudo p value of an observed statistic: the share of permutations that are at
@@ -1805,7 +1808,8 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       }
       if (low <= high) continue;
       // Gi* doesn't change when all values shift by the same number. Around 0 the sums
-      // below lose nothing when the values are large and close together.
+      // below lose nothing when the values are large and close together. The subtraction
+      // itself rounds by a share of the range of the values, which is far below a tie.
       const shift = slice[0];
       for (let i = 0; i < nCells; i++) slice[i] -= shift;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
