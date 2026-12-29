@@ -186,28 +186,40 @@ function formatNumber(value: number, format: PopupFieldFormat, locale?: string):
  * parser. Anything that does not parse comes back as `null` so the caller can
  * fall back to the raw text rather than printing "Invalid Date".
  */
-function toDate(value: unknown, dateFormat: PopupDateFormat): Date | null {
+function toDate(value: unknown): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value === "number" && Number.isFinite(value)) {
     const fromEpoch = new Date(value);
     return Number.isNaN(fromEpoch.getTime()) ? null : fromEpoch;
   }
   if (typeof value === "string" && value.trim() !== "") {
-    // `new Date("2024-02-29")` is midnight UTC, which is the day before west of
-    // Greenwich. Every format but `iso` reads local time, so read the day there.
-    const isDay = dateFormat !== "iso" && /^\d{4}-\d{2}-\d{2}$/.test(value);
-    const parsed = new Date(isDay ? `${value}T00:00` : value);
+    const parsed = new Date(value);
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
   return null;
 }
 
-function formatDate(date: Date, dateFormat: PopupDateFormat, locale?: string): string {
+/** True for a plain day such as `2024-02-29`, which names no moment in any zone. */
+function isPlainDay(value: unknown): boolean {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/**
+ * Format a date in local time, or in UTC for a plain day: `Date` parses one as
+ * midnight UTC, which is the day before west of Greenwich.
+ */
+function formatDate(
+  date: Date,
+  dateFormat: PopupDateFormat,
+  locale?: string,
+  plainDay = false,
+): string {
+  const zone = plainDay ? { timeZone: "UTC" } : undefined;
   switch (dateFormat) {
     case "datetime":
-      return date.toLocaleString(locale);
+      return date.toLocaleString(locale, zone);
     case "time":
-      return date.toLocaleTimeString(locale);
+      return date.toLocaleTimeString(locale, zone);
     case "iso":
       return date.toISOString();
     case "year":
@@ -216,10 +228,10 @@ function formatDate(date: Date, dateFormat: PopupDateFormat, locale?: string): s
       // the year in UTC while the neighbouring formats read local would make
       // "Year" disagree with "Date" for the same timestamp near a year
       // boundary (2026-01-01T02:00:00Z is Dec 31 2025 in UTC-8).
-      return String(date.getFullYear());
+      return String(plainDay ? date.getUTCFullYear() : date.getFullYear());
     case "date":
     default:
-      return date.toLocaleDateString(locale);
+      return date.toLocaleDateString(locale, zone);
   }
 }
 
@@ -297,9 +309,10 @@ export function formatPopupValue(
     body =
       numeric !== null ? formatNumber(numeric, format, options.locale) : stringifyPopupValue(value);
   } else if (kind === "date") {
-    const dateFormat = format.dateFormat ?? "date";
-    const date = toDate(value, dateFormat);
-    body = date ? formatDate(date, dateFormat, options.locale) : stringifyPopupValue(value);
+    const date = toDate(value);
+    body = date
+      ? formatDate(date, format.dateFormat ?? "date", options.locale, isPlainDay(value))
+      : stringifyPopupValue(value);
   } else {
     body = stringifyPopupValue(value);
   }
