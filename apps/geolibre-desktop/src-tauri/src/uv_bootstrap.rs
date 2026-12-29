@@ -129,7 +129,7 @@ pub fn extract_uv_binaries(
         let mut zip = zip::ZipArchive::new(Cursor::new(archive))
             .map_err(|error| format!("Could not read the uv archive: {error}"))?;
         for index in 0..zip.len() {
-            let mut file = zip
+            let file = zip
                 .by_index(index)
                 .map_err(|error| format!("Could not read the uv archive: {error}"))?;
             if file.is_dir() {
