@@ -155,9 +155,13 @@ interface PinRecord {
   awaitingFirstLoad?: true;
 }
 
-function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
+function hasUnreviewedV2ManifestFields(
+  manifest: PluginBundleForHashing["manifest"],
+  options: { ignoreAssistant?: boolean } = {},
+): boolean {
   if (!manifest) return false;
   if (manifest.activeByDefault === true) return true;
+  if (options.ignoreAssistant) return false;
   const assistant = manifest.assistant;
   if (assistant === undefined || assistant === null) return false;
   if (typeof assistant === "string") return assistant.trim().length > 0;
@@ -331,9 +335,7 @@ export async function verifyPluginBundleIntegrity(
     if (
       pin.hash === legacyHash &&
       idMatches &&
-      (pin.awaitingFirstLoad
-        ? bundle.manifest?.activeByDefault !== true
-        : !hasUnreviewedV2ManifestFields(bundle.manifest))
+      !hasUnreviewedV2ManifestFields(bundle.manifest, { ignoreAssistant: pin.awaitingFirstLoad })
     ) {
       // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
       // unreviewed assistant or activeByDefault declarations (and matches any
