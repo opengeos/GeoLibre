@@ -1276,6 +1276,35 @@ describe("emerging hot spot (space-time cube)", () => {
     assert.equal(middle?.properties?.mk_p, 1);
   });
 
+  it("finds no trend in a large grid when all weights of a day are scaled", () => {
+    // Scaling a time step leaves its Gi* as it is. The corner, where the grid starts, is
+    // far from the empty cells, so the rounding of a plain sum over 160,000 cells shows.
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 10; day++) {
+      const t = BASE + day * DAY_MS;
+      const scale = 1 + 0.37 * day;
+      pts.push(
+        [0, 0, { t, w: 1000.1 * scale }],
+        [2.001, 2.001, { t, w: 500.3 * scale }],
+        [3.995, 3.995, { t, w: 0.1 * scale }],
+      );
+    }
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), {
+      ...cubeParams,
+      cellSize: 1.11,
+      weightField: "w",
+    });
+    const cells = results[0].geojson.features.map((f) => f.properties);
+    assert.deepEqual(
+      cells.map((p) => p?.pattern),
+      ["Persistent Hot Spot", "Persistent Hot Spot", "No Pattern Detected"],
+    );
+    assert.deepEqual(
+      cells.map((p) => p?.mk_tau),
+      [0, 0, 0],
+    );
+  });
+
   it("still finds the trend of a cell that gets hotter", () => {
     const pts: Array<[number, number, Record<string, unknown>]> = [];
     for (let day = 0; day < 6; day++) {
@@ -1289,12 +1318,28 @@ describe("emerging hot spot (space-time cube)", () => {
     assert.equal(middle?.properties?.mk_tau, 1);
   });
 
+  it("does not lose a trend next to one very large weight", () => {
+    // The large weight squeezes the z-scores of the other cells together: the middle rises
+    // by one event a day, but its z-score by only about 1e-10.
+    const pts: Array<[number, number, Record<string, unknown>]> = [];
+    for (let day = 0; day < 6; day++) {
+      const t = BASE + day * DAY_MS;
+      pts.push([0, 0, { t, w: 1e10 }], [0.4, 0.4, { t, w: 1 }], [0.2, 0.2, { t, w: 1 + day }]);
+    }
+    const { results } = run(emergingHotSpotTool, pointLayer(pts), {
+      ...cubeParams,
+      weightField: "w",
+    });
+    const middle = results[0].geojson.features.find((f) => f.properties?.total === 21);
+    assert.equal(middle?.properties?.mk_tau, 1);
+  });
+
   it("does not lose a trend that is made of tiny steps", () => {
     // The z-score rises by less than the tolerance for ties each day, but by more overall.
     const pts: Array<[number, number, Record<string, unknown>]> = [];
     for (let day = 0; day < 6; day++) {
       const t = BASE + day * DAY_MS;
-      pts.push([0, 0, { t, w: 8 }], [0.4, 0.4, { t, w: 8 }], [0.2, 0.2, { t, w: 20 + day * 2e-8 }]);
+      pts.push([0, 0, { t, w: 8 }], [0.4, 0.4, { t, w: 8 }], [0.2, 0.2, { t, w: 20 + day * 2e-10 }]);
     }
     const { results } = run(emergingHotSpotTool, pointLayer(pts), {
       ...cubeParams,

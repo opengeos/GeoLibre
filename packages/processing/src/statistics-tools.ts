@@ -622,7 +622,7 @@ function readWeightsParams(ctx: ProcessingContext): {
  * it. A value this close to the mean has an I of 0 in practice, so it ties too.
  * Otherwise the sign of the rounding error would pick the side of each permutation.
  */
-const PERMUTATION_TIE_TOLERANCE = 1e-9;
+const PERMUTATION_TIE_TOLERANCE = 1e-11;
 
 /**
  * Pseudo p value of an observed statistic: the share of permutations that are at
@@ -1372,9 +1372,11 @@ interface MannKendall {
 /**
  * Largest gap between two Gi* z-scores that still counts as equal. A cell that is
  * just as hot in two steps gets the same z-score, but the sums behind it round
- * differently when the other events lie in other cells.
+ * differently when the other events lie in other cells. That noise stays below 1e-11
+ * in the largest cube. A wider gap would hide real rises next to one very large weight,
+ * which makes all z-scores close to each other.
  */
-const Z_SCORE_TIE_TOLERANCE = 1e-9;
+const Z_SCORE_TIE_TOLERANCE = 1e-11;
 
 /**
  * The rank of each value, from 0. Values share a rank when they are at most
@@ -1393,6 +1395,23 @@ function denseRanks(values: number[], tolerance: number): number[] {
     ranks[index] = rank;
   }
   return ranks;
+}
+
+/**
+ * Sum of `term(value)` over the values, with Kahan's compensation. A plain sum
+ * loses a little with every addition: over a hundred thousand cells that is
+ * enough to move a Gi* z-score by more than {@link Z_SCORE_TIE_TOLERANCE}.
+ */
+function compensatedSum(values: ArrayLike<number>, term: (value: number) => number): number {
+  let sum = 0;
+  let lost = 0;
+  for (let i = 0; i < values.length; i++) {
+    const next = term(values[i]) - lost;
+    const total = sum + next;
+    lost = total - sum - next;
+    sum = total;
+  }
+  return sum;
 }
 
 /**
@@ -1790,12 +1809,8 @@ export const emergingHotSpotTool: ProcessingAlgorithm = {
       const shift = slice[0];
       for (let i = 0; i < nCells; i++) slice[i] -= shift;
       // Gi* uses every cell in the study area, so mean/std cover empty cells too.
-      let sum = 0;
-      for (let i = 0; i < nCells; i++) sum += slice[i];
-      const mean = sum / nCells;
-      let sq = 0;
-      for (let i = 0; i < nCells; i++) sq += (slice[i] - mean) ** 2;
-      const std = Math.sqrt(sq / nCells);
+      const mean = compensatedSum(slice, (value) => value) / nCells;
+      const std = Math.sqrt(compensatedSum(slice, (value) => (value - mean) ** 2) / nCells);
       if (std === 0) continue; // the squares of tiny weights can underflow to 0
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < cols; col++) {
