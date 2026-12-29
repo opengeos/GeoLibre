@@ -22,6 +22,7 @@ import {
   UNIT_SYMBOLS,
 } from "../../../lib/geometry-measure";
 import { formatAttributeValue } from "../../../lib/vector-export";
+import { setAdvancedSetting, useAdvancedSettings } from "../../../lib/advanced-settings";
 import type { TFunction } from "i18next";
 import type { CalcPreview } from "./useFieldCalculator";
 import type { GeoLibreLayer } from "@geolibre/core";
@@ -107,6 +108,7 @@ export function FieldCalculatorDialog({
   calcCanSubmit,
   confirmCalculate,
 }: FieldCalculatorDialogProps) {
+  const advanced = useAdvancedSettings();
   return (
     <Dialog
       open={calcOpen}
@@ -183,7 +185,9 @@ export function FieldCalculatorDialog({
               <option value="auto">{t("attributeTable.outputAuto")}</option>
               <option value="text">{t("attributeTable.typeText")}</option>
               <option value="number">{t("attributeTable.typeNumber")}</option>
+              <option value="integer">{t("attributeTable.typeInteger")}</option>
               <option value="boolean">{t("attributeTable.typeBoolean")}</option>
+              <option value="date">{t("attributeTable.typeDate")}</option>
             </Select>
           </div>
           <div className="grid gap-1.5">
@@ -300,6 +304,33 @@ export function FieldCalculatorDialog({
             {t("attributeTable.onlySelectedFeature")}
           </label>
           {calcError ? <span className="text-xs text-destructive">{calcError}</span> : null}
+          <details className="rounded border border-border/60 px-2 py-1 text-xs">
+            <summary className="cursor-pointer text-muted-foreground">
+              {t("attributeTable.calcAdvanced")}
+            </summary>
+            <label className="mt-1.5 flex items-start gap-1.5">
+              <input
+                id="calc-javascript-expressions"
+                type="checkbox"
+                className="mt-0.5"
+                checked={advanced.javascriptExpressions}
+                onChange={(event) =>
+                  setAdvancedSetting("javascriptExpressions", event.target.checked)
+                }
+              />
+              <span>
+                <span className="block">{t("attributeTable.calcJavascriptEnable")}</span>
+                <span className="block text-amber-600 dark:text-amber-500">
+                  {t("attributeTable.calcJavascriptWarning")}
+                </span>
+              </span>
+            </label>
+            <span className="mt-1 block text-muted-foreground">
+              {advanced.javascriptExpressions
+                ? t("attributeTable.calcEngineJavascript")
+                : t("attributeTable.calcEngineSafe")}
+            </span>
+          </details>
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => setCalcOpen(false)}>

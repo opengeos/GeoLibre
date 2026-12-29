@@ -1,11 +1,16 @@
 /**
  * A small, self-contained expression evaluator for the attribute-table Field
- * Calculator. Expressions are plain JavaScript so familiar arithmetic, string,
- * and ternary syntax all work (e.g. `pop / area`, `upper(name)`,
- * `pop > 100 ? "big" : "small"`). They run on the user's own data in the local
- * webview — analogous to a spreadsheet formula bar — so the evaluator favors
- * ergonomics over a hardened sandbox. It is NOT a security boundary; it must
- * never be used to run expressions from an untrusted source.
+ * Calculator. Expressions use JavaScript syntax so familiar arithmetic, string,
+ * and ternary forms all work (e.g. `pop / area`, `upper(name)`,
+ * `pop > 100 ? "big" : "small"`).
+ *
+ * By default an expression is parsed and
+ * interpreted by the sandboxed evaluator in `./safe-expression`,
+ * which resolves only field names, `props`, `$index`, the helpers below and
+ * the geometry helpers — no globals, no arbitrary calls or property access.
+ * The original `new Function` engine is kept behind the advanced setting
+ * `javascriptExpressions` (see `./advanced-settings`); it is NOT a
+ * security boundary and must never run expressions from an untrusted source.
  *
  * Field values are exposed two ways:
  *  - as bare identifiers when the field name is a valid JS identifier (`pop`),
@@ -16,6 +21,9 @@
  * feature's own geometry) are also in scope.
  */
 import type { Geometry } from "geojson";
+import { toIsoDate } from "@geolibre/core";
+import { javascriptExpressionsEnabled } from "./advanced-settings";
+import { compileSafeExpression } from "./safe-expression";
 import {
   measureArea,
   measureLength,
@@ -234,6 +242,24 @@ export function fieldReference(name: string): string {
 /** A compiled expression ready to run against each feature's properties. */
 export interface CompiledExpression {
   evaluate: (props: Record<string, unknown>, index: number, geometry?: Geometry | null) => unknown;
+  /** Which engine compiled it. */
+  engine: ExpressionEngine;
+}
+
+/**
+ * `safe`: the sandboxed parser/interpreter (default). `javascript`: the
+ * `new Function` engine, available only when the advanced setting is on.
+ */
+export type ExpressionEngine = "safe" | "javascript";
+
+export interface CompileExpressionOptions {
+  /** Force an engine; defaults to the advanced setting (safe unless enabled). */
+  engine?: ExpressionEngine;
+}
+
+/** The engine the calculator uses right now, from the advanced setting. */
+export function currentExpressionEngine(): ExpressionEngine {
+  return javascriptExpressionsEnabled() ? "javascript" : "safe";
 }
 
 /**
@@ -241,12 +267,43 @@ export interface CompiledExpression {
  * SyntaxError (with a readable message) when the expression cannot be parsed, so
  * callers can surface the problem before touching any feature.
  */
-export function compileExpression(expression: string, fieldNames: string[]): CompiledExpression {
+export function compileExpression(
+  expression: string,
+  fieldNames: string[],
+  options: CompileExpressionOptions = {},
+): CompiledExpression {
   const trimmed = expression.trim();
   if (trimmed === "") {
     throw new SyntaxError("Expression is empty.");
   }
+  const engine = options.engine ?? currentExpressionEngine();
+  if (engine === "safe") return compileWithSafeEngine(trimmed, fieldNames);
+  return compileWithJavaScript(trimmed, fieldNames);
+}
 
+function compileWithSafeEngine(trimmed: string, fieldNames: string[]): CompiledExpression {
+  const compiled = compileSafeExpression(trimmed, {
+    fields: new Set(fieldNames.filter(isBareIdentifier)),
+    helpers: EXPRESSION_HELPERS,
+    constants: EXPRESSION_CONSTANTS,
+    geometryHelperNames: GEOMETRY_HELPER_NAMES,
+  });
+  const geometryHolder: GeometryHolder = { geometry: null };
+  const geometryHelperValues = createGeometryHelpers(geometryHolder);
+  return {
+    engine: "safe",
+    evaluate(props, index, geometry) {
+      geometryHolder.geometry = geometry ?? null;
+      return compiled.evaluate(props, index, geometryHelperValues, geometry);
+    },
+  };
+}
+
+/**
+ * The upstream `new Function` engine. Browser globals stay reachable from the
+ * expression, which is why it sits behind the advanced setting.
+ */
+function compileWithJavaScript(trimmed: string, fieldNames: string[]): CompiledExpression {
   const bareFields = fieldNames.filter(isBareIdentifier);
   const helperNames = Object.keys(EXPRESSION_HELPERS);
   const constantNames = Object.keys(EXPRESSION_CONSTANTS);
@@ -281,6 +338,7 @@ export function compileExpression(expression: string, fieldNames: string[]): Com
   const geometryHelperValues = createGeometryHelpers(geometryHolder);
 
   return {
+    engine: "javascript",
     evaluate(props, index, geometry) {
       geometryHolder.geometry = geometry ?? null;
       const fieldValues = bareFields.map((name) => props[name]);
@@ -296,8 +354,11 @@ export function compileExpression(expression: string, fieldNames: string[]): Com
   };
 }
 
-/** Output type for a calculated field. `auto` keeps the raw computed value. */
-export type CalcOutputType = "auto" | "text" | "number" | "boolean";
+/**
+ * Output type for a calculated field. `auto` keeps the raw computed value.
+ * `integer` truncates toward zero like a SQL CAST; `date` stores `YYYY-MM-DD`.
+ */
+export type CalcOutputType = "auto" | "text" | "number" | "integer" | "boolean" | "date";
 
 /**
  * Coerce a computed value to the chosen output type. `auto` passes the raw value
@@ -316,6 +377,13 @@ export function coerceComputedValue(value: unknown, type: CalcOutputType): unkno
   if (type === "number") {
     const next = Number(value);
     return Number.isFinite(next) ? next : null;
+  }
+  if (type === "integer") {
+    const next = Math.trunc(Number(value));
+    return Number.isSafeInteger(next) ? next : null;
+  }
+  if (type === "date") {
+    return toIsoDate(value);
   }
   if (type === "boolean") {
     if (typeof value === "boolean") return value;

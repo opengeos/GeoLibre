@@ -101,7 +101,9 @@ export function AddFieldDialog({
             >
               <option value="text">{t("attributeTable.typeText")}</option>
               <option value="number">{t("attributeTable.typeNumber")}</option>
+              <option value="integer">{t("attributeTable.typeInteger")}</option>
               <option value="boolean">{t("attributeTable.typeBoolean")}</option>
+              <option value="date">{t("attributeTable.typeDate")}</option>
             </Select>
           </div>
           <div className="grid gap-1.5">
@@ -119,7 +121,14 @@ export function AddFieldDialog({
             ) : (
               <Input
                 id="new-field-default"
-                type={newColumnType === "number" ? "number" : "text"}
+                type={
+                  newColumnType === "number" || newColumnType === "integer"
+                    ? "number"
+                    : newColumnType === "date"
+                      ? "date"
+                      : "text"
+                }
+                step={newColumnType === "integer" ? 1 : undefined}
                 value={newColumnDefault}
                 placeholder={t("attributeTable.defaultValuePlaceholder")}
                 onChange={(event) => setNewColumnDefault(event.target.value)}

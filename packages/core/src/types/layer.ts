@@ -1,3 +1,4 @@
+import type { AttributeFieldType } from "../attribute-field-types";
 import type { FeatureCollection } from "geojson";
 import type { GeoArrowBatch } from "../geoarrow";
 import type { LayerDerivation } from "../reactive-dataflow";
@@ -694,6 +695,14 @@ export interface GeoLibreLayer {
    * with the project like {@link joins}.
    */
   attributeForm?: AttributeFormConfig;
+  /**
+   * Declared attribute field types. GeoJSON values are
+   * untyped, so this records what the data cannot express on its own: an
+   * `integer` or ISO `date` column, or a type chosen when the field was
+   * added. Editors coerce drafts and defaults to it and flag mismatches;
+   * absent fields keep the inferred `typeof` behaviour.
+   */
+  fieldTypes?: Record<string, AttributeFieldType>;
   /**
    * Popup and hover-tooltip design for this layer, authored in the Style
    * panel's Popup section. Absent means the default full-property dump.

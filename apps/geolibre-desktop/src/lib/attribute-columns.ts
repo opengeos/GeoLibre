@@ -5,6 +5,8 @@ import {
   materializeLayerGeoJson,
   stampFeaturePropertiesEditorTracking,
   styleValue,
+  coerceToFieldType,
+  type AttributeFieldType,
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
@@ -32,7 +34,8 @@ export interface ColumnSettings {
 export type ColumnMoveDirection = "left" | "right";
 
 /** Data type chosen when creating a new attribute field. */
-export type NewColumnType = "text" | "number" | "boolean";
+/** Type chosen for a new column; declared on the layer as {@link GeoLibreLayer.fieldTypes}. */
+export type NewColumnType = AttributeFieldType;
 
 const COLUMN_SETTINGS_KEY = "columnSettings";
 
@@ -186,12 +189,36 @@ function addFieldInGeojson(
 function defaultValueForType(type: NewColumnType, raw: string): unknown {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
-  if (type === "number") {
-    const next = Number(trimmed);
-    return Number.isFinite(next) ? next : null;
+  if (type === "text") return trimmed;
+  // A default the type cannot hold becomes null rather than text in a typed column.
+  const result = coerceToFieldType(trimmed, type);
+  return result.ok ? result.value : null;
+}
+
+/** `fieldTypes` with one name set, moved or removed; the input when nothing changes. */
+function withFieldType(
+  fieldTypes: GeoLibreLayer["fieldTypes"],
+  key: string,
+  type: AttributeFieldType | null,
+): GeoLibreLayer["fieldTypes"] {
+  if (type === null) {
+    if (!fieldTypes || !Object.hasOwn(fieldTypes, key)) return fieldTypes;
+    const { [key]: _removed, ...rest } = fieldTypes;
+    return Object.keys(rest).length > 0 ? rest : undefined;
   }
-  if (type === "boolean") return trimmed.toLowerCase() === "true";
-  return trimmed;
+  if (fieldTypes?.[key] === type) return fieldTypes;
+  return { ...fieldTypes, [key]: type };
+}
+
+function moveFieldTypeKey(
+  fieldTypes: GeoLibreLayer["fieldTypes"],
+  oldKey: string,
+  newKey: string | null,
+): GeoLibreLayer["fieldTypes"] {
+  if (!fieldTypes || !Object.hasOwn(fieldTypes, oldKey)) return fieldTypes;
+  const type = fieldTypes[oldKey];
+  const removed = withFieldType(fieldTypes, oldKey, null);
+  return newKey === null ? removed : { ...removed, [newKey]: type };
 }
 
 function renameFieldInStyle(style: LayerStyle, oldKey: string, newKey: string): LayerStyle {
@@ -266,6 +293,8 @@ export function addColumn(
   return {
     geojson: addFieldInGeojson(sourceGeojson, name, value),
     metadata: metadataWithSettings(layer, appendKeyToOrder(settings, name)),
+    // The chosen type is declared so later edits are coerced and validated to it.
+    fieldTypes: withFieldType(layer.fieldTypes, name, type),
   };
 }
 
@@ -330,6 +359,22 @@ export function calculateField(
     };
   }
 
+  // A declared field type wins over "auto" so a calculation cannot write text
+  // into an integer or date column. An explicit output type is what the user
+  // asked for; it is declared on a new field, and on an existing one when it
+  // is a type the data cannot express by itself (integer, date).
+  const declaredType = layer.fieldTypes?.[target];
+  const effectiveOutput: CalcOutputType =
+    outputType === "auto" && declaredType ? declaredType : outputType;
+  const declareType =
+    effectiveOutput !== "auto" &&
+    (createField || effectiveOutput === "integer" || effectiveOutput === "date")
+      ? effectiveOutput
+      : null;
+  const fieldTypes = declareType
+    ? withFieldType(layer.fieldTypes, target, declareType)
+    : layer.fieldTypes;
+
   const scoped = targetFeatureIds ?? null;
   let evaluated = 0;
   let errors = 0;
@@ -363,7 +408,10 @@ export function calculateField(
     const props = (feature.properties ?? {}) as Record<string, unknown>;
     let value: unknown;
     try {
-      value = coerceComputedValue(compiled.evaluate(props, index, feature.geometry), outputType);
+      value = coerceComputedValue(
+        compiled.evaluate(props, index, feature.geometry),
+        effectiveOutput,
+      );
       evaluated += 1;
     } catch {
       value = null;
@@ -387,6 +435,7 @@ export function calculateField(
         metadata: metadataWithSettings(layer, appendKeyToOrder(settings, target)),
       }
     : { geojson };
+  if (fieldTypes !== layer.fieldTypes) patch.fieldTypes = fieldTypes;
 
   return { patch, evaluated, errors };
 }
@@ -437,11 +486,13 @@ export function renameColumn(
   if (isMaintainedEditorTrackingField(oldKey, layer.editorTracking)) return null;
   const settings = getColumnSettings(layer);
   const fieldVisibility = moveFieldVisibilityKey(layer.fieldVisibility, oldKey, newKey);
+  const fieldTypes = moveFieldTypeKey(layer.fieldTypes, oldKey, newKey);
   return {
     geojson: renameFieldInGeojson(sourceGeojson, oldKey, newKey),
     style: renameFieldInStyle(layer.style, oldKey, newKey),
     metadata: metadataWithSettings(layer, renameKeyInSettings(settings, oldKey, newKey)),
     ...(fieldVisibility !== layer.fieldVisibility ? { fieldVisibility } : {}),
+    ...(fieldTypes !== layer.fieldTypes ? { fieldTypes } : {}),
   };
 }
 
@@ -460,11 +511,13 @@ export function deleteColumn(layer: GeoLibreLayer, key: string): Partial<GeoLibr
   if (isMaintainedEditorTrackingField(key, layer.editorTracking)) return null;
   const settings = getColumnSettings(layer);
   const fieldVisibility = moveFieldVisibilityKey(layer.fieldVisibility, key, null);
+  const fieldTypes = moveFieldTypeKey(layer.fieldTypes, key, null);
   return {
     geojson: deleteFieldInGeojson(sourceGeojson, key),
     style: clearFieldInStyle(layer.style, key),
     metadata: metadataWithSettings(layer, removeKeyFromSettings(settings, key)),
     ...(fieldVisibility !== layer.fieldVisibility ? { fieldVisibility } : {}),
+    ...(fieldTypes !== layer.fieldTypes ? { fieldTypes } : {}),
   };
 }
 

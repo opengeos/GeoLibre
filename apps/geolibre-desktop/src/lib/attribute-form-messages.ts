@@ -13,6 +13,8 @@ export function attributeFormErrorMessage(t: TFunction, error: AttributeFormFiel
   if (error.code === "number") return t("attributeForm.error.number");
   if (error.code === "integer") return t("attributeForm.error.integer");
   if (error.code === "text") return t("attributeForm.error.text");
+  if (error.code === "boolean") return t("attributeForm.error.boolean");
+  if (error.code === "date") return t("attributeForm.error.date");
   if (error.code === "range") {
     if (error.min != null && error.max != null)
       return t("attributeForm.error.range", {

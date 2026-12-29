@@ -10,7 +10,9 @@ import {
   type AttributeFormConfig,
   type AttributeFormFieldConfig,
   type AttributeFormFieldError,
+  type AttributeFieldType,
   type EditorTrackingStampOptions,
+  coerceToFieldType,
 } from "@geolibre/core";
 import { arcGISAttributeConstraints } from "@geolibre/plugins/arcgis-layer";
 import { blocksArcGISEdit } from "@geolibre/plugins/arcgis-contingent-values";
@@ -23,8 +25,21 @@ export type AttributeTableRow = {
   properties: Record<string, unknown>;
 };
 
-function parseAttributeDraft(draft: string, previousValue: unknown, columnType?: string): unknown {
+function parseAttributeDraft(
+  draft: string,
+  previousValue: unknown,
+  columnType?: string,
+  declaredType?: AttributeFieldType,
+): unknown {
   if (draft.trim() === "") return null;
+
+  // A declared type decides before any inference. A draft the type
+  // rejects is kept as text so the cell shows what was typed; the save is
+  // blocked by the typed-draft error computed alongside the form errors.
+  if (declaredType) {
+    const typed = coerceToFieldType(draft, declaredType);
+    return typed.ok ? typed.value : draft;
+  }
 
   // An empty cell carries no type of its own, so fall back to what the rest of
   // the column holds; only a column with no values anywhere keeps the raw string.
@@ -63,6 +78,43 @@ function parseAttributeDraft(draft: string, previousValue: unknown, columnType?:
   }
 
   return draft;
+}
+
+/** Error code the attribute form surfaces for a draft a declared type rejects. */
+const TYPED_DRAFT_ERROR_CODE: Record<
+  Exclude<AttributeFieldType, "text">,
+  AttributeFormFieldError["code"]
+> = {
+  number: "number",
+  integer: "integer",
+  boolean: "boolean",
+  date: "date",
+};
+
+/**
+ * featureId → field → error for every draft a declared field type rejects
+ * Columns an Attribute Form widget configures are skipped: the
+ * widget's own validation covers them.
+ */
+export function computeTypedDraftErrors(
+  fieldTypes: Record<string, AttributeFieldType> | undefined,
+  drafts: AttributeDrafts,
+  formForRow?: RowFormResolver,
+  propertiesById?: ReadonlyMap<string, Record<string, unknown>>,
+): Record<string, Record<string, AttributeFormFieldError>> {
+  const result: Record<string, Record<string, AttributeFormFieldError>> = {};
+  if (!fieldTypes || !hasDraftEdits(drafts)) return result;
+  for (const [featureId, rowDrafts] of Object.entries(drafts)) {
+    const properties = propertiesById?.get(featureId) ?? {};
+    const formFields = formForRow?.(properties).fields;
+    for (const [column, draft] of Object.entries(rowDrafts)) {
+      const type = fieldTypes[column];
+      if (!type || type === "text" || formFields?.has(column)) continue;
+      if (coerceToFieldType(draft, type).ok) continue;
+      (result[featureId] ??= {})[column] = { code: TYPED_DRAFT_ERROR_CODE[type] };
+    }
+  }
+  return result;
 }
 
 export function isInvalidObjectDraft(draft: string, previousValue: unknown): boolean {
@@ -167,6 +219,7 @@ export function draftCandidate(
   rowDrafts: Record<string, string>,
   formForRow: RowFormResolver,
   columnTypes?: ReturnType<typeof inferColumnTypes>,
+  fieldTypes?: Record<string, AttributeFieldType>,
 ): { candidate: Record<string, unknown>; rowForm: RowForm } {
   const coerce = (rowForm: RowForm) => {
     const candidate = { ...properties };
@@ -181,7 +234,7 @@ export function draftCandidate(
       const config = rowForm.fields.get(column);
       candidate[column] = config
         ? coerceAttributeFormValue(config, draft)
-        : parseAttributeDraft(draft, previousValue, columnTypes?.get(column));
+        : parseAttributeDraft(draft, previousValue, columnTypes?.get(column), fieldTypes?.[column]);
     }
     return candidate;
   };
@@ -200,6 +253,7 @@ export function applyDraftsToFeatures(
   drafts: AttributeDrafts,
   formForRow: RowFormResolver,
   tracking?: EditorTrackingStampOptions,
+  fieldTypes?: Record<string, AttributeFieldType>,
 ): Feature[] {
   // Derived from the whole collection, so an edit to an empty cell adopts the
   // column's type rather than the cell's (absent) one.
@@ -214,6 +268,7 @@ export function applyDraftsToFeatures(
       rowDrafts,
       formForRow,
       columnTypes,
+      fieldTypes,
     ).candidate;
 
     // Only the rows that carried a draft reach here, so this stamps exactly the

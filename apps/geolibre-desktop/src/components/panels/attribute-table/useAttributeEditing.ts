@@ -217,6 +217,7 @@ export function useAttributeEditing({
               timestamp: new Date().toISOString(),
             }
           : undefined,
+        layer.fieldTypes,
       ),
     };
 
@@ -240,7 +241,13 @@ export function useAttributeEditing({
 
     return {
       ...sourceGeojson,
-      features: applyDraftsToFeatures(sourceGeojson.features, drafts, formForRow),
+      features: applyDraftsToFeatures(
+        sourceGeojson.features,
+        drafts,
+        formForRow,
+        undefined,
+        layer?.fieldTypes,
+      ),
     };
   };
   const exportLayer = async (format: VectorExportFormat, precision?: number) => {

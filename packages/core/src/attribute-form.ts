@@ -52,7 +52,16 @@ export interface AttributeFormEvalOptions {
 
 /** Why a field's value was rejected; codes map to localized messages. */
 export interface AttributeFormFieldError {
-  code: "required" | "number" | "integer" | "text" | "range" | "valueMap" | "constraint";
+  code:
+    | "required"
+    | "number"
+    | "integer"
+    | "text"
+    | "boolean"
+    | "date"
+    | "range"
+    | "valueMap"
+    | "constraint";
   /**
    * For `constraint`: the author's `constraintDescription`, or the
    * expression's own error text when it failed to evaluate.

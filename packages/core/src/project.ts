@@ -1,3 +1,4 @@
+import { normalizeFieldTypes } from "./attribute-field-types";
 import { normalizeGeoEditorSettings } from "./geo-editor-settings";
 import { normalizeArcgisWkid } from "./arcgis-projection";
 import { normalizeMapCrs } from "./map-crs";
@@ -3104,6 +3105,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
     derivation: rawDerivation,
+    fieldTypes: rawFieldTypes,
     geoarrow: _rawGeoarrow,
     datasetId: _rawDatasetId,
     ...rest
@@ -3117,6 +3119,8 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // nothing (every field blank) is dropped rather than round-tripped.
   const descriptiveMetadata = normalizeLayerDescriptiveMetadata(rawDescriptiveMetadata);
   const derivation = normalizeLayerDerivation(rawDerivation);
+  // Declared field types: unknown names are dropped, an empty map is omitted.
+  const fieldTypes = normalizeFieldTypes(rawFieldTypes);
   const filterExpression =
     Array.isArray(rawFilterExpression) &&
     rawFilterExpression.length > 0 &&
@@ -3152,6 +3156,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
     ...(derivation ? { derivation } : {}),
+    ...(fieldTypes ? { fieldTypes } : {}),
   };
 }
 

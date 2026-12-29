@@ -229,7 +229,7 @@ export function AttributeTableGrid({
               // Follows a drafted type/subtype, so dependent dropdowns
               // and bounds update as soon as the selector changes.
               const drafted = rowDrafts
-                ? draftCandidate(properties, rowDrafts, formForRow)
+                ? draftCandidate(properties, rowDrafts, formForRow, undefined, layer?.fieldTypes)
                 : undefined;
               const rowForm = drafted?.rowForm ?? formForRow(properties);
               const rowCandidate = drafted?.candidate ?? properties;

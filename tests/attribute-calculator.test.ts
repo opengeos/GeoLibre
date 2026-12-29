@@ -193,7 +193,8 @@ describe("calculateField", () => {
       DISCOVERED,
       "bad",
       true,
-      "nope.missing", // ReferenceError on every row
+      // TypeError on every row: the safe engine requires a field name in props[…]
+      "props[null]",
       "auto",
     );
     assert.ok(result && "patch" in result);

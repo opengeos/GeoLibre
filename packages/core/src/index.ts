@@ -46,6 +46,7 @@ export * from "./basemap-label-language";
 export * from "./label-number-format";
 export * from "./external-native-paint";
 export * from "./attribute-form";
+export * from "./attribute-field-types";
 export * from "./qgis-expression";
 export * from "./layer-descriptive-metadata";
 export * from "./layer-connection";

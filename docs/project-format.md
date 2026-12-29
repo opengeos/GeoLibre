@@ -841,6 +841,15 @@ hid. That holds for the expressions too: `titleExpression` and `bodyExpression`
 are evaluated against the visible properties only, so a `["get", …]` cannot
 pull back a hidden column or one of GeoLibre's internal ones. Raster pixel identify goes through a different path and ignores `popup`.
 
+### Declared field types
+
+`fieldTypes` (optional, `Record<fieldName, "text" | "number" | "integer" |
+"boolean" | "date">`) declares a type the GeoJSON values cannot express on
+their own. The attribute table coerces drafts and defaults to it and flags a
+value that does not fit; the Field Calculator uses it in place of "Auto".
+Dates are stored as `YYYY-MM-DD` strings. Entries with an unknown type are
+dropped on load and an empty map is omitted on save.
+
 ### Descriptive metadata
 
 A layer may carry a `descriptiveMetadata` block: the catalog description edited

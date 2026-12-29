@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { calculateField } from "../../../lib/attribute-columns";
 import { markAttributeEdit } from "../../../lib/edited-geometry-save";
 import { coerceComputedValue, compileExpression } from "../../../lib/attribute-expression";
+import { useAdvancedSettings } from "../../../lib/advanced-settings";
 import {
   AREA_UNITS,
   detectGeometryFamilies,
@@ -226,10 +227,15 @@ export function useFieldCalculator({
   }, [calcOpen, calcSampleRow, calcSampleIndex, features, layer]);
   const calcSampleGeomKey =
     calcOpen && calcSampleRow ? JSON.stringify(calcSampleGeometry ?? null) : "";
+  // The advanced JavaScript toggle changes which engine parses the
+  // expression, so the preview recompiles when it flips.
+  const expressionEngine = useAdvancedSettings().javascriptExpressions ? "javascript" : "safe";
   const calcPreview = useMemo<CalcPreview>(() => {
     if (!calcOpen || calcExpression.trim() === "") return { kind: "empty" };
     try {
-      const compiled = compileExpression(calcExpression, discoveredColumns);
+      const compiled = compileExpression(calcExpression, discoveredColumns, {
+        engine: expressionEngine,
+      });
       if (!calcSampleRow) return { kind: "ok", value: null };
       try {
         // attributeRows map 1:1 to geojson features by index, so the sample
@@ -263,6 +269,7 @@ export function useFieldCalculator({
     calcSampleKey,
     calcSampleGeomKey,
     calcSampleIndex,
+    expressionEngine,
   ]);
   const calcCanSubmit =
     (features.length > 0 || getLayerFeatureCount(layer) > 0) &&

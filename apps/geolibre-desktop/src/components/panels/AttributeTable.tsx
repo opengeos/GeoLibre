@@ -148,6 +148,7 @@ import {
   hasDraftEdits,
   makeRowFormResolver,
   computeFormDraftErrors,
+  computeTypedDraftErrors,
   type ContingencyContext,
   contingencyNotices,
   duckDBRowsToAttributeRows,
@@ -610,10 +611,31 @@ export function AttributeTable({
         }),
     };
   }, [serviceConstraints, t]);
-  const formDraftErrors = useMemo(
-    () => computeFormDraftErrors(formForRow, drafts, formFeatureIndex, contingencyContext),
-    [formForRow, drafts, formFeatureIndex, contingencyContext],
+  // Declared field types validate drafts even when no Attribute Form
+  // is configured; a form widget on the same column takes precedence.
+  const typedDraftErrors = useMemo(
+    () =>
+      computeTypedDraftErrors(
+        layer?.fieldTypes,
+        drafts,
+        formForRow,
+        new Map(attributeRows.map((row) => [row.featureId, row.properties])),
+      ),
+    [layer?.fieldTypes, drafts, formForRow, attributeRows],
   );
+  const formDraftErrors = useMemo(() => {
+    const formErrors = computeFormDraftErrors(
+      formForRow,
+      drafts,
+      formFeatureIndex,
+      contingencyContext,
+    );
+    const merged = { ...typedDraftErrors };
+    for (const [featureId, errors] of Object.entries(formErrors)) {
+      merged[featureId] = { ...merged[featureId], ...errors };
+    }
+    return merged;
+  }, [formForRow, drafts, formFeatureIndex, contingencyContext, typedDraftErrors]);
   // Advisory field groups and untouched existing combinations: reported, not blocking.
   const contingencyNotice = useMemo(() => {
     const problem = serviceConstraints?.contingentValuesProblem;
