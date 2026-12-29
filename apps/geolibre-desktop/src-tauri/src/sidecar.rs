@@ -54,6 +54,10 @@ const POSTGIS_HOSTS_ENV: &str = "GEOLIBRE_POSTGIS_HOSTS";
 // SQL Server endpoints use the same destination restriction for shared deployments.
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_ENV: &str = "GEOLIBRE_MSSQL_HOSTS";
+// The sidecar's filesystem allowlist (fs_sandbox.py). Unset means *unconfined*
+// there, so the desktop launcher always sets it.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+const CONVERSION_ROOTS_ENV: &str = "GEOLIBRE_CONVERSION_ROOTS";
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_DESKTOP_DEFAULT: &str = "*";
 // Desktop starts its loopback sidecar for one user, so the default is unrestricted.
@@ -127,6 +131,88 @@ pub(crate) async fn start_geolibre_sidecar(
 #[tauri::command]
 pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), String> {
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
+}
+
+/// The directories the desktop sidecar's path-taking routes
+/// (conversion, raster, vector write-back, point cloud, OBIA, Whitebox) may
+/// read and write, as the value of `GEOLIBRE_CONVERSION_ROOTS`.
+///
+/// A non-blank value already in the environment wins, so an operator can
+/// narrow the roots from a managed launch environment. Otherwise the roots are the `always` directories (the user's home,
+/// the app runtime directory and the OS temporary directory, whether or not
+/// they exist yet) plus whichever `if_present` mount points (removable media,
+/// other drives) exist right now. A path the platform separator cannot carry
+/// is dropped. An empty result is an error, never a fallback: an empty variable
+/// would mean no confinement at all.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+fn resolve_sidecar_conversion_roots(
+    env_roots: Option<String>,
+    always: &[std::path::PathBuf],
+    if_present: &[std::path::PathBuf],
+) -> Result<std::ffi::OsString, String> {
+    if let Some(value) = env_roots.filter(|value| !value.trim().is_empty()) {
+        return Ok(std::ffi::OsString::from(value));
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    let candidates = always
+        .iter()
+        .chain(if_present.iter().filter(|path| path.is_dir()));
+    for path in candidates {
+        if path.as_os_str().is_empty() || roots.contains(path) {
+            continue;
+        }
+        // join_paths refuses a path that contains the separator itself; such a
+        // root cannot be expressed, so it is left out rather than corrupting
+        // the list.
+        if std::env::join_paths([path]).is_err() {
+            continue;
+        }
+        roots.push(path.clone());
+    }
+    if roots.is_empty() {
+        return Err(
+            "Could not determine the filesystem roots to confine the GeoLibre sidecar to."
+                .to_string(),
+        );
+    }
+    std::env::join_paths(&roots)
+        .map_err(|error| format!("Could not confine the GeoLibre sidecar: {error}"))
+}
+
+/// Where this platform mounts removable media and other drives; only the ones
+/// that exist become confined roots. On Windows the system drive is left out:
+/// the user's home and the temporary directory already cover what the user
+/// owns there, and the drive root would otherwise expose the whole system.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+fn desktop_media_root_candidates() -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![std::path::PathBuf::from("/Volumes")]
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ["/media", "/mnt", "/run/media"]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let system_drive = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|drive| drive.chars().next())
+            .map(|letter| letter.to_ascii_uppercase())
+            .unwrap_or('C');
+        (b'A'..=b'Z')
+            .map(|letter| letter as char)
+            .filter(|letter| *letter != system_drive)
+            .map(|letter| std::path::PathBuf::from(format!("{letter}:\\")))
+            .collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
+    }
 }
 
 #[cfg(not(feature = "mas"))]
@@ -241,6 +327,16 @@ fn start_geolibre_sidecar_blocking(
     let uv = ensure_managed_uv(&app)?;
     let project_dir = sidecar_project_dir(&app)?;
     let runtime_dir = app_runtime_dir(&app)?;
+    // Never start the sidecar unconfined (see resolve_sidecar_conversion_roots).
+    let home_dir = app
+        .path()
+        .home_dir()
+        .map_err(|error| format!("Could not resolve the home directory: {error}"))?;
+    let conversion_roots = resolve_sidecar_conversion_roots(
+        env::var(CONVERSION_ROOTS_ENV).ok(),
+        &[home_dir, runtime_dir.clone(), env::temp_dir()],
+        &desktop_media_root_candidates(),
+    )?;
     // A value already in the environment wins, so a desktop user who does want
     // the allowlist can narrow it by launching the app with it set.
     let postgis_hosts = env::var(POSTGIS_HOSTS_ENV)
@@ -276,6 +372,7 @@ fn start_geolibre_sidecar_blocking(
         .env("GEOLIBRE_UV", &uv)
         .env("GEOLIBRE_SIDECAR_TOKEN", sidecar_token())
         .env("GEOLIBRE_RUNTIME_DIR", &runtime_dir)
+        .env(CONVERSION_ROOTS_ENV, &conversion_roots)
         .env(POSTGIS_HOSTS_ENV, &postgis_hosts)
         .env(MSSQL_HOSTS_ENV, &mssql_hosts)
         .env("GEOLIBRE_MSSQL_DESKTOP_AUTH", "1")
@@ -731,6 +828,7 @@ fn is_executable(_path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{resolve_sidecar_conversion_roots, CONVERSION_ROOTS_ENV};
     #[cfg(not(feature = "mas"))]
     use crate::test_support::{ScratchDir, ENV_LOCK};
     // Everything these imports feed is compiled out of the `mas` build, so the
@@ -748,6 +846,57 @@ mod tests {
     use std::io::Write;
     #[cfg(not(feature = "mas"))]
     use std::process::Command;
+
+    #[test]
+    fn sidecar_conversion_roots_env_name_matches_the_python_sidecar() {
+        assert_eq!(CONVERSION_ROOTS_ENV, "GEOLIBRE_CONVERSION_ROOTS");
+    }
+
+    #[test]
+    fn sidecar_conversion_roots_are_always_explicit() {
+        // The desktop sidecar is confined to the user's own
+        // directories plus the media mounts that exist, never left unconfined.
+        let scratch = std::env::temp_dir().join(format!(
+            "geolibre-sidecar-roots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let present = scratch.join("present");
+        std::fs::create_dir_all(&present).expect("scratch dir");
+        let missing = scratch.join("missing");
+        let home = scratch.join("home");
+        let always = vec![home.clone(), home.clone(), std::path::PathBuf::new()];
+
+        let joined =
+            resolve_sidecar_conversion_roots(None, &always, &[present.clone(), missing.clone()])
+                .expect("roots");
+        let parts: Vec<std::path::PathBuf> = std::env::split_paths(&joined).collect();
+        // Always-roots are kept even before they exist, duplicates and blanks
+        // dropped, and only the present mount point joins them, in order.
+        assert_eq!(parts, vec![home.clone(), present.clone()]);
+
+        // A non-blank operator value wins untouched; a blank one does not count.
+        assert_eq!(
+            resolve_sidecar_conversion_roots(Some("/data".to_string()), &always, &[])
+                .expect("override"),
+            std::ffi::OsString::from("/data")
+        );
+        assert_eq!(
+            resolve_sidecar_conversion_roots(Some("   ".to_string()), &always, &[])
+                .expect("blank override"),
+            std::env::join_paths([&home]).expect("single root")
+        );
+
+        // Nothing to confine to is an error, never an empty (unconfined) value.
+        let error = resolve_sidecar_conversion_roots(None, &[], &[missing])
+            .expect_err("no roots must fail");
+        assert!(error.contains("confine"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 
     #[cfg(not(feature = "mas"))]
     #[test]

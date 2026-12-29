@@ -27,10 +27,12 @@ def parse_allowed_roots(raw: str | None = None) -> list[str]:
 
 # Optional allowlist of directories that sidecar inputs/outputs must live
 # under, set via GEOLIBRE_CONVERSION_ROOTS (os.pathsep-separated). Unset means
-# no restriction (the default for the desktop app, where paths are the user's
-# own filesystem). The bundled Docker image sets this so the sidecar, which is
-# reachable same-origin through the nginx proxy, cannot read or overwrite
-# arbitrary container paths.
+# no restriction, which only a sidecar started by hand (development, tests)
+# gets: the desktop launcher always sets it to the user's home, the app runtime
+# directory, the OS temporary directory and the removable-media mounts that
+# exist (see sidecar.rs), and the bundled Docker image sets it
+# so the sidecar, which is reachable same-origin through the nginx proxy,
+# cannot read or overwrite arbitrary container paths.
 ALLOWED_ROOTS: list[str] = parse_allowed_roots()
 
 

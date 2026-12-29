@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -137,6 +138,44 @@ def test_fs_sandbox_respects_allowed_roots_and_tenant_confinement(
     assert fs_sandbox.is_sandbox_confined() is True
     assert fs_sandbox.is_within_roots(allowed / "a.tif") is True
     assert fs_sandbox.is_within_roots(outside / "a.tif") is False
+
+
+def test_fs_sandbox_parses_desktop_roots_and_blocks_symlink_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The roots the desktop launcher passes confine every path.
+
+    The launcher joins the user's home, the runtime directory, the temporary
+    directory and the media mounts with ``os.pathsep``; a mount that is a
+    symlink to the filesystem root (``/Volumes/Macintosh HD`` on macOS) must not
+    widen the sandbox, because paths are resolved before the root check.
+    """
+    home = tmp_path / "home"
+    media = tmp_path / "media"
+    outside = tmp_path / "outside"
+    for folder in (home, media, outside):
+        folder.mkdir()
+    (outside / "secret.tif").write_bytes(b"x")
+
+    roots = fs_sandbox.parse_allowed_roots(os.pathsep.join([str(home), "", str(media)]))
+    assert roots == [str(home.resolve()), str(media.resolve())]
+
+    monkeypatch.delenv("GEOLIBRE_TENANT_WORKSPACES_ROOT", raising=False)
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", roots)
+    assert fs_sandbox.is_sandbox_confined() is True
+    assert fs_sandbox.is_within_roots(home / "project" / "a.gpkg") is True
+    assert fs_sandbox.is_within_roots(media / "usb" / "b.tif") is True
+    assert fs_sandbox.is_within_roots(outside / "secret.tif") is False
+
+    escape = media / "escape"
+    escape.symlink_to(outside, target_is_directory=True)
+    assert fs_sandbox.is_within_roots(escape / "secret.tif") is False
+    with pytest.raises(HTTPException) as denied:
+        fs_sandbox.validate_input_path(str(escape / "secret.tif"))
+    assert denied.value.status_code == 403
+    # Inside a root, the same route accepts the file.
+    (home / "ok.tif").write_bytes(b"x")
+    assert fs_sandbox.validate_input_path(str(home / "ok.tif")) == str((home / "ok.tif").resolve())
 
 
 def test_sedona_invalid_max_concurrent_logs_warning(

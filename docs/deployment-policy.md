@@ -510,6 +510,13 @@ is absent, GeoLibre fetches `<base>/deployment.json` instead. Other read errors
 fall back to that same web file. Unsupported versions also warn in every build.
 With no file in either location, existing behavior is unchanged.
 
+The desktop app starts its processing sidecar with a per-launch token and an
+explicit filesystem allowlist (`GEOLIBRE_CONVERSION_ROOTS`): the user's home
+directory, the app runtime directory, the temporary directory and the
+removable-media mounts that exist. A non-blank `GEOLIBRE_CONVERSION_ROOTS` in
+the environment GeoLibre is launched from replaces that list, which is how an
+operator narrows or extends it; the policy file has no field for it.
+
 A non-empty, valid policy `interface` replaces the legacy profile whole; an
 absent, empty, or dropped invalid `interface` leaves the legacy profile
 eligible. The config directory is user-writable: this is desktop provisioning,
