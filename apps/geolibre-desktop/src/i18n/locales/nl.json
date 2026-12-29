@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "Vulkleur voor {{name}}",
     "strokeColor": "Lijnkleur",
     "strokeColorForLayer": "Lijnkleur voor {{name}}",
-    "resetLayer": "Terugzetten naar primair"
+    "resetLayer": "Terugzetten naar primair",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Alles van {{name}} op deze kaart tonen"
+  },
+  "smallMultiples": {
+    "title": "Small multiples",
+    "description": "Splits een laag in kleine kaarten die samen bewegen, één voor elke waarde van een veld.",
+    "layer": "Laag",
+    "field": "Veld",
+    "chooseField": "Kies een veld",
+    "splitBy": "Splitsen op",
+    "maps": "Eén kaart voor elke waarde",
+    "mainMapHint": "De hoofdkaart blijft alle waarden tonen.",
+    "limit": "Er passen maximaal {{max}} van de {{total}} waarden naast.",
+    "tooManyValues": "Dit veld heeft te veel verschillende waarden. Kies een veld met minder waarden, zoals een categorie of een jaar.",
+    "noLayers": "Voeg eerst een vectorlaag toe.",
+    "show_one": "{{count}} kaart tonen",
+    "show_other": "{{count}} kaarten tonen"
   },
   "overviewMap": {
     "title": "Overzicht",
@@ -5334,6 +5351,7 @@
       "resetPitch": "Kanteling herstellen",
       "resetPitchBearing": "Kanteling en richting herstellen",
       "setView": "Weergave instellen",
+      "smallMultiples": "Small multiples",
       "viewComments": "Opmerkingen weergeven",
       "zoomIn": "Inzoomen",
       "zoomOut": "Uitzoomen",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "2 × 2-raster",
       "splitViewGrid2x3": "2 × 3-raster",
       "splitViewGrid3x3": "3 × 3-raster",
+      "smallMultiples": "Small multiples…",
       "splitViewSync": "Weergaven synchroniseren",
       "splitViewSyncLayers": "Lagen vergrendelen over weergaven",
       "splitViewMirrorLayers": "Primaire lagen spiegelen",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "Een puntenwolktegelset kan alleen tegels op webadressen (http of https) lezen, niet {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Deze catalogus biedt geen zoekfunctie, dus de zoekopdracht kan niet als script worden geschreven.",
+      "credential": "Het adres van de catalogus bevat een wachtwoord, token of sleutel. Een script zou die delen, dus er wordt er geen geschreven.",
+      "directionControl": "De zoekopdracht bevat een besturingsteken voor de tekstrichting, waardoor het script anders zou lezen dan wat het doet.",
+      "tooLarge": "De zoekopdracht is te groot om als script te schrijven. Gebruik een kleiner zoekgebied.",
+      "notHttp": "Het zoekadres van de catalogus is geen http- of https-adres en wordt daarom niet als script geschreven.",
+      "credentialField": "De zoekopdracht bevat ‘{{field}}’, wat op een wachtwoord, token of sleutel lijkt. Een script zou die delen, dus er wordt er geen geschreven.",
+      "getOnly": "Deze catalogus beantwoordde de zoekopdracht alleen als GET-verzoek, wat een script nog niet herhaalt."
+    }
+  },
   "stacPlugin": {
     "title": "STAC-catalogi",
     "footprintLayerName": "STAC-zoekcontouren",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "STAC-puntenwolken ({{count}})",
     "pointCloudsVpc": "Opslaan als .vpc",
     "pointCloudsVpcHint": "De puntenwolken van de geselecteerde resultaten opslaan als virtuele puntenwolk (.vpc), een lijst met tegels die GeoLibre als één laag opent",
+    "exportScript": "Script exporteren…",
+    "exportScriptHint": "Deze zoekopdracht opslaan als script dat hetzelfde verzoek aan de catalogus doet zonder GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Zoekopdracht opgeslagen als {{fileName}}.",
     "pointCloudsVpcSaved_one": "Virtuele puntenwolk van {{count}} tegel opgeslagen.",
     "pointCloudsVpcSaved_other": "Virtuele puntenwolk van {{count}} tegels opgeslagen.",
     "pointCloudsVpcLeftOut_one": "{{count}} resultaat kon niet worden opgenomen: het is geen COPC- of EPT-bestand, of heeft geen contour of deelbaar webadres.",

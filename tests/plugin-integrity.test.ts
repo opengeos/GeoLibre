@@ -235,11 +235,13 @@ describe("plugin bundle integrity pinning", () => {
     );
     assert.equal(tampered.status, "changed");
 
-    // Different code, another plugin id or activation by default is still held back on the first load.
+    // Anything else that differs from the entry is still held back on the first load.
     for (const served of [
       { ...bundle, entrySource: "console.log('evil')" },
       { ...bundle, manifest: { ...bundle.manifest, id: "other-plugin" } },
       { ...bundle, manifest: { ...bundle.manifest, activeByDefault: true } },
+      { ...bundle, manifest: { ...bundle.manifest, runtime: "sandbox" } },
+      { ...bundle, manifest: { ...bundle.manifest, permissions: ["network"] } },
     ]) {
       removePluginBundlePin(entry.manifestUrl);
       pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
@@ -255,6 +257,31 @@ describe("plugin bundle integrity pinning", () => {
     pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
     const reinstalled = await verifyPluginBundleIntegrity(entry.manifestUrl, bundle, "1.0.0");
     assert.equal(reinstalled.status, "unchanged");
+  });
+
+  it("does not keep the acceptance of an install across a restart", async () => {
+    const manifestUrl = "https://plugins.example.com/restart/plugin.json";
+    const bundle = {
+      entrySource: "console.log('registry')",
+      styleSource: null,
+      manifest: { id: "registry-plugin", assistant: { description: "Searches" } },
+    };
+    const announced = await computeLegacyPluginBundleHash(bundle);
+    // The host is down after the install, so nothing is checked before the restart.
+    pinRegistryEntryBundle({
+      id: "registry-plugin",
+      name: "Registry plugin",
+      version: "1.0.0",
+      manifestUrl,
+      bundleSha256: announced,
+    });
+    // A new module instance has the stored pins and no memory, as after a restart.
+    const restarted: typeof import("../apps/geolibre-desktop/src/lib/plugin-integrity") =
+      await import(`../apps/geolibre-desktop/src/lib/plugin-integrity.ts?restart=${Date.now()}`);
+    assert.notEqual(restarted.verifyPluginBundleIntegrity, verifyPluginBundleIntegrity);
+    const verdict = await restarted.verifyPluginBundleIntegrity(manifestUrl, bundle, "1.0.0");
+    assert.equal(verdict.status, "changed");
+    assert.equal(getPluginBundlePin(manifestUrl), announced);
   });
 
   it("keeps a pin another tab upgraded while a first load was being checked", async () => {
@@ -284,7 +311,7 @@ describe("plugin bundle integrity pinning", () => {
     assert.equal(getPluginBundlePin(manifestUrl), v2);
   });
 
-  it("keeps the mark of an install made while an earlier check was running", async () => {
+  it("keeps the acceptance of an install made while an earlier check was running", async () => {
     const manifestUrl = "https://plugins.example.com/install-meanwhile/plugin.json";
     const bundle = {
       entrySource: "console.log('registry')",
@@ -292,7 +319,7 @@ describe("plugin bundle integrity pinning", () => {
       manifest: { id: "registry-plugin", assistant: { description: "Searches" } },
     };
     const announced = await computeLegacyPluginBundleHash(bundle);
-    // Held back: a v1 pin with no mark, and an assistant block to review.
+    // Held back: a v1 pin with no acceptance, and an assistant block to review.
     pinPluginBundle(manifestUrl, announced, "1.0.0", "registry-plugin");
     const check = verifyPluginBundleIntegrity(
       manifestUrl,

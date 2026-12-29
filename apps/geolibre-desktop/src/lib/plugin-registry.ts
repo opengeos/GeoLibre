@@ -8,6 +8,7 @@ import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geo
 import { MAX_PLUGIN_API_VERSION_LENGTH } from "@geolibre/plugins/runtime";
 import { getDeploymentPolicy } from "./deployment-env";
 import {
+  acceptPluginInstall,
   getPluginBundlePin,
   isLegacyPluginBundleHash,
   isValidPluginBundleHash,
@@ -286,7 +287,8 @@ export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
     // with fields v1 leaves out is held back for the user to accept.
     const pinned = getPluginBundlePin(entry.manifestUrl);
     const firstLoad = pinned === null || isLegacyPluginBundleHash(pinned);
-    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, firstLoad);
+    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id);
+    if (firstLoad) acceptPluginInstall(entry.manifestUrl, entry.bundleSha256);
   }
 }
 
