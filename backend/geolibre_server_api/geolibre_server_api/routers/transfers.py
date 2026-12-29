@@ -63,7 +63,9 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
         applied immediately: the initiator already administers the recipient.
         """
         account = principal.account
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=True
+        )
         ctx.require_project_move_authority(session, project, principal, request)
         if (body.username is None) == (body.organization_id is None):
             raise HTTPException(422, "provide exactly one of username or organizationId")
@@ -112,7 +114,7 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(409, TRANSFER_INVALID) from None
             return {
                 "transfer": ctx.transfer_json(transfer),
-                "project": ctx.project_json(project, session, account),
+                "project": ctx.project_json(project, session, account, request=request),
             }
 
         organization = require_organization_admin(
@@ -176,7 +178,7 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
         session.refresh(project)
         return {
             "transfer": ctx.transfer_json(transfer),
-            "project": ctx.project_json(project, session, account),
+            "project": ctx.project_json(project, session, account, request=request),
         }
 
     @router.get("/api/transfers/incoming")
@@ -345,6 +347,7 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/transfers/{transfer_id}", status_code=204)
     def cancel_project_transfer(
         transfer_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
@@ -357,10 +360,13 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
         )
         if transfer is None:
             raise HTTPException(404, "transfer not found")
-        if transfer.from_account_id != principal.account.id and not ctx.can_transfer_project(
-            session, transfer.project, principal.account
-        ):
-            raise HTTPException(404, "transfer not found")
+        if transfer.from_account_id != principal.account.id:
+            if not ctx.can_transfer_project(session, transfer.project, principal.account):
+                raise HTTPException(404, "transfer not found")
+            if transfer.project.organization_id is not None:
+                require_organization_admin(
+                    session, transfer.project.organization_id, principal, request, mutation=True
+                )
         if not ctx.resolve_pending_transfer(session, transfer.id, "cancelled"):
             raise HTTPException(404, "transfer not found")
         session.commit()

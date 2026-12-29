@@ -555,17 +555,24 @@ duration. Password length is never below 8.
   sign-in after the upgrade.
 - **Administrator re-authentication:** when the organization sets
   `adminReauthSeconds`, administrator mutations (organization settings,
-  members, invitations, security policy) from a credential whose sign-in is
-  older than that return `401 {"error":"reauthentication_required"}` with
+  members, invitations, security policy, and administrator-privileged
+  mutations, publications, or transfers of organization projects) from a
+  credential whose sign-in is older than that return
+  `401 {"error":"reauthentication_required"}` with
   `WWW-Authenticate: Bearer error="insufficient_user_authentication",
-  max_age="<seconds>"` (RFC 9470). Sign in again to continue. Reads are not
-  affected.
+  max_age="<seconds>"` (RFC 9470). Sign in again to continue. Reads and
+  ordinary member/creator edits are not affected.
 - **Administrator IP allowlist:** when `adminIpAllowlist` is non-empty, every
-  administrator route of that organization from an address outside it returns
-  `403 administrative access is not allowed from this network`. The client
-  address is the direct peer unless the peer is listed in
-  `GEOLIBRE_TRUSTED_PROXIES` (comma-separated IPs or CIDRs); then the
-  rightmost untrusted `X-Forwarded-For` entry is used.
+  administrator route of that organization and every project or group action
+  relying on administrator authority (such as managing, publishing,
+  transferring, or reading another member's private organization project, or
+  overriding `publicSharingPolicy: "no"` or external group sharing) from an
+  address outside it returns
+  `403 administrative access is not allowed from this network`. Ordinary
+  member and creator access is preserved. The client address is the direct
+  peer unless the peer is listed in `GEOLIBRE_TRUSTED_PROXIES`
+  (comma-separated IPs or CIDRs); then the rightmost untrusted
+  `X-Forwarded-For` entry is used.
 
 ### `POST /api/account/password`
 

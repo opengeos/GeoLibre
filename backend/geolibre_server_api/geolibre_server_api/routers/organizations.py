@@ -33,6 +33,7 @@ from geolibre_server_api.org_models import (
     OrganizationMember,
 )
 from geolibre_server_api.policy import (
+    admin_ip_allowed,
     is_last_active_admin,
     organization_role,
     require_not_break_glass,
@@ -516,6 +517,7 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/organizations/{organization_id}/projects")
     def list_organization_projects(
         organization_id: str,
+        request: Request,
         response: Response,
         limit: Annotated[int, Query(ge=1, le=100)] = 24,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -529,7 +531,10 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(404, "organization not found")
             raise HTTPException(403, "organization membership required")
         query = select(Project).where(Project.organization_id == organization_id)
-        if role != "administrator":
+        effective_admin = role == "administrator" and admin_ip_allowed(
+            session, organization_id, request
+        )
+        if not effective_admin:
             group_ids = (
                 select(ProjectGroup.project_id)
                 .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
@@ -544,7 +549,7 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
                     Project.id.in_(group_ids),
                     (
                         (Project.created_by_id == account.id)
-                        & (role in {"publisher", "member"} if role is not None else False)
+                        & (role in {"administrator", "publisher", "member"})
                     ),
                 )
             )
@@ -554,11 +559,13 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
             .offset(offset)
             .limit(limit)
         ).all()
-        access_cache = ctx.preload_project_access(session, account, list(projects))
+        access_cache = ctx.preload_project_access(session, account, list(projects), request=request)
         response.headers["Cache-Control"] = "private, no-store"
         return {
             "projects": [
-                ctx.project_json(project, session, account, access_cache=access_cache)
+                ctx.project_json(
+                    project, session, account, access_cache=access_cache, request=request
+                )
                 for project in projects
             ]
         }

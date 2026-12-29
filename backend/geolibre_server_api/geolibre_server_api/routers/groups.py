@@ -31,6 +31,7 @@ from geolibre_server_api.org_models import (
 )
 from geolibre_server_api.policy import (
     organization_role,
+    require_organization_admin,
 )
 from geolibre_server_api.project_models import (
     Project,
@@ -108,6 +109,7 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/groups/{group_id}")
     def get_group(
         group_id: str,
+        request: Request,
         response: Response,
         principal: AuthPrincipal = Depends(require_scope("read:projects")),
         session: Session = Depends(get_session),
@@ -121,12 +123,16 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
                 if group.organization_id is not None
                 else None
             )
-            allowed = org_role == "administrator" or (
-                group.join_policy in {"open", "request"}
-                and (group.organization_id is None or org_role is not None)
+            member_visible = group.join_policy in {"open", "request"} and (
+                group.organization_id is None or org_role is not None
             )
-            if not allowed:
-                raise HTTPException(404, "group not found")
+            if not member_visible:
+                if group.organization_id is not None and org_role == "administrator":
+                    require_organization_admin(
+                        session, group.organization_id, principal, request, mutation=False
+                    )
+                else:
+                    raise HTTPException(404, "group not found")
         response.headers["Cache-Control"] = "private, no-store"
         return {"group": ctx.group_json(group, member)}
 
@@ -487,6 +493,7 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/groups/{group_id}/projects")
     def list_group_projects(
         group_id: str,
+        request: Request,
         response: Response,
         limit: Annotated[int, Query(ge=1, le=100)] = 24,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -506,11 +513,13 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
             .limit(limit)
             .offset(offset)
         ).all()
-        access_cache = ctx.preload_project_access(session, account, list(projects))
+        access_cache = ctx.preload_project_access(session, account, list(projects), request=request)
         response.headers["Cache-Control"] = "private, no-store"
         return {
             "projects": [
-                ctx.project_json(project, session, account, access_cache=access_cache)
+                ctx.project_json(
+                    project, session, account, access_cache=access_cache, request=request
+                )
                 for project in projects
             ]
         }
@@ -593,6 +602,7 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/groups/{group_id}/thumbnail", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def get_group_thumbnail(
         group_id: str,
+        request: Request,
         principal: AuthPrincipal | None = Depends(optional_principal),
         session: Session = Depends(get_session),
     ):
@@ -608,12 +618,22 @@ def build_groups_router(ctx: AppContext) -> APIRouter:
                     if group.organization_id is not None
                     else None
                 )
-                allowed = group.organization_id is not None and (
-                    org_role == "administrator"
-                    or (group.join_policy in {"open", "request"} and org_role is not None)
+                member_visible = (
+                    group.organization_id is not None
+                    and group.join_policy in {"open", "request"}
+                    and org_role is not None
                 )
-                if not allowed:
-                    raise HTTPException(404, "thumbnail not found")
+                if not member_visible:
+                    if (
+                        group.organization_id is not None
+                        and org_role == "administrator"
+                        and principal is not None
+                    ):
+                        require_organization_admin(
+                            session, group.organization_id, principal, request, mutation=False
+                        )
+                    else:
+                        raise HTTPException(404, "thumbnail not found")
             # A confined group's thumbnail is member-only data, like a private
             # project's: reading it needs the read scope.
             assert principal is not None
