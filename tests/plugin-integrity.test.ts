@@ -284,6 +284,34 @@ describe("plugin bundle integrity pinning", () => {
     assert.equal(getPluginBundlePin(manifestUrl), v2);
   });
 
+  it("keeps the mark of an install made while an earlier check was running", async () => {
+    const manifestUrl = "https://plugins.example.com/install-meanwhile/plugin.json";
+    const bundle = {
+      entrySource: "console.log('registry')",
+      styleSource: null,
+      manifest: { id: "registry-plugin", assistant: { description: "Searches" } },
+    };
+    const announced = await computeLegacyPluginBundleHash(bundle);
+    // Held back: a v1 pin with no mark, and an assistant block to review.
+    pinPluginBundle(manifestUrl, announced, "1.0.0", "registry-plugin");
+    const check = verifyPluginBundleIntegrity(
+      manifestUrl,
+      bundle,
+      "1.0.0",
+      await computePluginBundleHash(bundle),
+    );
+    pinRegistryEntryBundle({
+      id: "registry-plugin",
+      name: "Registry plugin",
+      version: "1.0.0",
+      manifestUrl,
+      bundleSha256: announced,
+    });
+    assert.equal((await check).status, "changed");
+    const first = await verifyPluginBundleIntegrity(manifestUrl, bundle, "1.0.0");
+    assert.equal(first.status, "unchanged");
+  });
+
   it("holds back a registry install over a reviewed v2 pin", async () => {
     const manifestUrl = "https://plugins.example.com/registry-reinstall/plugin.json";
     const reviewed = {

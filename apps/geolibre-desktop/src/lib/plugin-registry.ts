@@ -281,8 +281,9 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  */
 export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
   if (entry.bundleSha256) {
-    // A URL that still has a v2 pin was reviewed whole, manifest included: its
-    // next load is no first load, and keeps the check on what v1 leaves out.
+    // The announced hash replaces any earlier pin. Where that was a v2 one, the
+    // manifest was reviewed too: the next load is no first load, and a plugin
+    // with fields v1 leaves out is held back for the user to accept.
     const pinned = getPluginBundlePin(entry.manifestUrl);
     const firstLoad = pinned === null || isLegacyPluginBundleHash(pinned);
     pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, firstLoad);

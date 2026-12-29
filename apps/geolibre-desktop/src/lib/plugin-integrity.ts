@@ -148,7 +148,7 @@ interface PinRecord {
   pluginId?: string;
   /**
    * Set on the pin a registry install writes for a URL with no reviewed v2 pin,
-   * and dropped by its first integrity check, whatever the outcome. The install
+   * and dropped by the first integrity check that completes. The install
    * is the user's acceptance of the entry, so that check lets an `assistant`
    * block through, which the announced v1 hash does not cover.
    */
@@ -356,9 +356,10 @@ export async function verifyPluginBundleIntegrity(
   }
   // A first load that does not match uses up the acceptance: a later one that
   // serves the announced code gets the full check.
-  // Read the pin again: another tab may have upgraded it during the hashing.
+  // Read the pin again: another tab may have upgraded it during the hashing. A
+  // mark this check did not start from belongs to an install made meanwhile.
   const latest = readPins()[url];
-  if (latest?.awaitingFirstLoad && latest.hash === pin.hash) {
+  if (pin.awaitingFirstLoad && latest?.awaitingFirstLoad && latest.hash === pin.hash) {
     pinPluginBundle(url, latest.hash, latest.version, latest.pluginId);
   }
   return {
