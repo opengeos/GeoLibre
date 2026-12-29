@@ -233,6 +233,7 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param hash - The bundle hash to trust from now on.
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
+ * @param pluginId - The plugin id the pin belongs to, when known.
  */
 export function pinPluginBundle(
   url: string,
