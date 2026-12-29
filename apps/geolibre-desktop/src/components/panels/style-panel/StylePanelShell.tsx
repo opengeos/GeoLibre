@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { STYLE_PANEL_ASIDE_CLASS } from "./constants";
 
-export interface StylePanelShellProps {
+interface StylePanelShellProps {
   layer: GeoLibreLayer;
   resizeHandle: ReactNode;
   setIsCollapsed: (collapsed: boolean) => void;
@@ -14,8 +14,8 @@ export interface StylePanelShellProps {
 
 /**
  * The frame of the Style panel for a selected layer: the resize handle, the
- * heading with the layer name, and the collapse button. Without children it
- * holds the panel's place while the code for its controls loads.
+ * heading with the layer name, and the collapse button. It stays mounted while
+ * the code for the controls inside it loads.
  *
  * @param props - The layer, the shared shell controls and the panel body.
  * @returns The framed panel.

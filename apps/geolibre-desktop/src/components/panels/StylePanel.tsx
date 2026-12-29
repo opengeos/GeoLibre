@@ -24,7 +24,6 @@ import {
 import { useTranslation } from "react-i18next";
 import { PanelRightClose, PanelRightOpen, SlidersHorizontal } from "lucide-react";
 import {
-  type ComponentType,
   lazy,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -68,13 +67,11 @@ import { VectorSymbologySection } from "./style-panel/VectorSymbologySection";
 import { ZoomRangeControls } from "./style-panel/ZoomRangeControls";
 
 // Only a raster layer needs these controls, so they load with the first one
-// selected (issue #4110). If they cannot be loaded, the empty shell stays in
-// place so the panel can still be collapsed; it gets the same props.
+// selected (issue #4110). The shell around them is not part of the chunk, so the
+// panel can be collapsed and resized while they load, or if they cannot.
 const RasterStylePanel = lazy(() =>
-  loadLazyDialog(
-    "RasterStylePanel",
-    () => import("./style-panel/RasterStylePanel").then((m) => m.RasterStylePanel),
-    StylePanelShell as ComponentType,
+  loadLazyDialog("RasterStylePanel", () =>
+    import("./style-panel/RasterStylePanel").then((m) => m.RasterStylePanel),
   ),
 );
 
@@ -442,27 +439,19 @@ export function StylePanel({
 
   if (hasRasterPaintControls) {
     return (
-      <Suspense
-        fallback={
-          <StylePanelShell
+      <StylePanelShell layer={layer} resizeHandle={resizeHandle} setIsCollapsed={setIsCollapsed}>
+        <Suspense fallback={null}>
+          <RasterStylePanel
             layer={layer}
-            resizeHandle={resizeHandle}
-            setIsCollapsed={setIsCollapsed}
+            arcgisRasterEffectIgnored={arcgisRasterEffectIgnored}
+            beforeIdControl={beforeIdControl}
+            zoomRangeControls={zoomRangeControls}
+            blendModeControl={blendModeControl}
+            isDeckRasterLayer={isDeckRasterLayer}
+            mapControllerRef={mapControllerRef}
           />
-        }
-      >
-        <RasterStylePanel
-          layer={layer}
-          resizeHandle={resizeHandle}
-          setIsCollapsed={setIsCollapsed}
-          arcgisRasterEffectIgnored={arcgisRasterEffectIgnored}
-          beforeIdControl={beforeIdControl}
-          zoomRangeControls={zoomRangeControls}
-          blendModeControl={blendModeControl}
-          isDeckRasterLayer={isDeckRasterLayer}
-          mapControllerRef={mapControllerRef}
-        />
-      </Suspense>
+        </Suspense>
+      </StylePanelShell>
     );
   }
 

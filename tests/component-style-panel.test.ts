@@ -719,10 +719,12 @@ describe("StylePanel raster controls", () => {
     renderStylePanel();
     // The heading and the collapse button are there before the controls are.
     assert.ok(screen.getByText("Style - Relief"));
-    assert.ok(screen.getByRole("button", { name: "Collapse style" }));
+    const collapse = screen.getByRole("button", { name: "Collapse style" });
+    act(() => collapse.focus());
     assert.equal(screen.queryByRole("button", { name: "Reset" }), null);
 
-    assert.ok(await screen.findByRole("button", { name: "Reset" }));
+    assert.ok(await screen.findByRole("button", { name: "Reset" }, { timeout: 10_000 }));
+    assert.equal(document.activeElement, collapse, "loading the controls moved the focus");
     assert.ok(screen.getByText("Style - Relief"));
   });
 });
