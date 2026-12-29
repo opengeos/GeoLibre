@@ -533,6 +533,9 @@ describe("first-view feature import graph", () => {
     const graph = firstViewGraph().map((file) => path.relative(root, file));
     assert.ok(graph.includes(api));
     assert.match(read(api), /import\(["']\.\/plugin-wfs-layer["']\)/);
+    // The loader runs in addWfsLayer and nowhere else.
+    assert.equal(read(api).match(/loadPluginWfsLayer\(\)/g)?.length, 1);
+    assert.match(read(api), /addWfsLayer: async [\s\S]{0,900}?await loadPluginWfsLayer\(\)/);
     for (const file of [
       "apps/geolibre-desktop/src/lib/plugin-wfs-layer.ts",
       "apps/geolibre-desktop/src/components/layout/add-data/apply-service.ts",

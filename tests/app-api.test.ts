@@ -2603,8 +2603,7 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
           ["Buildings", "buildings"],
         ],
       );
-      assert.ok(requests.some((url) => url.includes("ns:roads") && url.includes("10,")));
-      assert.ok(!requests.some((url) => url.includes("ns:roads") && url.includes("11,40")));
+      assert.ok(requests.some((url) => url.includes("ns:roads") && url.includes("40,10,42,12")));
       assert.ok(requests.some((url) => url.includes("ns:buildings")));
     } finally {
       globalThis.fetch = originalFetch;

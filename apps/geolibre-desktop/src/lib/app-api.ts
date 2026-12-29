@@ -642,7 +642,10 @@ export function createAppAPI(
       // a plugin can reuse its options object for the next call.
       const { projectGeneration } = useAppStore.getState();
       const request: GeoLibreWfsLayerOptions = {
-        ...options,
+        url: options?.url,
+        typeName: options?.typeName,
+        version: options?.version,
+        maxFeatures: options?.maxFeatures,
         bbox: Array.isArray(options?.bbox) ? [...options.bbox] : options?.bbox,
         metadata: pluginLayerMetadata("addWfsLayer", options?.metadata),
       };
