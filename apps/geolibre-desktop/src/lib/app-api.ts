@@ -638,10 +638,16 @@ export function createAppAPI(
       );
     },
     addWfsLayer: async (name: string, options: GeoLibreWfsLayerOptions) => {
-      // Read before the code loads, so a project opened meanwhile is noticed.
+      // Read before the code loads, so a project opened meanwhile is noticed and
+      // a plugin can reuse its options object for the next call.
       const { projectGeneration } = useAppStore.getState();
+      const request: GeoLibreWfsLayerOptions = {
+        ...options,
+        bbox: Array.isArray(options?.bbox) ? [...options.bbox] : options?.bbox,
+        metadata: pluginLayerMetadata("addWfsLayer", options?.metadata),
+      };
       const { addPluginWfsLayer } = await loadPluginWfsLayer();
-      return addPluginWfsLayer(name, options, projectGeneration);
+      return addPluginWfsLayer(name, request, projectGeneration);
     },
     // Unlike the tile helpers above, a COG is read client-side by the shared
     // raster control. Besides keeping every COG path on one renderer, this is

@@ -2566,4 +2566,48 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("reads the WFS options at the call, so a plugin can reuse the object", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(decodeURIComponent(String(input instanceof Request ? input.url : input)));
+      return new Response(
+        JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [11, 41] } },
+          ],
+        }),
+      );
+    }) as typeof fetch;
+    try {
+      const api = createAppAPI(engineRef(), fakeHost().host);
+      const bbox: [number, number, number, number] = [10, 40, 12, 42];
+      const metadata = { layerSet: "roads" };
+      const options = { url: "https://8.8.8.8/wfs", typeName: "ns:roads", bbox, metadata };
+      const roads = api.addWfsLayer("Roads", options);
+      options.typeName = "ns:buildings";
+      bbox[0] = 11;
+      metadata.layerSet = "buildings";
+      const buildings = api.addWfsLayer("Buildings", options);
+      const ids = await Promise.all([roads, buildings]);
+
+      const layers = ids.map((id) =>
+        useAppStore.getState().layers.find((layer) => layer.id === id),
+      );
+      assert.deepEqual(
+        layers.map((layer) => [layer?.name, layer?.metadata.layerSet]),
+        [
+          ["Roads", "roads"],
+          ["Buildings", "buildings"],
+        ],
+      );
+      assert.ok(requests.some((url) => url.includes("ns:roads") && url.includes("10,")));
+      assert.ok(!requests.some((url) => url.includes("ns:roads") && url.includes("11,40")));
+      assert.ok(requests.some((url) => url.includes("ns:buildings")));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
