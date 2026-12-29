@@ -3598,7 +3598,23 @@
     "fillColorForLayer": "Màu tô cho {{name}}",
     "strokeColor": "Màu viền",
     "strokeColorForLayer": "Màu viền cho {{name}}",
-    "resetLayer": "Đặt lại theo bản đồ chính"
+    "resetLayer": "Đặt lại theo bản đồ chính",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Hiển thị toàn bộ {{name}} trên bản đồ này"
+  },
+  "smallMultiples": {
+    "title": "Bộ bản đồ nhỏ",
+    "description": "Chia một lớp thành các bản đồ nhỏ di chuyển cùng nhau, mỗi bản đồ ứng với một giá trị của trường.",
+    "layer": "Lớp",
+    "field": "Trường",
+    "chooseField": "Chọn một trường",
+    "splitBy": "Chia theo",
+    "maps": "Một bản đồ cho mỗi giá trị",
+    "mainMapHint": "Bản đồ chính vẫn hiển thị mọi giá trị.",
+    "limit": "Có thể đặt bên cạnh tối đa {{max}} trong số {{total}} giá trị.",
+    "tooManyValues": "Trường này có quá nhiều giá trị khác nhau. Hãy chọn trường có ít giá trị hơn, chẳng hạn như danh mục hoặc năm.",
+    "noLayers": "Trước tiên, hãy thêm một lớp vectơ.",
+    "show_other": "Hiển thị {{count}} bản đồ"
   },
   "overviewMap": {
     "title": "Tổng quan",
@@ -5170,6 +5186,7 @@
       "ogcProcesses": "OGC API - Processes…",
       "resetPitchBearing": "Đặt lại cao độ và phương vị",
       "setView": "Mở dự án từ tệp",
+      "smallMultiples": "Bộ bản đồ nhỏ",
       "viewComments": "Xem bình luận",
       "zoomIn": "Phóng to",
       "zoomOut": "Thu nhỏ",
@@ -5587,6 +5604,7 @@
       "splitViewGrid2x2": "Lưới 2 × 2",
       "splitViewGrid2x3": "Lưới 2 × 3",
       "splitViewGrid3x3": "Lưới 3 × 3",
+      "smallMultiples": "Bộ bản đồ nhỏ…",
       "splitViewSync": "Đồng bộ hóa lượt xem",
       "splitViewSyncLayers": "Khóa lớp trên các khung nhìn",
       "splitViewMirrorLayers": "Đồng bộ theo lớp của bản đồ chính",
@@ -6798,6 +6816,17 @@
       "needsWebAddress": "Bộ ô đám mây điểm chỉ có thể đọc các ô tại địa chỉ web (http hoặc https), không phải {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Danh mục này không có chức năng tìm kiếm nên không thể ghi tìm kiếm thành tập lệnh.",
+      "credential": "Địa chỉ danh mục chứa mật khẩu, mã thông báo hoặc khóa. Tập lệnh sẽ làm lộ thông tin đó nên không được tạo.",
+      "directionControl": "Tìm kiếm chứa ký tự điều khiển hướng văn bản, khiến nội dung tập lệnh trông khác với những gì nó thực hiện.",
+      "tooLarge": "Tìm kiếm quá lớn để ghi thành tập lệnh. Hãy dùng vùng tìm kiếm nhỏ hơn.",
+      "notHttp": "Địa chỉ tìm kiếm của danh mục không phải là địa chỉ http hoặc https nên không được ghi thành tập lệnh.",
+      "credentialField": "Tìm kiếm chứa “{{field}}”, trông giống mật khẩu, mã thông báo hoặc khóa. Tập lệnh sẽ làm lộ thông tin đó nên không được tạo.",
+      "getOnly": "Danh mục này chỉ trả lời tìm kiếm dưới dạng yêu cầu GET, mà tập lệnh chưa lặp lại được."
+    }
+  },
   "stacPlugin": {
     "title": "Danh mục STAC",
     "footprintLayerName": "Dấu chân tìm kiếm STAC",
@@ -6872,6 +6901,14 @@
     "pointCloudsGroup": "Đám mây điểm STAC ({{count}})",
     "pointCloudsVpc": "Lưu dưới dạng .vpc",
     "pointCloudsVpcHint": "Lưu các đám mây điểm của kết quả đã chọn thành đám mây điểm ảo (.vpc), là danh sách ô mà GeoLibre mở thành một lớp",
+    "exportScript": "Xuất tập lệnh…",
+    "exportScriptHint": "Lưu tìm kiếm này thành tập lệnh gửi cùng yêu cầu đến danh mục mà không cần GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Đã lưu tìm kiếm thành {{fileName}}.",
     "pointCloudsVpcSaved_other": "Đã lưu đám mây điểm ảo gồm {{count}} ô.",
     "pointCloudsVpcLeftOut_other": "Không thể đưa {{count}} kết quả vào danh sách: chúng không phải tệp COPC hoặc EPT, hoặc không có phạm vi phủ hay địa chỉ web có thể chia sẻ.",
     "mosaicTruncated_other": "Chỉ {{count}} cảnh đầu tiên được sử dụng.",

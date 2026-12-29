@@ -3596,7 +3596,23 @@
     "fillColorForLayer": "{{name}}의 채우기 색상",
     "strokeColor": "선 색상",
     "strokeColorForLayer": "{{name}}의 선 색상",
-    "resetLayer": "기본 지도로 재설정"
+    "resetLayer": "기본 지도로 재설정",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "이 지도에 {{name}} 전체 표시"
+  },
+  "smallMultiples": {
+    "title": "스몰 멀티플",
+    "description": "레이어를 함께 움직이는 작은 지도로 나눕니다. 필드 값마다 지도가 하나씩 표시됩니다.",
+    "layer": "레이어",
+    "field": "필드",
+    "chooseField": "필드 선택",
+    "splitBy": "분할 기준",
+    "maps": "값마다 지도 하나",
+    "mainMapHint": "기본 지도에는 계속 모든 값이 표시됩니다.",
+    "limit": "값 {{total}}개 중 최대 {{max}}개를 옆에 배치할 수 있습니다.",
+    "tooManyValues": "이 필드에는 서로 다른 값이 너무 많습니다. 범주나 연도처럼 값이 더 적은 필드를 선택하세요.",
+    "noLayers": "먼저 벡터 레이어를 추가하세요.",
+    "show_other": "지도 {{count}}개 표시"
   },
   "overviewMap": {
     "title": "개요",
@@ -5224,6 +5240,7 @@
       "resetPitch": "기울기 재설정",
       "resetPitchBearing": "기울기 및 방위각 재설정",
       "setView": "보기 설정",
+      "smallMultiples": "스몰 멀티플",
       "viewComments": "댓글 보기",
       "zoomIn": "확대",
       "zoomOut": "축소",
@@ -5585,6 +5602,7 @@
       "splitViewGrid2x2": "2 × 2 격자",
       "splitViewGrid2x3": "2 × 3 격자",
       "splitViewGrid3x3": "3 × 3 격자",
+      "smallMultiples": "스몰 멀티플…",
       "splitViewSync": "보기 동기화",
       "splitViewSyncLayers": "모든 보기에서 레이어 잠금",
       "splitViewMirrorLayers": "기본 레이어 미러링",
@@ -6796,6 +6814,17 @@
       "needsWebAddress": "포인트 클라우드 타일셋은 웹 주소(http 또는 https)의 타일만 읽을 수 있으며, {{address}}은(는) 읽을 수 없습니다."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "이 카탈로그에는 검색 기능이 없어 검색을 스크립트로 작성할 수 없습니다.",
+      "credential": "카탈로그 주소에 비밀번호, 토큰 또는 키가 포함되어 있습니다. 스크립트로 만들면 공유되므로 작성하지 않습니다.",
+      "directionControl": "검색에 텍스트 방향 제어 문자가 포함되어 있어 스크립트가 실제 동작과 다르게 읽힐 수 있습니다.",
+      "tooLarge": "검색이 너무 커서 스크립트로 작성할 수 없습니다. 더 작은 검색 영역을 사용하세요.",
+      "notHttp": "카탈로그의 검색 주소가 http 또는 https 주소가 아니므로 스크립트로 작성하지 않습니다.",
+      "credentialField": "검색에 비밀번호, 토큰 또는 키로 보이는 “{{field}}” 항목이 있습니다. 스크립트로 만들면 공유되므로 작성하지 않습니다.",
+      "getOnly": "이 카탈로그는 GET 요청으로만 검색에 응답했으며, 스크립트는 아직 이를 재현하지 못합니다."
+    }
+  },
   "stacPlugin": {
     "title": "STAC 카탈로그",
     "footprintLayerName": "STAC 검색 범위",
@@ -6870,6 +6899,14 @@
     "pointCloudsGroup": "STAC 포인트 클라우드 ({{count}})",
     "pointCloudsVpc": ".vpc로 저장",
     "pointCloudsVpcHint": "선택한 결과의 포인트 클라우드를 가상 포인트 클라우드(.vpc)로 저장합니다. GeoLibre에서 하나의 레이어로 여는 타일 목록입니다",
+    "exportScript": "스크립트 내보내기…",
+    "exportScriptHint": "이 검색을 GeoLibre 없이 카탈로그에 동일한 요청을 보내는 스크립트로 저장합니다",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "검색을 {{fileName}}(으)로 저장했습니다.",
     "pointCloudsVpcSaved_other": "타일 {{count}}개로 구성된 가상 포인트 클라우드를 저장했습니다.",
     "pointCloudsVpcLeftOut_other": "결과 {{count}}개를 목록에 넣을 수 없습니다. COPC 또는 EPT 파일이 아니거나, 풋프린트 또는 공유 가능한 웹 주소가 없습니다.",
     "mosaicTruncated_other": "처음 {{count}}개 장면만 사용되었습니다.",

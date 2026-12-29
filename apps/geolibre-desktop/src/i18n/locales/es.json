@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "Color de relleno de {{name}}",
     "strokeColor": "Color del trazo",
     "strokeColorForLayer": "Color del trazo de {{name}}",
-    "resetLayer": "Restablecer al principal"
+    "resetLayer": "Restablecer al principal",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Mostrar todo {{name}} en este mapa"
+  },
+  "smallMultiples": {
+    "title": "Mapas múltiples pequeños",
+    "description": "Divida una capa en mapas pequeños que se mueven juntos, uno para cada valor de un campo.",
+    "layer": "Capa",
+    "field": "Campo",
+    "chooseField": "Elija un campo",
+    "splitBy": "Dividir por",
+    "maps": "Un mapa para cada valor",
+    "mainMapHint": "El mapa principal sigue mostrando todos los valores.",
+    "limit": "Caben a su lado hasta {{max}} de los {{total}} valores.",
+    "tooManyValues": "Este campo tiene demasiados valores distintos. Elija uno con menos, como una categoría o un año.",
+    "noLayers": "Añada primero una capa vectorial.",
+    "show_one": "Mostrar {{count}} mapa",
+    "show_other": "Mostrar {{count}} mapas"
   },
   "overviewMap": {
     "title": "Vista general",
@@ -5334,6 +5351,7 @@
       "resetPitch": "Restablecer inclinación",
       "resetPitchBearing": "Restablecer inclinación y rumbo",
       "setView": "Establecer vista",
+      "smallMultiples": "Mapas múltiples pequeños",
       "viewComments": "Ver comentarios",
       "zoomIn": "Acercar",
       "zoomOut": "Alejar",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "Cuadrícula 2 × 2",
       "splitViewGrid2x3": "Cuadrícula 2 × 3",
       "splitViewGrid3x3": "Cuadrícula 3 × 3",
+      "smallMultiples": "Mapas múltiples pequeños…",
       "splitViewSync": "Sincronizar vistas",
       "splitViewSyncLayers": "Bloquear capas en todas las vistas",
       "splitViewMirrorLayers": "Reflejar las capas principales",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "Un conjunto de teselas de nube de puntos solo puede leer teselas en direcciones web (http o https), no {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Este catálogo no ofrece búsqueda, por lo que no se puede escribir como script.",
+      "credential": "La dirección del catálogo contiene una contraseña, un token o una clave. Un script lo compartiría, así que no se escribe ninguno.",
+      "directionControl": "La búsqueda contiene un carácter de control de dirección del texto, que haría que el script se leyera de forma distinta a lo que hace.",
+      "tooLarge": "La búsqueda es demasiado grande para escribirla como script. Use un área de búsqueda más pequeña.",
+      "notHttp": "La dirección de búsqueda del catálogo no es una dirección http ni https, por lo que no se escribe como script.",
+      "credentialField": "La búsqueda contiene «{{field}}», que parece una contraseña, un token o una clave. Un script lo compartiría, así que no se escribe ninguno.",
+      "getOnly": "Este catálogo respondió a la búsqueda solo como solicitud GET, que un script todavía no repite."
+    }
+  },
   "stacPlugin": {
     "title": "Catálogos STAC",
     "footprintLayerName": "Huellas de búsqueda STAC",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "Nubes de puntos STAC ({{count}})",
     "pointCloudsVpc": "Guardar como .vpc",
     "pointCloudsVpcHint": "Guardar las nubes de puntos de los resultados seleccionados como una nube de puntos virtual (.vpc), una lista de teselas que GeoLibre abre como una sola capa",
+    "exportScript": "Exportar script…",
+    "exportScriptHint": "Guardar esta búsqueda como un script que hace la misma solicitud al catálogo sin GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Cuaderno Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Búsqueda guardada como {{fileName}}.",
     "pointCloudsVpcSaved_one": "Se guardó una nube de puntos virtual de {{count}} tesela.",
     "pointCloudsVpcSaved_other": "Se guardó una nube de puntos virtual de {{count}} teselas.",
     "pointCloudsVpcLeftOut_one": "No se pudo incluir {{count}} resultado: no es un archivo COPC o EPT, o no tiene huella o una dirección web que se pueda compartir.",

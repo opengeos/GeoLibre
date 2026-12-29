@@ -3703,7 +3703,24 @@
     "fillColorForLayer": "{{name}} üçün dolğu rəngi",
     "strokeColor": "Kontur rəngi",
     "strokeColorForLayer": "{{name}} üçün kontur rəngi",
-    "resetLayer": "Əsas xəritəyə uyğun sıfırla"
+    "resetLayer": "Əsas xəritəyə uyğun sıfırla",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Bu xəritədə {{name}} layının hamısını göstər"
+  },
+  "smallMultiples": {
+    "title": "Kiçik xəritələr seriyası",
+    "description": "Layı birlikdə hərəkət edən kiçik xəritələrə bölün: sahənin hər dəyəri üçün bir xəritə.",
+    "layer": "Lay",
+    "field": "Sahə",
+    "chooseField": "Sahə seçin",
+    "splitBy": "Bölmə meyarı",
+    "maps": "Hər dəyər üçün bir xəritə",
+    "mainMapHint": "Əsas xəritə bütün dəyərləri göstərməyə davam edir.",
+    "limit": "Onun yanına {{total}} dəyərdən ən çoxu {{max}} dəyər sığır.",
+    "tooManyValues": "Bu sahədə həddən artıq fərqli dəyər var. Kateqoriya və ya il kimi daha az dəyəri olan sahə seçin.",
+    "noLayers": "Əvvəlcə vektor layı əlavə edin.",
+    "show_one": "{{count}} xəritəni göstər",
+    "show_other": "{{count}} xəritəni göstər"
   },
   "overviewMap": {
     "title": "Ümumi görünüş",
@@ -5340,6 +5357,7 @@
       "resetPitch": "Əyilmə bucağını sıfırla",
       "resetPitchBearing": "Əyilmə və istiqamət bucaqlarını sıfırla",
       "setView": "Görünüşü təyin et",
+      "smallMultiples": "Kiçik xəritələr seriyası",
       "viewComments": "Şərhlərə bax",
       "zoomIn": "Yaxınlaşdır",
       "zoomOut": "Uzaqlaşdır",
@@ -5701,6 +5719,7 @@
       "splitViewGrid2x2": "2 × 2 şəbəkə",
       "splitViewGrid2x3": "2 × 3 şəbəkə",
       "splitViewGrid3x3": "3 × 3 şəbəkə",
+      "smallMultiples": "Kiçik xəritələr seriyası…",
       "splitViewSync": "Görünüşləri sinxronlaşdır",
       "splitViewSyncLayers": "Layları görünüşlər arasında kilidlə",
       "splitViewMirrorLayers": "Əsas xəritənin laylarını güzgülə",
@@ -7013,6 +7032,17 @@
       "needsWebAddress": "Nöqtə buludu plitə dəsti yalnız veb (http və ya https) ünvanlarındakı plitələri oxuya bilir, bunu isə yox: {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Bu kataloqda axtarış yoxdur, ona görə də axtarış skript kimi yazıla bilmir.",
+      "credential": "Kataloqun ünvanında parol, token və ya açar var. Skript onu paylaşardı, ona görə də skript yazılmır.",
+      "directionControl": "Axtarışda mətn istiqamətini idarə edən simvol var; bu, skriptin etdiyindən fərqli oxunmasına səbəb olardı.",
+      "tooLarge": "Axtarış skript kimi yazılmaq üçün həddən artıq böyükdür. Daha kiçik axtarış sahəsindən istifadə edin.",
+      "notHttp": "Kataloqun axtarış ünvanı http və ya https ünvanı deyil, ona görə də skript kimi yazılmır.",
+      "credentialField": "Axtarışda parola, tokenə və ya açara bənzəyən “{{field}}” var. Skript onu paylaşardı, ona görə də skript yazılmır.",
+      "getOnly": "Bu kataloq axtarışa yalnız GET sorğusu kimi cavab verdi; skript bunu hələ təkrarlamır."
+    }
+  },
   "stacPlugin": {
     "title": "STAC kataloqları",
     "footprintLayerName": "STAC axtarışının əhatə konturları",
@@ -7092,6 +7122,14 @@
     "pointCloudsGroup": "STAC nöqtə buludları ({{count}})",
     "pointCloudsVpc": ".vpc kimi yadda saxla",
     "pointCloudsVpcHint": "Seçilmiş nəticələrin nöqtə buludlarını virtual nöqtə buludu (.vpc), yəni GeoLibre-nin bir lay kimi açdığı plitə siyahısı şəklində yadda saxla",
+    "exportScript": "Skripti ixrac et…",
+    "exportScriptHint": "Bu axtarışı kataloqa eyni sorğunu GeoLibre olmadan göndərən skript kimi yadda saxla",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Axtarış {{fileName}} kimi yadda saxlanıldı.",
     "pointCloudsVpcSaved_one": "{{count}} plitədən ibarət virtual nöqtə buludu yadda saxlanıldı.",
     "pointCloudsVpcSaved_other": "{{count}} plitədən ibarət virtual nöqtə buludu yadda saxlanıldı.",
     "pointCloudsVpcLeftOut_one": "{{count}} nəticəni siyahıya salmaq mümkün olmadı: o, COPC və ya EPT faylı deyil, yaxud əhatə konturu və ya paylaşıla bilən veb ünvanı yoxdur.",

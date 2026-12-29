@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "Füllfarbe für {{name}}",
     "strokeColor": "Linienfarbe",
     "strokeColorForLayer": "Linienfarbe für {{name}}",
-    "resetLayer": "Auf Hauptkarte zurücksetzen"
+    "resetLayer": "Auf Hauptkarte zurücksetzen",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Alles von {{name}} in dieser Karte anzeigen"
+  },
+  "smallMultiples": {
+    "title": "Small Multiples",
+    "description": "Teilt eine Ebene in kleine Karten auf, die sich gemeinsam bewegen: eine für jeden Wert eines Feldes.",
+    "layer": "Ebene",
+    "field": "Feld",
+    "chooseField": "Feld auswählen",
+    "splitBy": "Aufteilen nach",
+    "maps": "Eine Karte für jeden Wert",
+    "mainMapHint": "Die Hauptkarte zeigt weiterhin alle Werte.",
+    "limit": "Bis zu {{max}} der {{total}} Werte passen daneben.",
+    "tooManyValues": "Dieses Feld hat zu viele verschiedene Werte. Wählen Sie eines mit weniger Werten, etwa eine Kategorie oder ein Jahr.",
+    "noLayers": "Fügen Sie zuerst eine Vektorebene hinzu.",
+    "show_one": "{{count}} Karte anzeigen",
+    "show_other": "{{count}} Karten anzeigen"
   },
   "overviewMap": {
     "title": "Übersicht",
@@ -5334,6 +5351,7 @@
       "resetPitch": "Neigung zurücksetzen",
       "resetPitchBearing": "Neigung & Peilung zurücksetzen",
       "setView": "Ansicht festlegen",
+      "smallMultiples": "Small Multiples",
       "viewComments": "Kommentare anzeigen",
       "zoomIn": "Vergrößern",
       "zoomOut": "Verkleinern",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "2 × 2-Raster",
       "splitViewGrid2x3": "2 × 3-Raster",
       "splitViewGrid3x3": "3 × 3-Raster",
+      "smallMultiples": "Small Multiples…",
       "splitViewSync": "Ansichten synchronisieren",
       "splitViewSyncLayers": "Ebenen ansichtsübergreifend sperren",
       "splitViewMirrorLayers": "Ebenen der Hauptkarte spiegeln",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "Ein Punktwolken-Kachelsatz kann nur Kacheln unter Webadressen (http oder https) lesen, nicht {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Dieser Katalog bietet keine Suche an, daher kann die Suche nicht als Skript geschrieben werden.",
+      "credential": "Die Katalogadresse enthält ein Passwort, ein Token oder einen Schlüssel. Ein Skript würde diese Angabe weitergeben, daher wird keines geschrieben.",
+      "directionControl": "Die Suche enthält ein Steuerzeichen für die Textrichtung. Das Skript würde sich dadurch anders lesen, als es arbeitet.",
+      "tooLarge": "Die Suche ist zu groß, um als Skript geschrieben zu werden. Verwenden Sie einen kleineren Suchbereich.",
+      "notHttp": "Die Suchadresse des Katalogs ist keine http- oder https-Adresse, daher wird sie nicht als Skript geschrieben.",
+      "credentialField": "Die Suche enthält „{{field}}“, was wie ein Passwort, ein Token oder ein Schlüssel aussieht. Ein Skript würde diese Angabe weitergeben, daher wird keines geschrieben.",
+      "getOnly": "Dieser Katalog hat die Suche nur als GET-Anfrage beantwortet, die ein Skript noch nicht wiederholt."
+    }
+  },
   "stacPlugin": {
     "title": "STAC-Kataloge",
     "footprintLayerName": "STAC-Suchumrisse",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "STAC-Punktwolken ({{count}})",
     "pointCloudsVpc": "Als .vpc speichern",
     "pointCloudsVpcHint": "Die Punktwolken der ausgewählten Ergebnisse als virtuelle Punktwolke (.vpc) speichern, eine Liste von Kacheln, die GeoLibre als eine Ebene öffnet",
+    "exportScript": "Skript exportieren…",
+    "exportScriptHint": "Diese Suche als Skript speichern, das dieselbe Anfrage ohne GeoLibre an den Katalog stellt",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter Notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Suche als {{fileName}} gespeichert.",
     "pointCloudsVpcSaved_one": "Virtuelle Punktwolke mit {{count}} Kachel gespeichert.",
     "pointCloudsVpcSaved_other": "Virtuelle Punktwolke mit {{count}} Kacheln gespeichert.",
     "pointCloudsVpcLeftOut_one": "{{count}} Ergebnis konnte nicht aufgenommen werden: Es ist keine COPC- oder EPT-Datei oder hat keinen Umriss oder keine teilbare Webadresse.",
