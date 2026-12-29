@@ -158,4 +158,54 @@ describe("writeShapefile", () => {
     );
     assert.deepEqual(values, [5, 100]);
   });
+
+  it("names a field without ASCII letters or digits 'field' instead of underscores", () => {
+    const out = roundTrip({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [1, 2] },
+          properties: { порода: "Дуб", высота_м: 12, größe: "XL", _id: 7 },
+        },
+      ],
+    });
+    assert.deepEqual(out.features[0].properties, { field: "Дуб", field1: 12, gr__e: "XL", _id: 7 });
+  });
+
+  it("gives 'field' last, so that no other column changes its name", () => {
+    const properties = { порода: "Дуб", größe: "XL", field: "north", field1: 3, gr__e: 5, _: 1 };
+    const out = roundTrip({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", geometry: { type: "Point", coordinates: [1, 2] }, properties }],
+    });
+    // "größe" comes before "gr__e" in the layer, so it has that name.
+    assert.deepEqual(out.features[0].properties, {
+      field2: "Дуб",
+      gr__e: "XL",
+      field: "north",
+      field1: 3,
+      gr__e1: 5,
+      _: 1,
+    });
+  });
+
+  it("writes a layer with more than 1000 non-ASCII columns", () => {
+    const letters = Array.from("абвгдежзиклмнопрстуфхцчшщэюя");
+    const names = letters.flatMap((a) => letters.flatMap((b) => [a + b, a + b + a])).slice(0, 1200);
+    const out = roundTrip({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [1, 2] },
+          properties: Object.fromEntries(names.map((name, index) => [name, index])),
+        },
+      ],
+    });
+    assert.deepEqual(
+      Object.values(out.features[0].properties ?? {}),
+      names.map((_, index) => index),
+    );
+  });
 });

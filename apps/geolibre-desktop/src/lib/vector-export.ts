@@ -4,6 +4,7 @@ import {
   resolveLayerGeoArrow,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import { dbfFieldNames, NON_ASCII } from "./shapefile-field-names";
 import { geojsonToCsv } from "./vector-csv";
 export { formatAttributeValue } from "./vector-csv";
 import type { FeatureCollection, Geometry } from "geojson";
@@ -130,8 +131,9 @@ function shapefileFamily(type: string): ShapefileFamily | null {
  * Field-name limitations the Shapefile format will silently apply on export.
  * Returns a human-readable warning for any attribute name longer than 10
  * characters (which DBF truncates), for truncations that collide into the same
- * name, and when the layer mixes geometry types (extra families are dropped to
- * Null shapes). Empty when the layer is fully Shapefile-safe.
+ * name, for non-ASCII names (which the writer renames), and when the layer
+ * mixes geometry types (extra families are dropped to Null shapes). Empty when
+ * the layer is fully Shapefile-safe.
  */
 export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | null>): string[] {
   const names = new Set<string>();
@@ -141,7 +143,7 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
     }
   }
 
-  const fieldNames = Array.from(names);
+  const fieldNames = Array.from(names).filter((name) => !NON_ASCII.test(name));
   const longNames = fieldNames.filter((name) => name.length > 10);
   const warnings: string[] = [];
   if (longNames.length > 0) {
@@ -164,6 +166,16 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
       `Truncating to 10 characters produces duplicate field names: ${collisions
         .map((group) => group.join(", "))
         .join("; ")}`,
+    );
+  }
+
+  const renamed = Array.from(names).filter((name) => NON_ASCII.test(name));
+  if (renamed.length > 0) {
+    const columns = dbfFieldNames(Array.from(names));
+    warnings.push(
+      `Shapefile field names are ASCII only, so these are renamed: ${renamed
+        .map((name) => `${name} → ${columns.get(name)}`)
+        .join(", ")}`,
     );
   }
 

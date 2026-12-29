@@ -34,7 +34,44 @@ describe("slugifyKey", () => {
   it("slugifies labels to safe keys", () => {
     assert.equal(slugifyKey("Tree Species"), "tree_species");
     assert.equal(slugifyKey("  Height (m) "), "height_m");
-    assert.equal(slugifyKey("123 Café!"), "123_caf");
+    assert.equal(slugifyKey("Area (m²)"), "area_m");
+    assert.equal(slugifyKey("123 Café!"), "123_café");
+  });
+
+  it("keeps letters of any script", () => {
+    assert.equal(slugifyKey("Высота, м"), "высота_м");
+    assert.equal(slugifyKey("Größe"), "größe");
+    assert.equal(slugifyKey("樹木 名稱"), "樹木_名稱");
+    // Vowel signs are marks on a letter, not separators.
+    assert.equal(slugifyKey("पेड़ की ऊँचाई"), "पेड़_की_ऊँचाई".normalize("NFC"));
+    assert.equal(slugifyKey("ความสูง"), "ความสูง");
+  });
+
+  it("gives one key for the same word however it is encoded or capitalized", () => {
+    assert.equal(slugifyKey("Größe".normalize("NFD")), "größe");
+    assert.equal(slugifyKey("İSİM"), "isim");
+    // "İ" with a dot below, composed and decomposed, is a capital "ị".
+    assert.equal(slugifyKey("\u0130\u0323"), "\u1ecb");
+    assert.equal(slugifyKey("I\u0323\u0307"), "\u1ecb");
+    // A Greek word keeps the "ς" it is spelled with at its end.
+    assert.equal(slugifyKey("Είδος"), "είδος");
+    assert.equal(slugifyKey("ΥΨΟΣ ΔΕΝΤΡΟΥ"), "υψος_δεντρου");
+  });
+
+  it("ignores the invisible mark that many emoji end in", () => {
+    // U+FE0F, which counts as a mark like an accent does.
+    assert.equal(slugifyKey("✏️"), "field");
+    assert.equal(slugifyKey("✏️ Note"), "note");
+    assert.equal(slugifyKey("1️⃣ Name"), "1_name");
+    assert.equal(slugifyKey("Note\ufe0f"), "note");
+    // A Chinese letter can be followed by one that picks its shape.
+    assert.equal(slugifyKey("葛\u{e0100}城"), "葛城");
+  });
+
+  it("does not split a word at a zero-width joiner or non-joiner", () => {
+    assert.equal(slugifyKey("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"), "میخواهم");
+    assert.equal(slugifyKey("\u0dc1\u0dca\u200d\u0dbb\u0dd3 ලංකා"), "ශ්රී_ලංකා");
+    assert.equal(slugifyKey("👨\u200d👩\u200d👧 Family"), "family");
   });
 
   it("falls back to 'field' for empty/symbol-only labels", () => {

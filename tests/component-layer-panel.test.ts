@@ -900,4 +900,40 @@ describe("LayerPanel", () => {
     });
     assert.equal(inputEvent.defaultPrevented, false);
   });
+
+  it("leaves an excluded field out of the Shapefile export warning", async (t) => {
+    const id = useAppStore.getState().addGeoJsonLayer("Trees", {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [0, 0] },
+          properties: { порода: "Oak", field: "north", private_remarks: "x" },
+        },
+      ],
+    });
+    useAppStore.getState().updateLayer(id, {
+      fieldVisibility: { field: "excluded", private_remarks: "excluded" },
+    });
+    const picker = async () => ({
+      name: "Trees.zip",
+      createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+    });
+    Object.assign(window, { showSaveFilePicker: picker });
+    t.after(() => Reflect.deleteProperty(window, "showSaveFilePicker"));
+    renderLayerPanel();
+
+    act(() => {
+      row("Trees").dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      );
+    });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Export" }), { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Shapefile (zipped)" }));
+    const status = await screen.findByText(/^Layer exported\./);
+    assert.equal(
+      status.textContent,
+      "Layer exported. Shapefile field names are ASCII only, so these are renamed: порода → field",
+    );
+  });
 });

@@ -1,4 +1,5 @@
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
+import { dbfFieldNames } from "./shapefile-field-names";
 
 /**
  * Write a GeoJSON FeatureCollection to an ESRI Shapefile dataset (the .shp,
@@ -272,27 +273,6 @@ function encodeUtf8Truncated(text: string, maxBytes: number): Uint8Array {
   return full.subarray(0, length);
 }
 
-function dbfFieldName(key: string, taken: Set<string>): string {
-  // DBF field names are at most 10 characters; truncate and de-duplicate.
-  let base = key.replace(/[^0-9A-Za-z_]/g, "_").slice(0, 10) || "field";
-  if (!taken.has(base.toUpperCase())) {
-    taken.add(base.toUpperCase());
-    return base;
-  }
-  for (let i = 1; i < 1000; i += 1) {
-    const suffix = String(i);
-    const candidate = `${base.slice(0, 10 - suffix.length)}${suffix}`;
-    if (!taken.has(candidate.toUpperCase())) {
-      taken.add(candidate.toUpperCase());
-      return candidate;
-    }
-  }
-  // Falling through means >999 fields share one 10-char prefix; returning a
-  // name already in `taken` would write a duplicate DBF column. Fail loudly
-  // instead of silently corrupting the file.
-  throw new Error(`Cannot generate a unique DBF field name for "${key}" (>999 collisions).`);
-}
-
 function decimalPlaces(value: number): number {
   if (Number.isInteger(value)) return 0;
   const text = String(value);
@@ -481,11 +461,11 @@ export function writeShapefile(geojson: FeatureCollection): ShapefileParts {
       }
     }
   }
-  const takenNames = new Set<string>();
+  const names = dbfFieldNames(keys);
   const fields = keys.map((key) =>
     planField(
       key,
-      dbfFieldName(key, takenNames),
+      names.get(key)!,
       features.map((feature) => feature.properties?.[key]),
     ),
   );
