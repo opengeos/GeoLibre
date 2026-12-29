@@ -2927,4 +2927,4 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   not cover, when the hash and the plugin ID match. `activeByDefault: true`,
   `runtime` and `permissions` are still checked. The acceptance is not stored:
   if the plugin could not be loaded before a restart, it is held back until the
-  user installs it again.
+  user uninstalls it and installs it again.

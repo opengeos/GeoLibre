@@ -277,9 +277,7 @@ describe("plugin bundle integrity pinning", () => {
     });
     // A new module instance has the stored pins and no memory, as after a restart.
     const restarted: typeof import("../apps/geolibre-desktop/src/lib/plugin-integrity") =
-      await import(
-        `${"../apps/geolibre-desktop/src/lib/plugin-integrity"}.ts?restart=${Date.now()}`
-      );
+      await import(`../apps/geolibre-desktop/src/lib/plugin-integrity.ts?restart=${Date.now()}`);
     assert.notEqual(restarted.verifyPluginBundleIntegrity, verifyPluginBundleIntegrity);
     const verdict = await restarted.verifyPluginBundleIntegrity(manifestUrl, bundle, "1.0.0");
     assert.equal(verdict.status, "changed");
