@@ -2926,5 +2926,5 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   same page session accepts an `assistant` declaration, which that hash does
   not cover, when the hash and the plugin ID match. `activeByDefault: true`,
   `runtime` and `permissions` are still checked. The acceptance is not stored:
-  if the plugin could not be loaded before a restart, it is held back until the
-  user uninstalls it and installs it again.
+  if a plugin with an `assistant` declaration could not be loaded before a
+  restart, it is held back until the user uninstalls it and installs it again.
