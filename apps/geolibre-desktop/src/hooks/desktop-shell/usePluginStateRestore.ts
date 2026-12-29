@@ -53,6 +53,7 @@ import { hasReverseGeocodeConsent } from "../../lib/reverse-geocode-consent";
 import {
   createAppAPI,
   getPluginManager,
+  loadingPluginChoices,
   markPluginActivationSettled,
   reportPluginError,
 } from "../usePlugins";
@@ -185,6 +186,7 @@ export function usePluginStateRestore({
     const pluginManager = getPluginManager();
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       mapReplaced: restoredPluginEngine.current !== null && restoredPluginEngine.current !== engine,
+      keepLoading: loadingPluginChoices(appAPI),
     });
     // MapController.init mounts the on-map layer control by default, so hide it
     // explicitly when policy disables the layer-control built-in plugin.
