@@ -532,6 +532,23 @@ describe("StylePanel", () => {
     }
   }
 
+  it("gives one category to values that read the same", () => {
+    // MapLibre rejects a color expression that lists a label twice.
+    const collection = towns(4);
+    ["A", "B", " A", "A"].forEach((zone, index) => {
+      collection.features[index].properties = { zone };
+    });
+    selectOutOfStoreLayer(collection);
+    renderStylePanel();
+
+    fireEvent.change(screen.getByLabelText("Style type"), { target: { value: "categorized" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply style type" }));
+    assert.deepEqual(
+      style("towns").vectorStyleStops.map((stop) => stop.value),
+      ["A", "B"],
+    );
+  });
+
   it("sizes points by a value on a layer that keeps its features out of the store", () => {
     selectOutOfStoreLayer();
     renderStylePanel();

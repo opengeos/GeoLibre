@@ -193,6 +193,7 @@ export function normalizeVectorStyleStops(
   mode: VectorStyleMode,
   stops: VectorStyleStop[],
 ): VectorStyleStop[] {
+  const labels = new Set<string>();
   return stops
     .map((stop) => ({
       value:
@@ -208,7 +209,12 @@ export function normalizeVectorStyleStops(
       if (mode === "graduated") {
         return typeof stop.value === "number" && Number.isFinite(stop.value);
       }
-      return String(stop.value).trim().length > 0;
+      // Categories match by label, and MapLibre rejects a `match` that repeats
+      // one, such as "A" and " A" or 1 and "1".
+      const label = String(stop.value).trim();
+      if (!label || labels.has(label)) return false;
+      labels.add(label);
+      return true;
     });
 }
 
