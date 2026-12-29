@@ -3,6 +3,10 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # Required: the ruleset on main waits for "CI passed" on each merge queue entry,
+  # so without this trigger nothing can merge. It tests the entry on top of main
+  # and the entries ahead of it, which PR runs on an older main cannot do.
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -20,8 +24,8 @@ jobs:
     # the build and the frontend tests always run: the tests read files all over
     # the repo (backend/, python/, docs/, src-tauri/), so no path is safe to skip
     # for them. Every other job runs on a PR only when a path that feeds it
-    # changed, and always on push and workflow_dispatch (this job is skipped
-    # there). Each filter includes this workflow file, so a CI edit exercises
+    # changed, and always on push, merge_group and workflow_dispatch (this job is
+    # skipped there). Each filter includes this workflow file, so a CI edit exercises
     # every job. When a job starts reading a new part of the repo, add that path
     # to its filter here.
     name: Detect changed paths
