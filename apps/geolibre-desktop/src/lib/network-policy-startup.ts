@@ -5,7 +5,9 @@
  * fetch wrapper itself (installed earlier in main.tsx): MapLibre's request
  * transform, the service worker and a runtime CSP.
  */
-import { setMapRequestFilter } from "@geolibre/map";
+// Subpath import on purpose: the package index would put the whole map package
+// (MapCanvas, layer sync, COG, ArcGIS) on the boot path.
+import { setMapRequestFilter } from "@geolibre/map/request-policy";
 import { useDesktopSettingsStore } from "../hooks/useDesktopSettings";
 import { getDeploymentPolicy, subscribeDeploymentPolicy } from "./deployment-env";
 import { aiProviderPolicyFromDeployment, setAiProviderPolicySource } from "./ai-provider-policy";
