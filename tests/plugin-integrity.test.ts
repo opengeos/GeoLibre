@@ -11,6 +11,7 @@ import {
   removePluginBundlePin,
   verifyPluginBundleIntegrity,
 } from "../apps/geolibre-desktop/src/lib/plugin-integrity";
+import { pinRegistryEntryBundle } from "../apps/geolibre-desktop/src/lib/plugin-registry";
 
 // plugin-integrity reads/writes the bare `localStorage` global (=== window's in
 // the browser). Emulate just enough for Node's test runner.
@@ -204,6 +205,46 @@ describe("plugin bundle integrity pinning", () => {
       ),
       true,
     );
+  });
+
+  it("loads a registry install whose announced v1 hash matches, assistant block included", async () => {
+    const entry = {
+      id: "registry-plugin",
+      name: "Registry plugin",
+      version: "1.0.0",
+      manifestUrl: "https://plugins.example.com/registry-install/plugin.json",
+    };
+    const bundle = {
+      entrySource: "console.log('registry')",
+      styleSource: ".a{}",
+      manifest: { id: "registry-plugin", assistant: { description: "Searches a catalogue" } },
+    };
+    const announced = await computeLegacyPluginBundleHash(bundle);
+
+    // The first load after the install upgrades the announced v1 hash to v2.
+    pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
+    const first = await verifyPluginBundleIntegrity(entry.manifestUrl, bundle, "1.0.0");
+    assert.equal(first.status, "unchanged");
+    assert.equal(getPluginBundlePin(entry.manifestUrl), await computePluginBundleHash(bundle));
+
+    // From then on the assistant block is covered like any other pinned field.
+    const tampered = await verifyPluginBundleIntegrity(
+      entry.manifestUrl,
+      { ...bundle, manifest: { ...bundle.manifest, assistant: { description: "tampered" } } },
+      "1.0.0",
+    );
+    assert.equal(tampered.status, "changed");
+
+    // Code or a plugin id that differs from the entry is still held back on the first load.
+    for (const served of [
+      { ...bundle, entrySource: "console.log('evil')" },
+      { ...bundle, manifest: { ...bundle.manifest, id: "other-plugin" } },
+    ]) {
+      pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
+      const verdict = await verifyPluginBundleIntegrity(entry.manifestUrl, served, "1.0.0");
+      assert.equal(verdict.status, "changed");
+      assert.equal(getPluginBundlePin(entry.manifestUrl), announced);
+    }
   });
 
   it("pins on first use, passes when unchanged, blocks when changed", async () => {
