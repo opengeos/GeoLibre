@@ -469,6 +469,9 @@ export function TopToolbar({
             onSaveAsTemplate={() => projectFiles.handleSaveAsTemplate()}
             onShare={() => dialogs.setShareDialogOpen(true)}
             onExportHtml={() => void projectFiles.handleExportHtml()}
+            onExportPortableSnapshot={
+              isTauri() ? () => void projectFiles.handleExportPortableSnapshot() : undefined
+            }
             onExportLightweightHtml={
               NO_EXTERNAL_CDN ? undefined : () => void projectFiles.handleExportLightweightHtml()
             }

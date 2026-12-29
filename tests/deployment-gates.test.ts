@@ -147,6 +147,7 @@ describe("projectMenuItemCapability", () => {
       "project.share",
       "project.exportHtml",
       "project.exportLightweightHtml",
+      "project.exportPortableSnapshot",
       "project.exportLayerStyles",
       "project.exportLayers",
       "project.exportGeojsonZip",

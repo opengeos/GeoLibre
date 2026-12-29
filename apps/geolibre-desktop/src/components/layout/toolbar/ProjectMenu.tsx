@@ -14,8 +14,8 @@ import {
 import {
   AppWindow,
   Archive,
-  BookOpen,
   Bookmark,
+  BookOpen,
   Copy,
   ExternalLink,
   FileCode2,
@@ -34,6 +34,7 @@ import {
   LayoutGrid,
   Link2,
   Package,
+  PackageOpen,
   Palette,
   Printer,
   Save,
@@ -93,6 +94,8 @@ interface ProjectMenuProps {
   onExportHtml: () => void;
   /** Export as lightweight HTML (#3813); omitted where the page cannot load its CDN scripts. */
   onExportLightweightHtml?: () => void;
+  /** Portable snapshot folder; desktop only. */
+  onExportPortableSnapshot?: () => void;
   onExportLayerStyles: () => void;
   onExportLayers: () => void;
   onExportGeojsonZip?: () => void;
@@ -128,6 +131,7 @@ export function ProjectMenu({
   onShare,
   onExportHtml,
   onExportLightweightHtml,
+  onExportPortableSnapshot,
   onExportLayerStyles,
   onExportLayers,
   onExportGeojsonZip,
@@ -204,6 +208,15 @@ export function ProjectMenu({
             name: "exportLightweightHtml",
             onSelect: onExportLightweightHtml,
             Icon: FileCode2,
+          } as const,
+        ]
+      : []),
+    ...(onExportPortableSnapshot
+      ? [
+          {
+            name: "exportPortableSnapshot",
+            onSelect: onExportPortableSnapshot,
+            Icon: PackageOpen,
           } as const,
         ]
       : []),

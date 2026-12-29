@@ -413,6 +413,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "project.exportPortableSnapshot",
+    menuId: "project",
+    labelKey: "toolbar.item.exportPortableSnapshotEllipsis",
+    tier: "intermediate",
+  },
+  {
     id: "project.exportLayerStyles",
     menuId: "project",
     labelKey: "toolbar.item.exportLayerStylesEllipsis",

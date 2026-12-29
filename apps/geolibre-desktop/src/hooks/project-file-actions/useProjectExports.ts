@@ -25,6 +25,15 @@ import { buildProjectHtml, viewerChromeParams } from "../../lib/html-export";
 import { isLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { pickLayerStylesFile } from "../../lib/layer-style-files";
 import { notify } from "../../lib/notify";
+import {
+  exportPortableSnapshot,
+  PortableSnapshotError,
+  portableSnapshotFolderName,
+} from "../../lib/file-io/portable-snapshot";
+import { desktopPortableSnapshotIo } from "../../lib/file-io/portable-snapshot-desktop";
+import { joinLocalPath } from "../../lib/file-io/paths";
+import { isTauri } from "../../lib/is-tauri";
+import { APP_VERSION } from "../../lib/updates";
 import { APP_LAYERS_FILE_HOST, buildLayersFileContent } from "../../lib/startup-layers";
 import {
   browserSaveFallsBackToDownload,
@@ -48,6 +57,11 @@ export interface ProjectExportsDeps {
   buildEmbeddedProject: (
     nameOverride?: string,
   ) => Promise<{ project: GeoLibreProject; defaultProjectName: string }>;
+  /**
+   * The project as Save would write it, credentials stripped, local files left
+   * as references (the portable snapshot copies them itself).
+   */
+  buildProjectForSnapshot: () => { project: GeoLibreProject; defaultProjectName: string };
   setActionError: (message: string | null) => void;
 }
 
@@ -64,6 +78,7 @@ export function useProjectExports({
   runSerializedLayerWrite,
   askSaveName,
   buildEmbeddedProject,
+  buildProjectForSnapshot,
   setActionError,
 }: ProjectExportsDeps) {
   const { t } = useTranslation();
@@ -626,8 +641,49 @@ export function useProjectExports({
     }
   };
 
+  /**
+   * Export a portable snapshot folder: the project, copies
+   * of its local data files and a manifest with SHA-256 checksums, written
+   * under the folder the user picks. Desktop only: the browser cannot write a
+   * folder. Nothing is overwritten; an existing folder of that name is refused.
+   */
+  const handleExportPortableSnapshot = async (): Promise<boolean> => {
+    if (!isTauri()) return false;
+    const exportProjectGeneration = useAppStore.getState().projectGeneration;
+    const parentDir = await pickLocalDirectory();
+    if (!parentDir) return false;
+    if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
+    const { project, defaultProjectName } = buildProjectForSnapshot();
+    const destinationDir = joinLocalPath(parentDir, portableSnapshotFolderName(defaultProjectName));
+    try {
+      const result = await exportPortableSnapshot(desktopPortableSnapshotIo, project, {
+        destinationDir,
+        sourceProjectPath: useAppStore.getState().projectPath,
+        generator: { name: "GeoLibre", version: APP_VERSION },
+      });
+      notify.success(
+        t("notifications.portableSnapshotExported", { count: result.manifest.files.length }),
+        { description: result.destinationDir, dedupeKey: "portable-snapshot" },
+      );
+      return true;
+    } catch (error) {
+      console.error("Portable snapshot export failed", error);
+      if (error instanceof PortableSnapshotError && error.code === "destination-exists") {
+        setActionError(t("notifications.portableSnapshotExists", { name: destinationDir }));
+      } else if (error instanceof PortableSnapshotError && error.code === "too-large") {
+        setActionError(t("notifications.portableSnapshotTooLarge"));
+      } else {
+        setActionError(
+          error instanceof Error ? error.message : t("notifications.portableSnapshotFailed"),
+        );
+      }
+      return false;
+    }
+  };
+
   return {
     handleExportHtml,
+    handleExportPortableSnapshot,
     handleExportLightweightHtml,
     handleExportLayerStyles,
     handleExportLayers,

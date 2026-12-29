@@ -2197,6 +2197,13 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     runSerializedLayerWrite,
     askSaveName,
     buildEmbeddedProject,
+    buildProjectForSnapshot: () => {
+      const built = buildCurrentProject();
+      return {
+        project: redactProjectCredentials(excludeHiddenFieldsFromProject(built.project)).project,
+        defaultProjectName: built.defaultProjectName,
+      };
+    },
     setActionError,
   });
 
