@@ -346,7 +346,7 @@ export function isCategoricalProperty(layer: ClassifiableLayer, property: string
   // stops cannot color every row, so such a column is not offered.
   const distinct = new Set<unknown>();
   for (const value of getPropertyValues(layer, property)) {
-    if (typeof value !== "string" && !Number.isFinite(value)) continue;
+    if (categorizedValueLabel(value) === null) continue;
     distinct.add(value);
     if (distinct.size > MAX_CATEGORICAL_VALUES) return false;
   }

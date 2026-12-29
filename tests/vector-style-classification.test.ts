@@ -7,6 +7,7 @@ import {
   createGraduatedStops,
   countCategorizedValues,
   getPropertyValues,
+  isCategoricalProperty,
   MAX_MANUAL_CATEGORIZED_VALUES,
   proportionalSizeBounds,
   valueArrowMaxValue,
@@ -16,12 +17,29 @@ import {
   graduatedSchemeLabelKey,
   MANUAL_CLASSIFICATION_SCHEME,
   normalizeClassificationScheme,
+  normalizeVectorStyleStops,
   regeneratingClassificationScheme,
 } from "../apps/geolibre-desktop/src/components/panels/style-panel/classification-helpers";
 
 const tiledLayer = {};
 
 describe("vector style classification", () => {
+  it("does not count a blank as a category when offering a column", () => {
+    const zones = (values: unknown[]) => ({
+      geojson: { features: values.map((zone) => ({ properties: { zone } })) },
+    });
+    assert.equal(isCategoricalProperty(zones(["A", "  ", ""]), "zone"), false);
+    assert.equal(isCategoricalProperty(zones(["A", "B", " "]), "zone"), true);
+  });
+
+  it("applies one stop per label when a category was typed twice", () => {
+    const stops = ["A", " A", 1, "1", " "].map((value) => ({ value, color: "#2563eb" }));
+    assert.deepEqual(
+      normalizeVectorStyleStops("categorized", stops).map((stop) => stop.value),
+      ["A", 1],
+    );
+  });
+
   it("classifies separately loaded values for a tiled layer", () => {
     const stops = createCategorizedStops(tiledLayer, "Cluster Name", 3, "viridis", "top-values", [
       "South",
