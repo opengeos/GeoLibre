@@ -118,10 +118,8 @@
       ".": "^2.0.2",
       "minimatch": "^11.0.5"
     },
-    "linkedom": {
-      "htmlparser2": {
-        "domutils": "^4.1.2"
-      }
+    "htmlparser2": {
+      "domutils": "^4.1.2"
     },
     "maplibre-gl": "6.23.1",
     "miniflare": {
