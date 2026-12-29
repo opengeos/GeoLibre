@@ -676,7 +676,9 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
  */
 function assertPluginEnginesAndAssistant(source: { engines?: unknown; assistant?: unknown }): void {
   if (source.engines !== undefined && !isPluginEngineList(source.engines)) {
-    throw new Error('Plugin engines must be an array of "maplibre" or "cesium".');
+    throw new Error(
+      'Plugin engines must be an array of "maplibre", "mapbox", "cesium" or "arcgis".',
+    );
   }
   if (source.assistant !== undefined && !isPluginAssistantInfo(source.assistant)) {
     throw new Error(
@@ -702,7 +704,7 @@ async function importExternalPlugin(
   // Declarations present only on the exported plugin object are checked below
   // after module evaluation and before registration or activation.
   assertPluginApiCompatible(bundle.manifest, hostApiVersion);
-  // A bundle the desktop shell reads from disk did not go through
+  // A folder or zip the desktop shell reads did not go through
   // isExternalPluginManifest.
   assertPluginEnginesAndAssistant(bundle.manifest);
   // Plugin code running in the host context can call any Tauri command; saved
