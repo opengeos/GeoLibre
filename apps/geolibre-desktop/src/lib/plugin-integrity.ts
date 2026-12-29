@@ -146,11 +146,22 @@ interface PinRecord {
   version?: string;
   /** Optional plugin id recorded with the pin (for example from a registry install). */
   pluginId?: string;
+  /**
+   * Set on the pin a registry install writes for a URL with no reviewed v2 pin,
+   * and dropped by the first integrity check that completes. The install
+   * is the user's acceptance of the entry, so that check lets an `assistant`
+   * block through, which the announced v1 hash does not cover.
+   */
+  awaitingFirstLoad?: true;
 }
 
-function hasUnreviewedV2ManifestFields(manifest: PluginBundleForHashing["manifest"]): boolean {
+function hasUnreviewedV2ManifestFields(
+  manifest: PluginBundleForHashing["manifest"],
+  options: { ignoreAssistant?: boolean } = {},
+): boolean {
   if (!manifest) return false;
   if (manifest.activeByDefault === true) return true;
+  if (options.ignoreAssistant) return false;
   const assistant = manifest.assistant;
   if (assistant === undefined || assistant === null) return false;
   if (typeof assistant === "string") return assistant.trim().length > 0;
@@ -177,12 +188,13 @@ function readPins(): Record<string, PinRecord> {
         if (typeof value === "string") {
           pins[url] = { hash: value };
         } else if (value && typeof value === "object") {
-          const { hash, version, pluginId } = value as Partial<PinRecord>;
+          const { hash, version, pluginId, awaitingFirstLoad } = value as Partial<PinRecord>;
           if (typeof hash === "string") {
             pins[url] = {
               hash,
               ...(typeof version === "string" ? { version } : {}),
               ...(typeof pluginId === "string" ? { pluginId } : {}),
+              ...(awaitingFirstLoad === true ? { awaitingFirstLoad } : {}),
             };
           }
         }
@@ -220,18 +232,23 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param hash - The bundle hash to trust from now on.
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
+ * @param pluginId - The plugin id the pin belongs to, when known.
+ * @param awaitingFirstLoad - True for a registry install, whose announced hash
+ *   is pinned before the bundle is fetched.
  */
 export function pinPluginBundle(
   url: string,
   hash: string,
   version?: string,
   pluginId?: string,
+  awaitingFirstLoad = false,
 ): void {
   const pins = readPins();
   pins[url] = {
     hash,
     ...(version !== undefined ? { version } : {}),
     ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(awaitingFirstLoad ? { awaitingFirstLoad } : {}),
   };
   writePins(pins);
 }
@@ -301,8 +318,13 @@ export async function verifyPluginBundleIntegrity(
     // registry install pins the entry's announced version before the manifest
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
-    if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
+    if (pin.awaitingFirstLoad || (version !== undefined && pin.version !== version)) {
+      pinPluginBundle(
+        url,
+        currentHash,
+        version ?? pin.version,
+        bundle.manifest?.id ?? pin.pluginId,
+      );
     }
     return { status: "unchanged" };
   }
@@ -310,11 +332,19 @@ export async function verifyPluginBundleIntegrity(
     const legacyHash = await computeLegacyPluginBundleHash(bundle);
     const knownPluginId = pin.pluginId ?? expectedPluginId;
     const idMatches = knownPluginId === undefined || bundle.manifest?.id === knownPluginId;
-    if (pin.hash === legacyHash && idMatches && !hasUnreviewedV2ManifestFields(bundle.manifest)) {
+    if (
+      pin.hash === legacyHash &&
+      idMatches &&
+      !hasUnreviewedV2ManifestFields(bundle.manifest, { ignoreAssistant: pin.awaitingFirstLoad })
+    ) {
       // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
       // unreviewed assistant or activeByDefault declarations (and matches any
       // pinned or expected plugin id). Otherwise report "changed" so the user
       // explicitly reviews and accepts the newly covered v2 manifest fields.
+      // The first load of a registry install is that acceptance: the registry
+      // announces v1 hashes, so holding it back would block every new install
+      // of a plugin with an assistant block (#4403). Turning itself on by
+      // default is not part of it, and stays for the user to review.
       pinPluginBundle(
         url,
         currentHash,
@@ -323,6 +353,16 @@ export async function verifyPluginBundleIntegrity(
       );
       return { status: "unchanged" };
     }
+  }
+  // A first load that does not match uses up the acceptance: a later one that
+  // serves the announced code gets the full check.
+  // Read the pin again: another tab may have upgraded it during the hashing. A
+  // check that started without the mark leaves alone the one of an install made
+  // meanwhile. Between two marked installs of the same hash the mark is dropped,
+  // which at worst holds the plugin back.
+  const latest = readPins()[url];
+  if (pin.awaitingFirstLoad && latest?.awaitingFirstLoad && latest.hash === pin.hash) {
+    pinPluginBundle(url, latest.hash, latest.version, latest.pluginId);
   }
   return {
     status: "changed",

@@ -2921,4 +2921,7 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   verifiable and upgrade silently only when the manifest introduces no
   unreviewed `assistant` or `activeByDefault` declarations and matches any
   pinned plugin ID; otherwise the bundle is held back as `"changed"` for
-  explicit reload approval.
+  explicit reload approval. A registry install that pins an announced `v1`
+  hash, for a URL with no `v2` pin, is the exception: its first load accepts
+  an `assistant` declaration, which that hash does not cover, when the hash
+  and the plugin ID match. `activeByDefault: true` is still held back.
