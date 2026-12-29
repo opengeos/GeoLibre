@@ -86,9 +86,61 @@ def test_dispatch_covers_all_tools() -> None:
 
 def test_status_returns_availability_shape() -> None:
     status = vector_status()
-    assert set(status) == {"available", "message"}
+    assert set(status) == {"available", "message", "engine_version"}
     assert isinstance(status["available"], bool)
     assert isinstance(status["message"], str)
+    # The engine version travels with availability, or is None.
+    if status["available"]:
+        assert isinstance(status["engine_version"], str)
+        assert status["engine_version"].startswith("geopandas ")
+        assert "shapely " in status["engine_version"]
+    else:
+        assert status["engine_version"] is None
+
+
+def test_status_reports_no_version_without_geopandas(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vector_ops, "geopandas_import_error", lambda: "No module named 'geopandas'")
+    status = vector_status()
+    assert status["available"] is False
+    assert status["engine_version"] is None
+
+
+@requires_geopandas
+def test_buffer_500m_point_area_within_tolerance() -> None:
+    """A 500 m point buffer at Jazan (16.9°N).
+
+    GeoPandas buffers in the estimated UTM zone (EPSG:32638), so the planar
+    area measured back in that zone must be within 0.1 % of pi * 500^2 (the
+    64-segment polygon approximation of a circle is 0.16 % short of the true
+    disc, so the check is on the polygon the engine actually produced).
+    """
+    import math
+
+    import geopandas as gpd
+    from shapely.geometry import shape
+
+    point = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "Jazan"},
+                "geometry": {"type": "Point", "coordinates": [42.5511, 16.8892]},
+            }
+        ],
+    }
+    result, messages = _DISPATCH["buffer"](
+        point, None, {"distance": 500, "units": "meters", "side": "outside"}
+    )
+    assert len(result["features"]) == 1
+    assert result["features"][0]["geometry"]["type"] == "Polygon"
+    assert any("Buffered 1 feature" in m for m in messages)
+    polygon = gpd.GeoSeries([shape(result["features"][0]["geometry"])], crs="EPSG:4326")
+    area = float(polygon.to_crs("EPSG:32638").area.iloc[0])
+    # Shapely's default 16 quadrant segments give a 64-gon: area = n/2 r^2 sin(2 pi/n).
+    expected = 32 * 500**2 * math.sin(2 * math.pi / 64)
+    assert abs(area - expected) / expected < 0.001, (area, expected)
+    assert abs(area - math.pi * 500**2) / (math.pi * 500**2) < 0.002
 
 
 def test_run_without_geopandas_raises_503(monkeypatch: pytest.MonkeyPatch) -> None:

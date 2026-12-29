@@ -90,7 +90,10 @@ fixture asserts at the strongest tier the two engines *actually* share:
     pandas numeric semantics are hand-replicated and must match — while its
     dissolved geometry is checked only by `bbox`.
   - **count + type only** — tools whose algorithms differ enough that even the
-    extent diverges: `buffer` (Turf is planar, GeoPandas reprojects to UTM),
+    extent diverges: `buffer` (the client buffers ellipsoidally with JSTS,
+    GeoPandas reprojects to UTM; the two now agree to metres, so a case may
+    assert a `bbox` with a loose `tolerance`, as `buffer-point-500m-jazan` does
+    at 1e-4 degrees),
     `centroids` (vertex-mean vs area centroid), `simplify` (different
     Douglas-Peucker pruning), and `voronoi` (different diagram/clip algorithm).
 

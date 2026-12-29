@@ -239,6 +239,9 @@ export function initBuiltInPluginPolicy(app?: GeoLibreAppAPI): void {
 
 for (const registration of BUILT_IN_PLUGINS) manager.registerLazy(registration);
 
+// The host's own processing providers (vector buffer with provenance) are
+// registered at startup beside the plugin-host initialisers.
+export { registerHostProcessingProviders } from "../lib/processing/vector-buffer-provider";
 reserveBuiltInPluginIds(BUILT_IN_PLUGINS.map(({ metadata }) => metadata.id));
 
 /**

@@ -427,6 +427,7 @@ void Promise.all([
       plugins.initBuiltInPluginPolicy();
       plugins.initGeoLensDefaultUrl();
       plugins.initOverpassEndpoint();
+      plugins.registerHostProcessingProviders();
       return app;
     },
   ),

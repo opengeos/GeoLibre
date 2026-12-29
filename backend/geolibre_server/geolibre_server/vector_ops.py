@@ -79,6 +79,22 @@ def geopandas_import_error() -> Optional[str]:
         return str(exc)
 
 
+def geopandas_engine_version() -> Optional[str]:
+    """Return ``"geopandas X, shapely Y"`` for provenance, or None when unavailable.
+
+    A processing run records the version of the engine that produced it, so a
+    result can be reproduced later. Read lazily so an absent optional extra
+    never fails the status endpoint.
+    """
+    try:
+        gpd = _import_geopandas()
+        import shapely  # noqa: PLC0415 - optional extra, imported on demand
+
+        return f"geopandas {gpd.__version__}, shapely {shapely.__version__}"
+    except Exception:  # noqa: BLE001 - any failure means no version to report
+        return None
+
+
 def _check_size(geojson: Optional[dict], label: str) -> None:
     """Reject payloads with more than ``MAX_FEATURES`` features."""
     if geojson and len(geojson.get("features", [])) > MAX_FEATURES:

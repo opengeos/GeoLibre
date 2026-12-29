@@ -835,6 +835,8 @@ export async function cancelConversionJob(
 export interface VectorStatus {
   available: boolean;
   message: string;
+  /** `"geopandas X, shapely Y"` for provenance, when available. */
+  engine_version?: string | null;
 }
 
 export interface VectorToolRequest {

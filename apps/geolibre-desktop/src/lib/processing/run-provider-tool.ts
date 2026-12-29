@@ -134,10 +134,17 @@ export async function runProviderTool(
       tracker.addOutputLayer(name, layerId);
     }
     tracker.finish("success");
-    if (result.provenance.engine.version) {
-      useAppStore.getState().updateProcessingRun(tracker.id, {
-        engineVersion: result.provenance.engine.version,
-      });
+    // `finish` writes the record from the tracker's own snapshot, so the
+    // engine facts the result reported are applied after it.
+    const reported = result.provenance.engine;
+    const enginePatch = {
+      ...(reported.version ? { engineVersion: reported.version } : {}),
+      // A provider that picks its engine per run (client or sidecar) reports
+      // the one that actually ran, and the history keeps it.
+      ...(reported.id && reported.id !== provider.engine.id ? { engine: reported.id } : {}),
+    };
+    if (Object.keys(enginePatch).length > 0) {
+      useAppStore.getState().updateProcessingRun(tracker.id, enginePatch);
     }
     return { result, layerIds, historyRunId: tracker.id };
   } catch (error) {

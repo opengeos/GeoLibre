@@ -84,11 +84,14 @@ def vector_status():
         return {
             "available": True,
             "message": "Vector runtime (GeoPandas) is available.",
+            # The engine version a provider run records.
+            "engine_version": vector_ops.geopandas_engine_version(),
         }
     logger.info("GeoPandas runtime unavailable: %s", import_error)
     return {
         "available": False,
         "message": "Vector runtime (GeoPandas) is not installed.",
+        "engine_version": None,
     }
 
 
