@@ -1,6 +1,7 @@
 import { hasPathTraversal, type GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
+  findLoadedEntry,
   isAbsoluteLocalPath,
   isLoadedVectorLayer,
   isRestorableVectorPath,
@@ -92,7 +93,7 @@ export function setLayerWatchConfig(
  *
  * A single-layer file (the common case, and every GeoJSON) reloads
  * unconditionally. For a multi-layer file (e.g. a GPX with Waypoints/Tracks/
- * Routes) the entry is matched back to the layer by display name; unlike the
+ * Routes) the entry is matched back to the layer by {@link findLoadedEntry}; unlike the
  * once-on-reopen `restoreLocalFileLayers`, this backs the interactive Reload /
  * Watch actions, which can run *after* the user renamed the layer. Rather than
  * silently swapping in the wrong sub-layer's geometry when the name no longer
@@ -131,13 +132,13 @@ export async function reloadLocalFileLayer(
 
   let match = loaded[0];
   if (loaded.length > 1) {
-    const named = loaded.find((entry) => entry.name === layer.name);
-    if (!named) {
+    const found = findLoadedEntry(loaded, layer);
+    if (!found) {
       throw new Error(
         `Could not match "${layer.name}" to a layer in this file. Renaming a layer from a multi-layer file breaks its link to the source; re-add the file to reload it.`,
       );
     }
-    match = named;
+    match = found;
   }
 
   return { geojson: match.data, featureCount: match.data.features.length };
