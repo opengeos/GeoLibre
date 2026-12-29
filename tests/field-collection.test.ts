@@ -68,6 +68,12 @@ describe("slugifyKey", () => {
     assert.equal(slugifyKey("葛\u{e0100}城"), "葛城");
   });
 
+  it("does not split a word at a zero-width joiner or non-joiner", () => {
+    assert.equal(slugifyKey("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"), "میخواهم");
+    assert.equal(slugifyKey("\u0dc1\u0dca\u200d\u0dbb\u0dd3 ලංකා"), "ශ්රී_ලංකා");
+    assert.equal(slugifyKey("👨\u200d👩\u200d👧 Family"), "family");
+  });
+
   it("falls back to 'field' for empty/symbol-only labels", () => {
     assert.equal(slugifyKey(""), "field");
     assert.equal(slugifyKey("!!!"), "field");

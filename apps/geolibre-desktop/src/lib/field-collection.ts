@@ -206,8 +206,10 @@ export function collectionMetadata(
   };
 }
 
-// Invisible characters that only pick the look of the one before, as in many emoji.
-const VARIATION_SELECTOR_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+// Invisible characters that only change how the ones around them look: variation
+// selectors, as in many emoji, and the zero-width (non-)joiners used inside words
+// in Persian, Sinhala and other scripts.
+const INVISIBLE_RE = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}\u200c\u200d]/gu;
 // A run of digits and letters of any script, each letter with its accents or vowel
 // signs.
 const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
@@ -219,7 +221,7 @@ const KEY_WORD_RE = /(?:\p{L}\p{M}*|\p{Nd})+/gu;
  */
 export function slugifyKey(label: string, taken: Iterable<string> = []): string {
   const text = label
-    .replace(VARIATION_SELECTOR_RE, "")
+    .replace(INVISIBLE_RE, "")
     .normalize("NFD")
     .toLowerCase()
     // The Turkish "İ" lowercases to "i" plus a combining dot, which can come after
