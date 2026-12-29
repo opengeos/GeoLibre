@@ -7,6 +7,7 @@ import {
   type VectorStyleStop,
 } from "@geolibre/core";
 import type { ParseKeys, TFunction } from "i18next";
+import { sampleLayer } from "../../../lib/style-suggestions";
 import {
   chooseGraduatedProperty,
   clampClassCount,
@@ -125,7 +126,10 @@ export function completeCategorizedValueCount(
     layer.metadata.sourceKind !== "maplibre-gl-vector" &&
     (layer.type === "vector-tiles" || layer.type === "pmtiles" || layer.type === "mbtiles");
   if (valuesAreSampled) return 0;
-  const count = countCategorizedValues(loadedValues ?? getPropertyValues(layer, property));
+  const count = countCategorizedValues(
+    loadedValues ?? getPropertyValues(layer, property),
+    MAX_MANUAL_CATEGORIZED_VALUES,
+  );
   return count <= MAX_MANUAL_CATEGORIZED_VALUES ? count : 0;
 }
 
@@ -155,12 +159,19 @@ export function chooseDefaultStyleProperty(
   properties: string[],
   currentProperty: string,
 ): string {
+  // Picking a column reads every column, so read a sample of a layer that is
+  // large enough to keep its features out of the store. The classes themselves
+  // still come from all of its values.
+  const candidates = layer.geojson
+    ? layer
+    : sampleLayer({ datasetId: layer.datasetId, geoarrow: layer.geoarrow });
   if (mode === "graduated") {
     if (currentProperty && isNumericProperty(layer, currentProperty)) {
       return currentProperty;
     }
     return (
-      chooseGraduatedProperty(layer, properties) || (!layer.geojson ? (properties[0] ?? "") : "")
+      chooseGraduatedProperty(candidates, properties) ||
+      (!layer.geojson ? (properties[0] ?? "") : "")
     );
   }
 
@@ -169,7 +180,9 @@ export function chooseDefaultStyleProperty(
       return currentProperty;
     }
     return (
-      properties.find((property) => isCategoricalProperty(layer, property)) ?? properties[0] ?? ""
+      properties.find((property) => isCategoricalProperty(candidates, property)) ??
+      properties[0] ??
+      ""
     );
   }
 
@@ -180,6 +193,7 @@ export function normalizeVectorStyleStops(
   mode: VectorStyleMode,
   stops: VectorStyleStop[],
 ): VectorStyleStop[] {
+  const labels = new Set<string>();
   return stops
     .map((stop) => ({
       value:
@@ -195,7 +209,12 @@ export function normalizeVectorStyleStops(
       if (mode === "graduated") {
         return typeof stop.value === "number" && Number.isFinite(stop.value);
       }
-      return String(stop.value).trim().length > 0;
+      // Categories match by label, and MapLibre rejects a `match` that repeats
+      // one, such as "A" and " A" or 1 and "1".
+      const label = String(stop.value).trim();
+      if (!label || labels.has(label)) return false;
+      labels.add(label);
+      return true;
     });
 }
 
