@@ -37,6 +37,12 @@ import {
 } from "./plugin-activation";
 import { buildSystemPrompt } from "./system-prompt";
 import {
+  frameAssistantTool,
+  frameAssistantTools,
+  layerContextMessage,
+  pluginOwnerLookup,
+} from "./untrusted-content";
+import {
   ConversationPluginTools,
   createLoadPluginToolsTool,
   formatPluginToolCatalog,
@@ -291,10 +297,18 @@ export class AssistantSession {
    * limit, and otherwise are listed in the prompt and loaded on demand.
    */
   private composeAgentInputs(): { tools: Tool[]; systemPrompt: string } {
-    const scope = this.pluginTools.scope(listAssistantToolEntries());
-    const tools = [...scope.active, ...createHostAssistantTools(this.deps)];
+    const entries = listAssistantToolEntries();
+    const scope = this.pluginTools.scope(entries);
+    // Every result the model reads back is framed as untrusted data; plugin
+    // tools are labelled with the plugin that owns them.
+    const tools = [
+      ...frameAssistantTools(scope.active, pluginOwnerLookup(entries)),
+      ...frameAssistantTools(createHostAssistantTools(this.deps)),
+    ];
     if (scope.catalog.length > 0) {
-      tools.push(createLoadPluginToolsTool((names) => this.loadPluginTools(names)));
+      tools.push(
+        frameAssistantTool(createLoadPluginToolsTool((names) => this.loadPluginTools(names))),
+      );
     }
     const host = this.deps.plugins;
     const activatable = host?.listActivatable() ?? [];
@@ -302,8 +316,10 @@ export class AssistantSession {
       // A turned-on plugin's tools are loaded like load_plugin_tools loads
       // deferred ones, so they are callable in the same turn.
       tools.push(
-        createActivatePluginTool(activatable, (id) =>
-          activateAssistantPlugin(host, id, (owner) => this.loadPluginTools([owner])),
+        frameAssistantTool(
+          createActivatePluginTool(activatable, (id) =>
+            activateAssistantPlugin(host, id, (owner) => this.loadPluginTools([owner])),
+          ),
         ),
       );
     }
@@ -319,8 +335,11 @@ export class AssistantSession {
    * the loaded specs reach the model on its next step.
    */
   private loadPluginTools(names: string[]): PluginToolLoadResult {
-    const { tools, result } = this.pluginTools.load(listAssistantToolEntries(), names);
-    if (tools.length > 0) this.agent?.toolRegistry.addOrReplace(tools);
+    const entries = listAssistantToolEntries();
+    const { tools, result } = this.pluginTools.load(entries, names);
+    if (tools.length > 0) {
+      this.agent?.toolRegistry.addOrReplace(frameAssistantTools(tools, pluginOwnerLookup(entries)));
+    }
     return result;
   }
 
@@ -430,11 +449,10 @@ export class AssistantSession {
       if (this.turnCancelled) return;
       // Only prepend the layer context when it changed since the last message, so
       // long conversations don't re-send the full layer list on every turn.
+      // The layer list is data from the user's files (names a file author
+      // chose), so it travels inside the untrusted-data frame.
       const context = describeLayers(useAppStore.getState().layers);
-      const message =
-        context === this.lastContext
-          ? prompt
-          : `Current layers:\n${context}\n\nUser request: ${prompt}`;
+      const message = context === this.lastContext ? prompt : layerContextMessage(context, prompt);
 
       const ollamaConfig =
         this.activeConfig?.provider === "ollama" && this.activeConfig.baseURL
