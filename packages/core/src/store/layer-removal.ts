@@ -42,8 +42,8 @@ export function scrubStorymapLayerRefs(
 }
 
 /**
- * Drop per-pane visibility and style overrides for removed layer ids so stale
- * keys do not accumulate (or serialize) in secondary panes after deletion.
+ * Drop per-pane visibility, style overrides and filters for removed layer ids so
+ * stale keys do not accumulate (or serialize) in secondary panes after deletion.
  */
 export function scrubSecondaryPaneLayerVisibility(
   panes: SecondaryMapView[],
@@ -78,13 +78,16 @@ export function scrubSecondaryPaneLayerVisibility(
         layerStyles = styleEntries.length > 0 ? Object.fromEntries(styleEntries) : undefined;
       }
     }
+    const keptFilters = Object.entries(pane.layerFilters ?? {}).filter(([id]) => !removed.has(id));
+    if (keptFilters.length < Object.keys(pane.layerFilters ?? {}).length) changed = true;
     if (!changed) return pane;
     anyChanged = true;
-    const { layerStyles: _drop, ...rest } = pane;
+    const { layerStyles: _styles, layerFilters: _filters, ...rest } = pane;
     return {
       ...rest,
       layerVisibility: Object.fromEntries(visEntries),
       ...(layerStyles ? { layerStyles } : {}),
+      ...(keptFilters.length > 0 ? { layerFilters: Object.fromEntries(keptFilters) } : {}),
     };
   });
   return anyChanged ? next : panes;

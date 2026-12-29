@@ -21,6 +21,7 @@ import {
   FolderOpen,
   Globe,
   Grid2x2,
+  Grid3x3,
   Images,
   Info,
   Keyboard,
@@ -165,6 +166,7 @@ export interface ToolbarCommandContext {
   /** Open Settings → Interface, where the UI profiles live. */
   onSimplifyInterface: () => void;
   setSetViewOpen: SetOpen;
+  setSmallMultiplesOpen: SetOpen;
   setShortcutsOpen: SetOpen;
   setAboutOpen: SetOpen;
   setManagePluginsOpen: SetOpen;
@@ -239,6 +241,7 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
     setGpsTrackingOpen,
     onSimplifyInterface,
     setSetViewOpen,
+    setSmallMultiplesOpen,
     setShortcutsOpen,
     setAboutOpen,
     setManagePluginsOpen,
@@ -914,6 +917,14 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
         "set view go to coordinates center zoom pitch bearing camera location longitude latitude",
       icon: Crosshair,
       run: () => setSetViewOpen(true),
+    },
+    {
+      id: "view.small-multiples",
+      title: t("toolbar.command.smallMultiples"),
+      group: t("toolbar.commandGroup.view"),
+      keywords: "small multiples split view grid facet panel compare category year month",
+      icon: Grid3x3,
+      run: () => setSmallMultiplesOpen(true),
     },
     {
       id: "view.comments",

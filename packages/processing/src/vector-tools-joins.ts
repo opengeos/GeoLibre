@@ -7,6 +7,7 @@ import { featureCollection } from "@turf/helpers";
 import type { Feature, GeoJsonProperties, Polygon, MultiPolygon } from "geojson";
 import { horizontalBbox, layerJoinKey } from "@geolibre/core/worker-safe";
 import { geodesicRingArea } from "@geolibre/core/geodesic";
+import type { ShapeCache } from "./contains";
 import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
@@ -38,9 +39,14 @@ const SPATIAL_JOIN_HOW: SpatialJoinHow[] = ["inner", "left"];
  * (a pair that can't be evaluated simply doesn't match); the complement
  * (`disjoint`) must instead distinguish "no match" from "couldn't evaluate".
  */
-function matchesPredicate(input: Feature, join: Feature, predicate: SpatialPredicate): boolean {
+function matchesPredicate(
+  input: Feature,
+  join: Feature,
+  predicate: SpatialPredicate,
+  cache: ShapeCache,
+): boolean {
   try {
-    return rawPredicate(input, join, predicate);
+    return rawPredicate(input, join, predicate, cache);
   } catch {
     return false;
   }
@@ -210,6 +216,7 @@ export const spatialJoinTool: ProcessingAlgorithm = {
     joinTree.finish();
 
     const results: Feature[] = [];
+    const shapes: ShapeCache = new WeakMap();
     const progress = createFeatureProgressReporter(ctx, inputFeatures.length, "Spatial join");
     for (let idx = 0; idx < inputFeatures.length; idx += 1) {
       const feature = inputFeatures[idx];
@@ -232,10 +239,13 @@ export const spatialJoinTool: ProcessingAlgorithm = {
       const matches: Feature[] = [];
       for (const candIdx of candidateIndices) {
         const j = joinFeatures[candIdx];
-        if (matchesPredicate(feature, j, predicate as SpatialPredicate)) {
+        if (matchesPredicate(feature, j, predicate as SpatialPredicate, shapes)) {
           matches.push(j);
         }
       }
+      // Only the join side is tested again. Keeping every input would take
+      // hundreds of megabytes for a large point layer.
+      shapes.delete(feature.geometry);
       if (!matches.length) {
         // Left join keeps unmatched input features; inner join drops them,
         // mirroring gpd.sjoin(how=...). Null-fill the join columns so the

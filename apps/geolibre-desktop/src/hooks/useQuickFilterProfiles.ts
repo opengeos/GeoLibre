@@ -1,4 +1,5 @@
 import {
+  getGeoArrowFeatureProperties,
   getLayerFeatureCount,
   resolveLayerGeoArrow,
   sampleGeoArrowFeatures,
@@ -72,6 +73,7 @@ export interface QuickFilterProfiles {
   /**
    * Set when a layer has more local features than the profile reads, so the
    * value counts and extents describe only the first `inspected` of `total`.
+   * Never set for a hook that was asked to read every feature.
    */
   partialSample?: { inspected: number; total: number };
   /**
@@ -87,6 +89,11 @@ export interface UseQuickFilterProfilesOptions {
    * default: the viewer only renders the filters a project already has.
    */
   listFields?: boolean;
+  /**
+   * Read every local feature, for a caller that needs all of a field's values,
+   * rather than the first {@link QUICK_FILTER_PROFILE_LIMIT}.
+   */
+  everyFeature?: boolean;
 }
 
 const NO_FIELDS: string[] = [];
@@ -117,14 +124,15 @@ const featureProperties: PropertiesOf = (feature) =>
  *   before attaching its `idle` listener and never retry, leaving a tile-backed
  *   layer stuck on "no features loaded". Mirrors
  *   {@link useVectorTileGeometryBackfill}, which closes the same race.
- * @param options - Whether to list the layer's field names as well.
+ * @param options - Whether to list the layer's field names as well, and whether
+ *   to read every feature of a large layer.
  * @returns The field profiles and where they came from.
  */
 export function useQuickFilterProfiles(
   layer: GeoLibreLayer | null | undefined,
   mapControllerRef: RefObject<MapEngine | null>,
   mapReadyGeneration = 0,
-  { listFields = false }: UseQuickFilterProfilesOptions = {},
+  { listFields = false, everyFeature = false }: UseQuickFilterProfilesOptions = {},
 ): QuickFilterProfiles {
   const localTotalCount = getLayerFeatureCount(layer ?? undefined);
   const hasLocalFeatures = localTotalCount > 0;
@@ -137,12 +145,16 @@ export function useQuickFilterProfiles(
         : undefined,
     [layerGeojson, layer?.datasetId, layer?.geoarrow],
   );
-  const features = useMemo(() => {
+  const localRecords = useMemo<readonly unknown[] | undefined>(() => {
     if (!needsProfileScan) return undefined;
+    // Row numbers rather than features, so that nothing of a layer kept outside
+    // the store has to be turned into features. As an array of their own they
+    // also keep these profiles apart from the sampled ones in the cache.
+    if (everyFeature) return Array.from({ length: localTotalCount }, (_, row) => row);
     if (layerGeojson) return layerGeojson.features;
     if (!geoArrowBatch) return undefined;
-    return sampleGeoArrowFeatures(geoArrowBatch, QUICK_FILTER_PROFILE_LIMIT).features as Feature[];
-  }, [layerGeojson, geoArrowBatch, needsProfileScan]);
+    return sampleGeoArrowFeatures(geoArrowBatch, QUICK_FILTER_PROFILE_LIMIT).features;
+  }, [everyFeature, layerGeojson, geoArrowBatch, localTotalCount, needsProfileScan]);
   const tileBacked = !hasLocalFeatures && !!layer && isVectorTileLayer(layer);
 
   const [tileRecords, setTileRecords] = useState<Record<string, unknown>[]>([]);
@@ -206,16 +218,24 @@ export function useQuickFilterProfiles(
   const source: readonly unknown[] | null = !layerId
     ? null
     : hasLocalFeatures
-      ? (features ?? null)
+      ? (localRecords ?? null)
       : tileRecords.length > 0
         ? tileRecords
         : null;
   // Sampled tile records are already property bags; local features are not.
-  const properties = hasLocalFeatures ? featureProperties : undefined;
+  const properties = useMemo<PropertiesOf | undefined>(() => {
+    if (!hasLocalFeatures) return undefined;
+    if (!everyFeature) return featureProperties;
+    return (row) =>
+      geoArrowBatch
+        ? getGeoArrowFeatureProperties(geoArrowBatch, row as number)
+        : featureProperties(layerGeojson?.features[row as number]);
+  }, [everyFeature, geoArrowBatch, hasLocalFeatures, layerGeojson]);
+  const sampleLimit = everyFeature ? Number.POSITIVE_INFINITY : QUICK_FILTER_PROFILE_LIMIT;
   // What the committed render scans, for the callbacks below. Written in a
   // layout effect rather than during render so a discarded render cannot leave
   // them pointing at a source that was never committed.
-  const sourceRef = useRef({ layerId, source, properties });
+  const sourceRef = useRef({ layerId, source, properties, sampleLimit });
   // Whether the committed render is still waiting on the cache.
   const pendingRef = useRef(false);
 
@@ -232,7 +252,7 @@ export function useQuickFilterProfiles(
         // caller that does not.
         const pickedLayerId = sourceRef.current.layerId;
         const attempt = (): void => {
-          const { source: current, properties: propertiesOf } = sourceRef.current;
+          const { source: current, properties: propertiesOf, sampleLimit } = sourceRef.current;
           if (!current || sourceRef.current.layerId !== pickedLayerId) {
             resolve(undefined);
             return;
@@ -242,6 +262,7 @@ export function useQuickFilterProfiles(
             { fields: [field] },
             {
               properties: propertiesOf,
+              sampleLimit,
               onDone: () => {
                 // The features were replaced while a sliced scan was running:
                 // the profile describes data the layer no longer has, so read
@@ -288,8 +309,8 @@ export function useQuickFilterProfiles(
       profileField,
       sampledFromViewport: tileBacked,
       partialSample:
-        hasLocalFeatures && localTotalCount > QUICK_FILTER_PROFILE_LIMIT
-          ? { inspected: QUICK_FILTER_PROFILE_LIMIT, total: localTotalCount }
+        hasLocalFeatures && localTotalCount > sampleLimit
+          ? { inspected: sampleLimit, total: localTotalCount }
           : undefined,
       empty: !source || (listFields && !!names && fields.length === 0),
     };
@@ -300,6 +321,7 @@ export function useQuickFilterProfiles(
     listFields,
     localTotalCount,
     profileField,
+    sampleLimit,
     source,
     tileBacked,
     wantedKey,
@@ -309,7 +331,7 @@ export function useQuickFilterProfiles(
   // step with the committed render before the scanning effect below reads them.
   const pending = result.fieldsLoading || result.loadingFields.size > 0;
   useLayoutEffect(() => {
-    sourceRef.current = { layerId, source, properties };
+    sourceRef.current = { layerId, source, properties, sampleLimit };
     pendingRef.current = pending;
   });
 
@@ -329,9 +351,10 @@ export function useQuickFilterProfiles(
     }
     return ensureQuickFilterProfiles(source, request, {
       properties,
+      sampleLimit,
       onDone: bumpCacheVersion,
     });
-  }, [listFields, properties, source, wantedKey]);
+  }, [listFields, properties, sampleLimit, source, wantedKey]);
 
   return result;
 }

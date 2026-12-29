@@ -1,0 +1,222 @@
+{
+  "name": "select-by-location-within-hole",
+  "tool": "select-by-location",
+  "description": "Lines and polygons within a polygon with a hole: what fills, surrounds or crosses the hole is not within it, and neither is a line on its edge.",
+  "input": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "river of two parts"
+        },
+        "geometry": {
+          "type": "MultiLineString",
+          "coordinates": [
+            [
+              [1, 1],
+              [3, 2]
+            ],
+            [
+              [3, 2],
+              [3, 6]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "river that leaves"
+        },
+        "geometry": {
+          "type": "MultiLineString",
+          "coordinates": [
+            [
+              [1, 1],
+              [3, 2]
+            ],
+            [
+              [9, 7],
+              [11, 7]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "river across the enclave"
+        },
+        "geometry": {
+          "type": "LineString",
+          "coordinates": [
+            [3, 4],
+            [7, 4]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "road on the border"
+        },
+        "geometry": {
+          "type": "LineString",
+          "coordinates": [
+            [1, 0],
+            [9, 0]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "enclave"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [4, 3],
+              [6, 3],
+              [6, 5],
+              [4, 5],
+              [4, 3]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "district around the enclave"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [3, 2],
+              [7, 2],
+              [7, 6],
+              [3, 6],
+              [3, 2]
+            ]
+          ]
+        }
+      },
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "district beside the enclave"
+        },
+        "geometry": {
+          "type": "MultiPolygon",
+          "coordinates": [
+            [
+              [
+                [6, 2],
+                [8, 2],
+                [8, 6],
+                [6, 6],
+                [6, 2]
+              ]
+            ],
+            [
+              [
+                [1, 1],
+                [2, 1],
+                [2, 2],
+                [1, 2],
+                [1, 1]
+              ]
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "overlay": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": {
+          "name": "country"
+        },
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [0, 0],
+              [10, 0],
+              [10, 8],
+              [0, 8],
+              [0, 0]
+            ],
+            [
+              [4, 3],
+              [6, 3],
+              [6, 5],
+              [4, 5],
+              [4, 3]
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  "parameters": {
+    "predicate": "within"
+  },
+  "expect": {
+    "featureCount": 2,
+    "geometry": [
+      {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [1, 1],
+            [3, 2]
+          ],
+          [
+            [3, 2],
+            [3, 6]
+          ]
+        ]
+      },
+      {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [6, 2],
+              [8, 2],
+              [8, 6],
+              [6, 6],
+              [6, 2]
+            ]
+          ],
+          [
+            [
+              [1, 1],
+              [2, 1],
+              [2, 2],
+              [1, 2],
+              [1, 1]
+            ]
+          ]
+        ]
+      }
+    ],
+    "properties": [
+      {
+        "name": "river of two parts"
+      },
+      {
+        "name": "district beside the enclave"
+      }
+    ],
+    "tolerance": 1e-9
+  }
+}

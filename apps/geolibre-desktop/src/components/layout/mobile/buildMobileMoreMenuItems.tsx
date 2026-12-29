@@ -70,6 +70,7 @@ export interface BuildMobileMoreMenuOptions {
   onResetNorth: () => void;
   onResetPitch: () => void;
   onResetPitchBearing: () => void;
+  onOpenSmallMultiples: () => void;
   onOpenProcessing: () => void;
   onOpenManagePlugins: () => void;
   onOpenSettings: () => void;
@@ -107,6 +108,7 @@ export function buildMobileMoreMenuItems({
   onResetNorth,
   onResetPitch,
   onResetPitchBearing,
+  onOpenSmallMultiples,
   onOpenProcessing,
   onOpenManagePlugins,
   onOpenSettings,
@@ -218,13 +220,21 @@ export function buildMobileMoreMenuItems({
       id: "view-split",
       label: t("toolbar.item.splitView"),
       icon: <LayoutGrid className="h-4 w-4" />,
-      items: SPLIT_VIEW_PRESETS.map((preset) => ({
-        kind: "action" as const,
-        id: `split-${preset.rows}x${preset.cols}`,
-        label: t(preset.labelKey),
-        active: gridKey === `${preset.rows}x${preset.cols}`,
-        onSelect: () => setMapGrid(preset.rows, preset.cols),
-      })),
+      items: [
+        ...SPLIT_VIEW_PRESETS.map((preset) => ({
+          kind: "action" as const,
+          id: `split-${preset.rows}x${preset.cols}`,
+          label: t(preset.labelKey),
+          active: gridKey === `${preset.rows}x${preset.cols}`,
+          onSelect: () => setMapGrid(preset.rows, preset.cols),
+        })),
+        {
+          kind: "action",
+          id: "small-multiples",
+          label: t("toolbar.item.smallMultiples"),
+          onSelect: onOpenSmallMultiples,
+        },
+      ],
     });
   }
   if (showViewItem("view.colorVision")) {

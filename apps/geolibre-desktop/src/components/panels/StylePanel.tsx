@@ -39,6 +39,7 @@ import {
   isRasterPaintLayer,
   supportsExtrusionControls,
   supportsPointRendererFor,
+  supportsQuickFilters,
 } from "./style-panel/layer-capabilities";
 import { LayerOrderControl } from "./style-panel/LayerOrderControl";
 import { NoPaintControlsStylePanel } from "./style-panel/NoPaintControlsStylePanel";
@@ -296,28 +297,7 @@ export function StylePanel({
     (isRasterPaintLayer(layer.type) || isRasterTileLayer || isDeckRasterLayer);
   const hasTextMarkerControls =
     (layer.type === "geojson" || layer.type === "streaming") && hasTextMarkerFeatures(layer);
-  // Quick filters compile to the per-feature MapLibre filter layer sync already
-  // applies, so they are offered exactly where that filter reaches: the layer
-  // types `withFeatureFilters` covers, plus any layer whose control registered
-  // native MapLibre layers for `applyExternalNativeFeatureFilters` to narrow
-  // (Add Vector Layer, vector PMTiles, and the plugin-painted vectors —
-  // filtering is independent of who owns the paint).
-  //
-  // Deliberately *not* keyed off `hasVectorPaintControls`: that set excludes
-  // plugin-painted layers, which do accept a filter, and includes deck.gl
-  // layers, which are MapLibre custom layers and accept none — offering a
-  // control there would be a control that quietly does nothing.
-  const hasQuickFilterControls =
-    // The deck.gl guard is outermost: a deck-rendered layer keeps its original
-    // `type` (a deck GeoJSON layer is still `"geojson"`), so testing the type
-    // first would let it through even though a custom layer accepts no filter.
-    !hasExternalDeckLayer(layer) &&
-    !isNativeDocumentScene &&
-    (layer.type === "geojson" ||
-      layer.type === "streaming" ||
-      layer.type === "vector-tiles" ||
-      layer.type === "mbtiles" ||
-      hasExternalNativeLayers(layer));
+  const hasQuickFilterControls = supportsQuickFilters(layer);
   // isPointOnly is memoized above the early returns to keep hook order stable.
   const supportsPointRenderer = supportsPointRendererFor(layer, isPointOnly);
   // The "Sketches" layer mixes geometry types under one style, so "Circle
