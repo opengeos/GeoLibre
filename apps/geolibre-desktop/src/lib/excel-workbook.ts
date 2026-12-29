@@ -15,10 +15,21 @@ const DAYS_TO_1904 = 1462;
 const DAYS_END = 2_958_466;
 
 /**
- * Whether an Excel number format shows a time, a date, or both. An `m` next to
- * hours or seconds stands for minutes, any other one for the month.
+ * The part of a number format that applies to dates. A format can hold more
+ * parts for negative numbers, zero and text, such as `h:mm;yyyy-mm-dd`. One that
+ * picks its parts by conditions (`[<1]h:mm;d/m/yy`) is returned whole.
  */
-function dateFormatParts(format: string): { date: boolean; time: boolean } {
+function mainSection(format: string): string {
+  if (/\[[<>=]/.test(format)) return format;
+  return /^(?:"[^"]*"|\\.|[^;"\\])*/.exec(format)?.[0] || format;
+}
+
+/**
+ * Whether an Excel number format shows a time, a date, or both. An `m` next to
+ * hours or seconds stands for minutes, any other one for the month. `dayOnly`
+ * marks a format without a year, a month or a weekday, such as `d "days" h:mm`.
+ */
+function dateFormatParts(format: string): { date: boolean; time: boolean; dayOnly: boolean } {
   const codes = format
     .replace(/"[^"]*"|\\.|[_*]./g, "")
     // `[h]` counts the hours past 24. Other brackets hold a color or a locale.
@@ -26,7 +37,11 @@ function dateFormatParts(format: string): { date: boolean; time: boolean } {
     .replace(/\[[^\]]*\]|AM\/PM|A\/P/gi, "")
     .replace(/h[^a-z]*m+|m+[^a-z]*s/gi, "h");
   const time = /[hs]/i.test(codes);
-  return { date: !time || /[ymd]/i.test(codes), time };
+  return {
+    date: !time || /[ymd]/i.test(codes),
+    time,
+    dayOnly: !/[ymeg]|d{3}/i.test(codes),
+  };
 }
 
 /**
@@ -48,10 +63,19 @@ function dateCellText(
   date1904: boolean,
 ): string {
   const days = date1904 ? serial + DAYS_TO_1904 : serial;
-  const { date, time } = dateFormatParts(format);
+  const { date, time, dayOnly } = dateFormatParts(format);
   // Day 0 is no date, it is what a formula shows for an empty cell.
-  if (days >= DAYS_END || days < (date ? 1 : 0)) return shown || String(serial);
+  const lowest = date && !date1904 ? 1 : 0;
+  if (days >= DAYS_END || serial < lowest) return shown || String(serial);
   if (!date && shown) return shown;
+  // A small number that shows no more than its day is a duration: `1d 12h`.
+  if (dayOnly && serial < 32 && shown) return shown;
+  if (!date && /\[h+\]/i.test(format)) {
+    // Hours past 24, in a format that SheetJS can't use (`[h].mm`).
+    const seconds = Math.round(serial * 86_400);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${Math.floor(seconds / 3600)}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+  }
   // Excel counts a 29 February 1900, so the days before it start one day later.
   const start = Date.UTC(1899, 11, days < 60 ? 31 : 30);
   const iso = new Date(start + Math.round(days * DAY_MS)).toISOString();
@@ -69,7 +93,7 @@ function dateCellText(
  * @param dateText - The text for a date's number, number format and formatted text.
  */
 function writeDates(
-  { SSF, utils }: typeof import("@e965/xlsx"),
+  xlsx: typeof import("@e965/xlsx"),
   worksheet: WorkSheet,
   dateText: (serial: number, format: string, shown: string | undefined) => string,
 ): void {
@@ -78,13 +102,16 @@ function writeDates(
   // shows, so a column of a monthly table is still called `Jan-24`.
   let headerRow = Number.POSITIVE_INFINITY;
   for (const address of addresses) {
-    if (worksheet[address].v == null) continue;
-    headerRow = Math.min(headerRow, utils.decode_cell(address).r);
+    const value = worksheet[address].v;
+    if (value == null || (typeof value === "string" && !value.trim())) continue;
+    headerRow = Math.min(headerRow, xlsx.utils.decode_cell(address).r);
   }
   for (const address of addresses) {
-    const { t: type, v: serial, w: shown, z: format } = worksheet[address];
-    if (type !== "n" || typeof format !== "string" || !SSF.is_date(format)) continue;
-    const isName = utils.decode_cell(address).r === headerRow;
+    const { t: type, v: serial, w: shown, z } = worksheet[address];
+    if (type !== "n" || typeof z !== "string") continue;
+    const format = mainSection(z);
+    if (!xlsx.SSF.is_date(format)) continue;
+    const isName = xlsx.utils.decode_cell(address).r === headerRow;
     const text = isName && shown ? shown : dateText(serial, format, shown);
     worksheet[address] = { t: "s", v: text, w: text };
   }

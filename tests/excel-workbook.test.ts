@@ -74,6 +74,15 @@ for (const bookType of ["xls", "xlsx"] as const) {
       [0.75, "[$-F400]h:mm:ss\\ AM/PM", "6:00:00 PM"],
       [5 / 1440, "mm:ss", "05:00"],
       [1.5, "[h]:mm:ss", "36:00:00"],
+      [1.5, 'd"d" h"h"', "1d 12h"],
+      [3, 'd\\ "days"', "3 days"],
+      [1.5, "[h].mm", "36:00:00"],
+      // Only the first part of a format is for positive numbers.
+      [1.75, "h:mm;yyyy-mm-dd", "18:00"],
+      [12.5, "0.0;yyyy-mm-dd", "12.5"],
+      // The same format on a real date still gives the date.
+      [evening, "d", "2024-03-05"],
+      [1.5, "ddd", "1900-01-01"],
       // And these are plain numbers.
       [45356, "General", "45356"],
       [12.5, '0\\ "days"', "12.5"],
@@ -92,8 +101,8 @@ for (const bookType of ["xls", "xlsx"] as const) {
   });
 
   test(`counts the days of ${bookType} workbooks that start in 1904`, async () => {
-    const sheet = XLSX.utils.aoa_to_sheet([["surveyed"], [43894]]);
-    sheet.A2.z = "m/d/yy";
+    const sheet = XLSX.utils.aoa_to_sheet([["surveyed"], [43894], [0], [-1]]);
+    for (const address of ["A2", "A3", "A4"]) sheet[address].z = "m/d/yy";
     const workbook = XLSX.utils.book_new(sheet, "Dates");
     workbook.Workbook = { WBProps: { date1904: true } };
 
@@ -101,7 +110,10 @@ for (const bookType of ["xls", "xlsx"] as const) {
       XLSX.write(workbook, { bookType, type: "array" }),
     );
 
-    assert.equal(worksheet?.toCsv(), "surveyed\n2024-03-05");
+    const [name, date, first, before] = worksheet?.toCsv().split("\n") ?? [];
+    assert.deepEqual([name, date, first], ["surveyed", "2024-03-05", "1904-01-01"]);
+    // No date comes before the first day.
+    assert.doesNotMatch(before, /^\d{4}-/);
   });
 }
 
@@ -119,6 +131,17 @@ test("keeps column names that are dates as Excel shows them", async () => {
   );
 
   assert.equal(worksheet?.toCsv(), "station,Jan-24,Feb-24\nAlpha,12.5,8");
+});
+
+test("skips a blank first row when looking for the column names", async () => {
+  const sheet = XLSX.utils.aoa_to_sheet([[" "], [45292], ["Alpha"]]);
+  sheet.A2.z = "mmm-yy";
+
+  const [worksheet] = await readExcelWorksheets(
+    XLSX.write(XLSX.utils.book_new(sheet, "Rain"), { bookType: "xlsx", type: "array" }),
+  );
+
+  assert.deepEqual(worksheet?.toCsv().trim().split("\n"), ["Jan-24", "Alpha"]);
 });
 
 test("keeps the dates of an HTML table saved as .xls as they are written", async () => {
