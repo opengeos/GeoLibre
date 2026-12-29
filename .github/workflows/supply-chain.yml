@@ -1,0 +1,151 @@
+name: Supply chain
+
+# A software bill of materials for every locked ecosystem, and dependency
+# audits that BLOCK (ci.yml keeps its non-blocking pip-audit). Everything reads
+# the lockfiles only: no install of the dependency tree is needed to list or
+# audit it.
+#
+# The allowlists are scripts/audit-check.mjs (npm, upstream) and
+# scripts/audit-allowlist.json (pip, cargo; reason + expiry).
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  release:
+    types: [published]
+  schedule:
+    # Advisory databases change without a commit: re-run the audits weekly.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      # Lockfiles only: no `npm ci`, nothing executes from node_modules.
+      - name: Generate the SBOMs
+        run: node scripts/sbom.mjs
+      - name: Check the SBOMs parse and cover every ecosystem
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const index = JSON.parse(fs.readFileSync("dist/sbom/index.json", "utf8"));
+            for (const f of index.files) {
+              if (f.file.endsWith(".cdx.json")) {
+                const doc = JSON.parse(fs.readFileSync(`dist/sbom/${f.file}`, "utf8"));
+                if (doc.bomFormat !== "CycloneDX" || doc.components.length === 0) throw new Error(f.file);
+              }
+              console.log(f.file, f.components);
+            }
+            if (index.files.length !== 4) throw new Error("expected npm, pypi, cargo SBOMs and the pinned requirements");
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: geolibre-sbom-${{ github.sha }}
+          path: dist/sbom/
+          if-no-files-found: error
+          retention-days: 90
+
+  publish-sbom:
+    # Attach the SBOMs to the GitHub release so each shipped version carries
+    # its bill of materials.
+    name: Attach SBOM to release
+    if: github.event_name == 'release'
+    needs: sbom
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: geolibre-sbom-${{ github.sha }}
+          path: sbom
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd sbom
+          for f in *.cdx.json index.json; do cp "$f" "geolibre-${TAG}-${f}"; done
+          gh release upload "$TAG" geolibre-${TAG}-*.json --repo "$GITHUB_REPOSITORY" --clobber
+
+  npm-audit:
+    name: npm audit (blocking)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      # Reads package-lock.json and asks the registry; high/critical fail,
+      # except the documented, unpatchable, unreachable entries in ALLOWLIST.
+      - name: Audit production npm dependencies
+        run: node scripts/supply-chain-audit.mjs --only npm
+
+  pip-audit:
+    name: pip-audit (blocking)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: python -m pip install --quiet pip-audit
+      # The sidecar's uv.lock is exported as fully pinned requirements and
+      # audited with --no-deps --strict: what ships is what is checked, and a
+      # package the advisory service cannot answer for fails instead of skipping.
+      - name: Audit the sidecar lock
+        run: node scripts/supply-chain-audit.mjs --only pip
+
+  cargo-audit:
+    name: cargo audit (blocking)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-all-crates: true
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit the desktop Cargo.lock
+        run: node scripts/supply-chain-audit.mjs --only cargo
+
+  supply-chain-passed:
+    name: Supply chain passed
+    if: always()
+    needs: [sbom, npm-audit, pip-audit, cargo-audit]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any gate failed or was skipped
+        run: |
+          echo '${{ toJSON(needs) }}'
+          if echo '${{ toJSON(needs) }}' | grep -Eq '"result": "(failure|cancelled|skipped)"'; then exit 1; fi
