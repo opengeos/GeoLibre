@@ -357,7 +357,9 @@ export async function verifyPluginBundleIntegrity(
   // A first load that does not match uses up the acceptance: a later one that
   // serves the announced code gets the full check.
   // Read the pin again: another tab may have upgraded it during the hashing. A
-  // mark this check did not start from belongs to an install made meanwhile.
+  // check that started without the mark leaves alone the one of an install made
+  // meanwhile. Between two marked installs of the same hash the mark is dropped,
+  // which at worst holds the plugin back.
   const latest = readPins()[url];
   if (pin.awaitingFirstLoad && latest?.awaitingFirstLoad && latest.hash === pin.hash) {
     pinPluginBundle(url, latest.hash, latest.version, latest.pluginId);
