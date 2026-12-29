@@ -201,14 +201,16 @@ export async function readLocalVectorFeatures(
   const features = new Map<string, FeatureCollection>();
   for (const layer of layers) {
     // One layer per file is the common case; for a multi-layer file match the
-    // entry the layer came from, then fall back to the first one.
+    // entry the layer came from, then fall back to the first one of its name,
+    // then to the first one.
     const match = findLoadedEntry(loaded, layer);
     if (!match && loaded.length > 1) {
       console.warn(
-        `[GeoLibre] Could not match layer "${layer.name}" to a layer in "${path}" by name; using the first. (Renaming a multi-layer file's layers can break this match.)`,
+        `[GeoLibre] Could not match layer "${layer.name}" to one layer in "${path}"; using the first of that name, or else the first. (Editing the file or renaming its layers can break this match.)`,
       );
     }
-    features.set(layer.id, (match ?? loaded[0]).data);
+    const guess = loaded.find((entry) => entry.name === layer.name) ?? loaded[0];
+    features.set(layer.id, (match ?? guess).data);
   }
   return features;
 }

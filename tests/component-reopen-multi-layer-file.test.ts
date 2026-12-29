@@ -152,6 +152,42 @@ describe("a layer of a multi-layer file", () => {
     assert.deepEqual(geojson, untimed.geojson);
   });
 
+  it("does not reload from another layer of its name when its folder is gone", async () => {
+    const path = "/data/moved.kml";
+    const roads = wells(50).replace("Wells", "Roads");
+    files[path] = kml(folder("North", wells(0)) + folder("South", wells(100)));
+    await importFile(path);
+    const south = layers().find((_, index) => contents()[index][1]?.[0] === 100);
+    assert.equal(south?.name, "Wells");
+
+    // Two layers have its name, and neither is in its folder.
+    files[path] = kml(folder("Up", wells(0)) + folder("Down", wells(100)) + roads);
+    await assert.rejects(reloadLocalFileLayer(south), /Could not match "Wells"/);
+    // A reopened layer has no features to keep, so it still gets one of its name.
+    await saveAndReopen();
+    assert.deepEqual(
+      contents().map(([, first]) => first?.[0]),
+      [100, 100],
+    );
+
+    // With one of that name left, the folder may be renamed.
+    files[path] = kml(folder("Down", wells(100)) + roads);
+    const { geojson } = await reloadLocalFileLayer(south);
+    assert.deepEqual(geojson, south.geojson);
+  });
+
+  it("is found by its name in a project saved without keys", async () => {
+    await importFile("/data/hike.gpx");
+    const imported = contents();
+    for (const { id, metadata } of layers()) {
+      assert.ok(metadata.sourceEntry);
+      useAppStore.getState().updateLayer(id, { metadata: { ...metadata, sourceEntry: undefined } });
+    }
+    await saveAndReopen();
+    assert.ok(layers().every((layer) => !layer.metadata.sourceEntry));
+    assert.deepEqual(contents(), imported);
+  });
+
   it("tells placemarks of one name apart by their id", async () => {
     const path = "/data/ids.kml";
     const photo = (id: string, x: number, day: number) =>

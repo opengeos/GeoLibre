@@ -174,21 +174,23 @@ export function isLoadedModel(layer: LoadedLayer): layer is LoadedModel {
 /**
  * Find the entry of a re-read multi-layer file that a layer was imported from:
  * by its saved `metadata.sourceEntry`, or by display name for a layer saved
- * without one.
+ * without one. A saved key that matches nothing means the file has changed: the
+ * name then only counts when a single entry has it.
  *
  * @param loaded - The file's vector layers, as just read.
  * @param layer - The layer to find.
- * @returns The matching entry, or undefined when neither matches.
+ * @returns The matching entry, or undefined when there is none or no telling which.
  */
 export function findLoadedEntry(
   loaded: LoadedVectorLayer[],
   layer: Pick<GeoLibreLayer, "name" | "metadata">,
 ): LoadedVectorLayer | undefined {
   const entryKey = layer.metadata?.sourceEntry;
+  const named = loaded.filter((entry) => entry.name === layer.name);
+  if (typeof entryKey !== "string") return named[0];
   return (
-    (typeof entryKey === "string"
-      ? loaded.find((entry) => entry.sourceEntry === entryKey)
-      : undefined) ?? loaded.find((entry) => entry.name === layer.name)
+    loaded.find((entry) => entry.sourceEntry === entryKey) ??
+    (named.length === 1 ? named[0] : undefined)
   );
 }
 
