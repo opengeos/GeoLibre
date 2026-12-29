@@ -29,10 +29,11 @@
 
 /* Persian (fa) is the one locale that needs a second webfont: Plex has no
    Arabic-script coverage, so without this the UI falls back to whatever the
-   system happens to ship. Only the *arabic* subset is loaded — Vazirmatn also
-   publishes latin, latin-ext and extra, but Plex covers those (64 KB), and the
-   service worker precaches every emitted asset, so an unused subset is weight
-   every user downloads on SW install rather than a lazy per-glyph fetch.
+   system happens to ship. Only the *arabic* subset is loaded. Vazirmatn also
+   publishes latin, latin-ext and extra, but Plex has all but a few rare
+   characters of those, and they add 64 KB. The service worker precaches every
+   emitted asset, so an unused subset is weight every user downloads on SW
+   install rather than a lazy per-glyph fetch.
 
    Written out by hand rather than imported from main.tsx because fontsource
    ships no subset-scoped entry point: both index.css and wght.css declare all
@@ -42,7 +43,8 @@
    specifier in a url() that Tailwind passes through is rewritten normally.
 
    unicode-range is copied verbatim from the package's wght.css; keep it in sync
-   if @fontsource-variable/vazirmatn is bumped and the subset boundaries move. */
+   when @fontsource-variable/vazirmatn is bumped (tests/upstream-contracts.test.ts
+   compares the two). */
 @font-face {
   font-family: "Vazirmatn Variable";
   font-style: normal;
