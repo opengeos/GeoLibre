@@ -1,4 +1,4 @@
-import { afterEach, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildStoryMapHandoutPdf,
@@ -363,8 +363,12 @@ describe("handout text outside Windows-1252", () => {
     globalThis.document = { createElement: () => canvas } as unknown as Document;
   }
 
+  // Once for the suite: the PDF builder keeps the first canvas it makes.
+  before(stubCanvas);
   afterEach(() => {
     drawn.length = 0;
+  });
+  after(() => {
     globalThis.document = originalDocument;
   });
 
@@ -375,7 +379,6 @@ describe("handout text outside Windows-1252", () => {
   }
 
   it("draws such lines on a canvas and writes the others as text", () => {
-    stubCanvas();
     const bytes = buildStoryMapHandoutPdf(
       [chapter({ title: "Казанский Кремль", description: "Крепость и museum\nOpen daily – 5 €" })],
       opts({ title: "北京漫步", subtitle: "One day", byline: "Paweł", footer: "Größe" }),
@@ -391,11 +394,32 @@ describe("handout text outside Windows-1252", () => {
   });
 
   it("runs Arabic from right to left, also where a line starts with a Latin word", () => {
-    stubCanvas();
     const words = "شارع المعز Al-Muizz ".repeat(20);
     buildStoryMapHandoutPdf([chapter({ title: "القاهرة", description: words })], opts());
     assert.ok(drawn.length > 2);
     assert.ok(drawn.every((line) => line.direction === "rtl"));
+  });
+
+  it("gives each paragraph its own direction", () => {
+    const bytes = buildStoryMapHandoutPdf(
+      [chapter({ title: "Cairo", description: "شارع المعز\nOpen daily\nПрогулка\nالقاهرة" })],
+      opts(),
+    );
+    assert.deepEqual(
+      drawn.map((line) => line.direction),
+      ["rtl", "ltr", "rtl"],
+    );
+    // The English line starts at the left margin, like the chapter title.
+    const pdf = Buffer.from(bytes).toString("latin1");
+    const x = (text: string) =>
+      new RegExp(`([\\d.]+) [\\d.]+ Td\\n\\(${text}\\) Tj`).exec(pdf)?.[1];
+    assert.ok(x("Cairo"));
+    assert.equal(x("Open daily"), x("Cairo"));
+  });
+
+  it("shortens a last line that is one long word instead of dropping it", () => {
+    buildStoryMapHandoutPdf([chapter({ title: "", description: "Ж".repeat(20000) })], opts());
+    assert.match(drawn[drawn.length - 1].text, /^Ж+…$/);
   });
 });
 
@@ -415,10 +439,17 @@ describe("wrapText", () => {
   it("breaks Chinese between letters, not before a comma or after a bracket", () => {
     assert.deepEqual(wrap("故宫每周一，闭馆", 5), ["故宫每周", "一，闭馆"]);
     assert.deepEqual(wrap("参观「太和殿」", 3), ["参观", "「太和", "殿」"]);
+    assert.deepEqual(wrap("abc「北京", 4), ["abc", "「北京"]);
+    assert.deepEqual(wrap("да (нет) 5", 8), ["да (нет)", "5"]);
   });
 
   it("cuts a word that is wider than a line", () => {
     assert.deepEqual(wrap("да ЖЖЖЖЖЖЖ", 4), ["да Ж", "ЖЖЖЖ", "ЖЖ"]);
+  });
+
+  it("breaks Thai, which has no spaces, between words", () => {
+    // "country", "Thai", "beautiful"
+    assert.deepEqual(wrap("ประเทศไทยสวยงาม", 11), ["ประเทศไทย", "สวยงาม"]);
   });
 
   it("does not cut inside a letter or emoji made of several characters", () => {

@@ -13,7 +13,7 @@
  * canvas, as the print layout does with all of its text.
  */
 import { jsPDF } from "jspdf";
-import { graphemes } from "./app-name";
+import { graphemes } from "./graphemes";
 import { pageMm, resolvePageSize, type Orientation, type PaperSizeId } from "./print-layout";
 import { htmlToPlainText, singleLine } from "./storymap-text";
 
@@ -114,9 +114,12 @@ function lineHeightMm(fontSizePt: number): number {
 const NOT_HELVETICA = /(?![ŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™])[\u0100-\uffff]/;
 /** Text whose first letter is Hebrew or Arabic, so it runs from right to left. */
 const RTL_TEXT = /^\P{L}*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
-/** Text up to where a line may end: after a space or a Chinese or Japanese letter. */
+/**
+ * Text up to where a line may end: after a space or a Chinese or Japanese letter,
+ * and before the brackets that open in front of such a letter.
+ */
 const LINE_UNIT =
-  /(?:[\p{Ps}\p{Pi}]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}][ー\p{M}\p{Pe}\p{Pf}\p{Po}]*|[^ \p{sc=Han}\p{sc=Hira}\p{sc=Kana}]+) */gu;
+  /(?:[\p{Ps}\p{Pi}]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}][ー\p{M}\p{Pe}\p{Pf}\p{Po}]*|(?:(?![\p{Ps}\p{Pi}]{1,4}[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])[^ \p{sc=Han}\p{sc=Hira}\p{sc=Kana}])+) */gu;
 /** Resolution of the lines drawn on a canvas, sharp in print. */
 const TEXT_DPI = 300;
 const TEXT_PX_TO_MM = 25.4 / TEXT_DPI;
@@ -172,6 +175,20 @@ function drawText(
   pdf.addImage(context.canvas, "PNG", imageX, imageY, imageW, imageH, undefined, "FAST");
 }
 
+/**
+ * Split text without spaces into words, so that Thai, Lao, Khmer and Burmese do
+ * not break inside one. Punctuation and spaces stay with the word before them.
+ */
+function splitWords(text: string): string[] {
+  if (typeof Intl.Segmenter !== "function") return graphemes(text);
+  const words: string[] = [];
+  for (const part of new Intl.Segmenter(undefined, { granularity: "word" }).segment(text)) {
+    if (part.isWordLike || words.length === 0) words.push(part.segment);
+    else words[words.length - 1] += part.segment;
+  }
+  return words;
+}
+
 /** Break text into lines of at most `maxWidth`, cutting a word only when it is wider. */
 export function wrapText(
   measure: (text: string) => number,
@@ -181,7 +198,10 @@ export function wrapText(
   return text.split(/\r?\n/).flatMap((paragraph) => {
     const lines = [""];
     for (const unit of paragraph.match(LINE_UNIT) ?? []) {
-      const parts = measure(unit.trimEnd()) > maxWidth ? graphemes(unit) : [unit];
+      const isWide = (part: string) => measure(part.trimEnd()) > maxWidth;
+      const parts = isWide(unit)
+        ? splitWords(unit).flatMap((word) => (isWide(word) ? graphemes(word) : [word]))
+        : [unit];
       for (const part of parts) {
         const line = lines[lines.length - 1];
         if (line && measure((line + part).trimEnd()) > maxWidth) lines.push(part);
@@ -192,23 +212,41 @@ export function wrapText(
   });
 }
 
-/** Break text into lines of at most `maxWidth` mm at the PDF's current font. */
-function splitLines(pdf: jsPDF, text: string, maxWidth: number): string[] {
-  if (!NOT_HELVETICA.test(text)) return pdf.splitTextToSize(text, maxWidth) as string[];
-  return wrapText((part) => textWidthMm(pdf, part), text, maxWidth);
+/** A line of a paragraph, and whether that paragraph runs from right to left. */
+interface TextLine {
+  text: string;
+  rtl: boolean;
+}
+
+/**
+ * Break text into lines of at most `maxWidth` mm at the PDF's current font. Each
+ * paragraph has its own direction, which all of its lines share.
+ */
+function splitLines(pdf: jsPDF, text: string, maxWidth: number): TextLine[] {
+  return text.split(/\r?\n/).flatMap((paragraph) => {
+    const rtl = RTL_TEXT.test(paragraph);
+    const lines = NOT_HELVETICA.test(paragraph)
+      ? wrapText((part) => textWidthMm(pdf, part), paragraph, maxWidth)
+      : (pdf.splitTextToSize(paragraph, maxWidth) as string[]);
+    return lines.map((line) => ({ text: line, rtl }));
+  });
 }
 
 /**
  * Append an ellipsis to a line, trimming trailing words until it (plus the
- * ellipsis) fits within `maxWidth`, so a truncated description ends in "…".
+ * ellipsis) fits within `maxWidth`, so a truncated description ends in "…". A
+ * line drawn on a canvas may be one long word, which is trimmed by letters.
  */
 function truncateWithEllipsis(pdf: jsPDF, line: string, maxWidth: number): string {
   const spaced = !NOT_HELVETICA.test(line);
-  const words = spaced ? line.trimEnd().split(/\s+/) : (line.match(LINE_UNIT) ?? []);
+  const words = spaced
+    ? line.trimEnd().split(/\s+/)
+    : (line.match(LINE_UNIT) ?? []).flatMap(splitWords);
   while (words.length > 0) {
     const candidate = words.join(spaced ? " " : "").trimEnd() + "…";
     if (textWidthMm(pdf, candidate) <= maxWidth) return candidate;
-    words.pop();
+    const last = words.pop() ?? "";
+    if (!spaced && words.length === 0) words.push(...graphemes(last).slice(0, -1));
   }
   return "…";
 }
@@ -234,7 +272,7 @@ function fitOneLine(text: string, maxWidth: number, measure: (text: string) => n
     const candidate = `${words.join(" ")}…`;
     if (measure(candidate) <= maxWidth) return candidate;
   }
-  let chars = Array.from(words[0] ?? "");
+  let chars = graphemes(words[0] ?? "");
   while (chars.length > 0) {
     chars = chars.slice(0, -1);
     const candidate = `${chars.join("")}…`;
@@ -517,10 +555,9 @@ function drawChapterPage(
     pdf.setFontSize(size);
     pdf.setTextColor(20, 20, 20);
     const lines = splitLines(pdf, chapter.title, contentWidth);
-    const rtl = RTL_TEXT.test(chapter.title);
-    for (const line of lines) {
+    for (const { text, rtl } of lines) {
       y += lineHeightMm(size);
-      drawText(pdf, line, rtl ? widthMm - MARGIN_MM : MARGIN_MM, y, rtl ? "right" : "left", rtl);
+      drawText(pdf, text, rtl ? widthMm - MARGIN_MM : MARGIN_MM, y, rtl ? "right" : "left", rtl);
     }
     y += 3;
   }
@@ -573,7 +610,6 @@ function drawChapterPage(
     pdf.setFontSize(size);
     pdf.setTextColor(60, 60, 60);
     const lines = splitLines(pdf, description, contentWidth);
-    const rtl = RTL_TEXT.test(description);
     for (let i = 0; i < lines.length; i++) {
       // Stop before the footer band rather than letting long text overprint it.
       if (y + lineHeightMm(size) > bottomLimit) break;
@@ -581,10 +617,11 @@ function drawChapterPage(
       // Mark the cut with an ellipsis when text remains below this last line, so
       // a clipped description reads as truncated rather than as a clean ending.
       const isLastDrawable = y + lineHeightMm(size) > bottomLimit;
+      const { rtl } = lines[i];
       const text =
         isLastDrawable && i < lines.length - 1
-          ? truncateWithEllipsis(pdf, lines[i], contentWidth)
-          : lines[i];
+          ? truncateWithEllipsis(pdf, lines[i].text, contentWidth)
+          : lines[i].text;
       drawText(pdf, text, rtl ? widthMm - MARGIN_MM : MARGIN_MM, y, rtl ? "right" : "left", rtl);
     }
   }
