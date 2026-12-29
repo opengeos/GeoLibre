@@ -120,6 +120,17 @@ pub fn extract_uv_binaries(
     archive_name: &str,
     install_dir: &Path,
 ) -> Result<(), String> {
+    extract_uv_binaries_bounded(archive, archive_name, install_dir, UV_MAX_BINARY_BYTES)
+}
+
+/// [`extract_uv_binaries`] with an explicit per-member cap;
+/// production always passes `UV_MAX_BINARY_BYTES`, tests pass a small cap.
+fn extract_uv_binaries_bounded(
+    archive: &[u8],
+    archive_name: &str,
+    install_dir: &Path,
+    max_binary_bytes: u64,
+) -> Result<(), String> {
     let windows = archive_name.ends_with(".zip");
     let wanted = uv_binary_names(windows);
     let mut found: Vec<(&'static str, Vec<u8>)> = Vec::new();
@@ -147,12 +158,12 @@ pub fn extract_uv_binaries(
                 continue;
             };
             let mut data = Vec::new();
-            file.take(UV_MAX_BINARY_BYTES + 1)
+            file.take(max_binary_bytes + 1)
                 .read_to_end(&mut data)
                 .map_err(|error| format!("Could not read the uv archive: {error}"))?;
-            if data.len() as u64 > UV_MAX_BINARY_BYTES {
+            if data.len() as u64 > max_binary_bytes {
                 return Err(format!(
-                    "uv archive member {binary} exceeds {UV_MAX_BINARY_BYTES} bytes; refusing to install it"
+                    "uv archive member {binary} exceeds {max_binary_bytes} bytes; refusing to install it"
                 ));
             }
             found.push((binary, data));
@@ -178,12 +189,12 @@ pub fn extract_uv_binaries(
             let mut data = Vec::new();
             entry
                 .by_ref()
-                .take(UV_MAX_BINARY_BYTES + 1)
+                .take(max_binary_bytes + 1)
                 .read_to_end(&mut data)
                 .map_err(|error| format!("Could not read the uv archive: {error}"))?;
-            if data.len() as u64 > UV_MAX_BINARY_BYTES {
+            if data.len() as u64 > max_binary_bytes {
                 return Err(format!(
-                    "uv archive member {binary} exceeds {UV_MAX_BINARY_BYTES} bytes; refusing to install it"
+                    "uv archive member {binary} exceeds {max_binary_bytes} bytes; refusing to install it"
                 ));
             }
             found.push((binary, data));
@@ -405,6 +416,61 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(uv).unwrap(), b"retried-uv");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversize_archive_members_are_refused_before_install() {
+        // Each uv executable copied out of the
+        // archive is capped; an archive whose `uv` member is one byte over the
+        // cap is refused and nothing lands in the install directory.
+        let dir = temp_dir("member-cap");
+        let big = vec![0x42u8; 33];
+        let tarball = tar_gz(&[
+            ("uv-aarch64-apple-darwin/uv", big.as_slice()),
+            ("uv-aarch64-apple-darwin/uvx", b"uvx-binary"),
+        ]);
+        let error = extract_uv_binaries_bounded(
+            &tarball,
+            "uv-aarch64-apple-darwin.tar.gz",
+            &dir,
+            32,
+        )
+        .unwrap_err();
+        assert!(error.contains("uv archive member uv exceeds 32 bytes"), "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        // Exactly at the cap is fine.
+        extract_uv_binaries_bounded(&tarball, "uv-aarch64-apple-darwin.tar.gz", &dir, 33)
+            .unwrap();
+        assert_eq!(fs::read(dir.join("uv")).unwrap(), big);
+
+        let zip = zip_bytes(&[("uv.exe", big.as_slice()), ("uvx.exe", b"uvx-binary")]);
+        let zip_dir = temp_dir("member-cap-zip");
+        let error =
+            extract_uv_binaries_bounded(&zip, "uv-x86_64-pc-windows-msvc.zip", &zip_dir, 32)
+                .unwrap_err();
+        assert!(error.contains("uv archive member uv.exe exceeds 32 bytes"), "{error}");
+        assert_eq!(fs::read_dir(&zip_dir).unwrap().count(), 0);
+
+        // Members the installer never copies are not read, so their size does
+        // not matter.
+        let unrelated = tar_gz(&[
+            ("uv-aarch64-apple-darwin/uv", b"uv-binary"),
+            ("uv-aarch64-apple-darwin/CHANGELOG", big.as_slice()),
+        ]);
+        let other_dir = temp_dir("member-cap-unrelated");
+        extract_uv_binaries_bounded(&unrelated, "uv-aarch64-apple-darwin.tar.gz", &other_dir, 16)
+            .unwrap();
+        assert_eq!(fs::read(other_dir.join("uv")).unwrap(), b"uv-binary");
+        for dir in [dir, zip_dir, other_dir] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn production_member_cap_matches_the_sidecar_runtime() {
+        // Mirrors UV_MAX_BINARY_BYTES in backend/geolibre_server/.../runtime.py.
+        assert_eq!(UV_MAX_BINARY_BYTES, 128 * 1024 * 1024);
+        assert!(UV_MAX_BINARY_BYTES < UV_MAX_ARCHIVE_BYTES);
     }
 
     fn tar_gz(members: &[(&str, &[u8])]) -> Vec<u8> {

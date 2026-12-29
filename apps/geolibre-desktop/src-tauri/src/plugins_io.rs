@@ -1720,8 +1720,9 @@ pub(crate) async fn read_external_plugin_asset(
 #[cfg(all(test, not(feature = "mas")))]
 mod tests {
     use super::{
-        find_zip_manifest_path, plugin_archive_file_name, read_directory_plugin_asset_bytes,
-        read_zip_plugin_asset_bytes, LoadedPluginBundles,
+        ensure_plugin_archive_entry_count, find_zip_manifest_path, plugin_archive_file_name,
+        read_directory_plugin_asset_bytes, read_zip_plugin_asset_bytes, LoadedPluginBundles,
+        MAX_PLUGIN_ARCHIVE_ENTRIES,
     };
     use std::env;
     use std::fs;
@@ -1738,6 +1739,34 @@ mod tests {
             writer.write_all(contents).unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn plugin_archives_over_the_entry_limit_are_refused_before_any_entry_is_read() {
+        // The desktop judges a zip by the same
+        // entry count as plugin-archive-unpack.ts in the browser.
+        assert_eq!(MAX_PLUGIN_ARCHIVE_ENTRIES, 512);
+        let names: Vec<String> = (0..=MAX_PLUGIN_ARCHIVE_ENTRIES)
+            .map(|index| format!("assets/entry-{index}.txt"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), b"x".as_slice()))
+            .collect();
+        let archive = zip::ZipArchive::new(Cursor::new(zip_with_contents(&files))).unwrap();
+        assert_eq!(archive.len(), MAX_PLUGIN_ARCHIVE_ENTRIES + 1);
+        let error = ensure_plugin_archive_entry_count(&archive).unwrap_err();
+        assert!(
+            error.contains("513 entries, over the 512-entry limit"),
+            "{error}"
+        );
+
+        let archive = zip::ZipArchive::new(Cursor::new(zip_with_contents(
+            &files[..MAX_PLUGIN_ARCHIVE_ENTRIES],
+        )))
+        .unwrap();
+        ensure_plugin_archive_entry_count(&archive).unwrap();
     }
 
     #[cfg(not(feature = "mas"))]
