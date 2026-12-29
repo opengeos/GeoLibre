@@ -25,7 +25,7 @@
     "@cesium/widgets": "^16.3.3",
     "@clerk/react": "^6.22.4",
     "@deck.gl/aggregation-layers": "^9.4.2",
-    "@deck.gl/core": "^9.4.2",
+    "@deck.gl/core": "^10.0.0",
     "@deck.gl/geo-layers": "^9.4.2",
     "@deck.gl/layers": "^9.4.2",
     "@deck.gl/mapbox": "^9.4.2",
