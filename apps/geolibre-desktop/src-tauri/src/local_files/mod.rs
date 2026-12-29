@@ -6,6 +6,7 @@
 mod geojson_io;
 mod import_project;
 mod paths;
+mod project_io;
 mod scope;
 mod shapefile;
 #[cfg(test)]
@@ -29,6 +30,7 @@ use geojson_io::{
     lock_geojson_write_path, read_local_file_bounded, write_local_geojson_file_bounded_resolved,
 };
 use import_project::allow_raster_asset_blocking;
+use project_io::write_project_file_bounded;
 use scope::{
     hidden_drop_paths, running_in_flatpak, scope_allows_lexical, unauthorized_local_paths,
 };
@@ -40,6 +42,9 @@ pub(crate) const MAX_LOCAL_VECTOR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum bytes `write_local_geojson_file` will read or write when replacing a
 /// local GeoJSON layer source.
 const MAX_LOCAL_GEOJSON_WRITE_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum bytes `write_project_file` accepts for one serialized project
+/// (projects may embed vector layers and small rasters).
+const MAX_PROJECT_FILE_WRITE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Maximum bytes read for any single shapefile sidecar in `read_shapefile_siblings`.
 const MAX_SHAPEFILE_SIBLING_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum combined bytes read across all shapefile sidecars in one call.
@@ -68,6 +73,20 @@ pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> 
     })
     .await
     .map_err(|error| format!("Could not save to source file: {error}"))?
+}
+
+/// Atomically write a serialized `.geolibre` project for Save / Save As:
+/// temporary sibling file, fsync, rename over the target.
+/// Bypasses the `fs` plugin's runtime scope like `write_local_geojson_file`,
+/// behind a guard that only admits absolute local project paths and never
+/// replaces a `.json` file that is not already a project. See `project_io.rs`.
+#[tauri::command]
+pub(crate) async fn write_project_file(path: String, contents: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_project_file_bounded(&path, &contents, MAX_PROJECT_FILE_WRITE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("Could not save project: {error}"))?
 }
 
 /// Add one GeoTIFF to the asset-protocol scope. The filesystem and asset scopes

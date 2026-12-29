@@ -1,6 +1,7 @@
 use super::geojson_io::*;
 use super::import_project::*;
 use super::paths::*;
+use super::project_io::*;
 use super::scope::*;
 use super::shapefile::*;
 use super::*;
@@ -1327,4 +1328,68 @@ async fn allow_raster_asset_blocking_runs_safely_on_spawn_blocking_and_rejects_b
     {
     }
     assert_async_fn(allow_raster_asset);
+}
+
+#[test]
+fn project_write_path_accepts_only_absolute_project_files() {
+    assert!(is_allowed_project_write_path("/data/jazan.geolibre"));
+    assert!(is_allowed_project_write_path("/data/jazan.geolibre.json"));
+    assert!(is_allowed_project_write_path("C:\\gis\\Jazan.GeoLibre"));
+    assert!(is_allowed_project_write_path("/data/legacy.json"));
+    assert!(!is_allowed_project_write_path("jazan.geolibre"));
+    assert!(!is_allowed_project_write_path("/data/../jazan.geolibre"));
+    assert!(!is_allowed_project_write_path("/data/parks.geojson"));
+    assert!(!is_allowed_project_write_path("\\\\host\\share\\jazan.geolibre"));
+}
+
+#[test]
+fn project_document_detection() {
+    assert!(is_geolibre_project_document(
+        br#"{"version":"0.2.0","projectName":"x","layers":[]}"#
+    ));
+    assert!(is_geolibre_project_document(
+        "\u{feff}{\"version\":\"0.2.0\",\"layers\":[]}".as_bytes()
+    ));
+    assert!(!is_geolibre_project_document(br#"{"theme":"dark"}"#));
+    assert!(!is_geolibre_project_document(br#"{"version":1,"layers":[]}"#));
+    assert!(!is_geolibre_project_document(br#"{"type":"FeatureCollection","features":[]}"#));
+}
+
+#[tokio::test]
+async fn write_project_file_creates_replaces_and_refuses_safely() {
+    let dir = std::env::temp_dir().join(format!("geolibre-project-write-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let first = r#"{"version":"0.2.0","projectName":"first","layers":[]}"#;
+    let second = r#"{"version":"0.2.0","projectName":"second","layers":[]}"#;
+    let target = dir.join("jazan.geolibre.json");
+    let path = target.to_string_lossy().into_owned();
+
+    // Save As: the file may not exist yet.
+    write_project_file(path.clone(), first.into()).await.unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), first);
+    // Save: replaced in place, and only the target remains (temp renamed over it).
+    write_project_file(path.clone(), second.into()).await.unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), second);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+    // Contents that are not a project document are refused and the file is untouched.
+    assert!(write_project_file(path.clone(), r#"{"a":1}"#.into()).await.is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), second);
+
+    // A missing folder is not created.
+    let nested = dir.join("missing-dir").join("p.geolibre").to_string_lossy().into_owned();
+    assert!(write_project_file(nested, first.into()).await.is_err());
+    assert!(!dir.join("missing-dir").exists());
+
+    // An existing plain `.json` that is not a project is never overwritten.
+    let config = dir.join("settings.json");
+    fs::write(&config, r#"{"theme":"dark"}"#).unwrap();
+    assert!(write_project_file(config.to_string_lossy().into_owned(), first.into())
+        .await
+        .is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), r#"{"theme":"dark"}"#);
+
+    // A relative path is refused before touching the disk.
+    assert!(write_project_file("relative.geolibre".into(), first.into()).await.is_err());
+    fs::remove_dir_all(&dir).unwrap();
 }

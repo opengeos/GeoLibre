@@ -24,6 +24,7 @@ import {
   type BrowserFilePickerType,
   type BrowserFilePickerWindow,
 } from "./file-dialogs";
+import { writeProjectTextFile } from "./atomic-project-write";
 import { ensureGeoLibreProjectExtension, isHttpUrl } from "./paths";
 import { isAbortError } from "./shared";
 
@@ -358,7 +359,8 @@ export async function saveProjectFile(
   });
   if (!path) return null;
   const projectPath = ensureGeoLibreProjectExtension(path);
-  await writeTextFile(projectPath, content);
+  // Temp file + rename on the desktop; see atomic-project-write.ts.
+  await writeProjectTextFile(projectPath, content);
   return projectPath;
 }
 
@@ -390,7 +392,9 @@ export async function saveProjectFileToPath(
   // which does grant write, so the fallback below recovers; see
   // `writeInPlaceWithAndroidFallback` for why it cannot lose data.
   return writeInPlaceWithAndroidFallback(content, path, fallbackName, {
-    write: writeTextFile,
+    write: async (target, text) => {
+      await writeProjectTextFile(target, text);
+    },
     saveAs: saveProjectFile,
   });
 }

@@ -153,6 +153,11 @@ beforeEach(async () => {
           return serviceResponse(new URL(String(args.url)));
         case "plugin:dialog|save":
           return SAVED_PATH;
+        case "write_project_file":
+          // Save goes through the atomic project writer.
+          assert.equal(args.path, SAVED_PATH);
+          savedText = String(args.contents);
+          return null;
         case "plugin:fs|write_text_file": {
           // The fs plugin sends the text as the raw body and the path in a header.
           const headers = new Headers(ipc?.headers as HeadersInit);

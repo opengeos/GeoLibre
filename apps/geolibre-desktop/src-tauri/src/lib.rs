@@ -536,6 +536,7 @@ pub fn run() {
             local_files::sandbox_hidden_drop_paths,
             local_files::read_local_file,
             local_files::write_local_geojson_file,
+            local_files::write_project_file,
             project_launch::read_project_file,
             local_files::read_shapefile_siblings,
             guarded_http::resolve_url_redirect,
