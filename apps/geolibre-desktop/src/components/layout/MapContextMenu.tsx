@@ -66,7 +66,7 @@ import { useLineOfSightTool } from "../../lib/line-of-sight-store";
 import { useNavigationTool } from "../../lib/navigation/store";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
 import { translateQuickAnalysisDemError } from "../../lib/quick-analysis-dem-settings";
-import { runViewshed } from "../../lib/run-viewshed";
+import { lazyChunk } from "../../lib/lazy-chunk";
 import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
 import {
@@ -75,6 +75,10 @@ import {
   buildSpatialBriefingLabels,
 } from "../../lib/spatial-briefing";
 import { RoutingConsentDialog } from "./RoutingConsentDialog";
+
+// The map mounts this menu at startup, so the viewshed code loads with the
+// first run (issue #4110).
+const loadViewshed = lazyChunk("The viewshed tool", () => import("../../lib/run-viewshed"));
 
 interface ContextMenuState {
   /** Monotonic id so each right-click remounts the menu at the new anchor. */
@@ -306,16 +310,19 @@ export function MapContextMenu({
       setViewshedBusy(true);
       const toolName = t("quickAnalysis.viewshedToolName");
       const reportStatus = beginQuickAnalysisRun(toolName);
-      void runViewshed({
-        lng,
-        lat,
-        radiusMeters,
-        mapControllerRef,
-        signal: controller.signal,
-        layerName: t("quickAnalysis.viewshedLayerName", {
-          radius: formatViewshedRadius(radiusMeters),
-        }),
-      })
+      void loadViewshed()
+        .then(({ runViewshed }) =>
+          runViewshed({
+            lng,
+            lat,
+            radiusMeters,
+            mapControllerRef,
+            signal: controller.signal,
+            layerName: t("quickAnalysis.viewshedLayerName", {
+              radius: formatViewshedRadius(radiusMeters),
+            }),
+          }),
+        )
         .then((result) => {
           reportStatus(
             controller.signal.aborted || result

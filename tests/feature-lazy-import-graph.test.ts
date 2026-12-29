@@ -411,6 +411,21 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  it("loads the viewshed code only when the map context menu runs it", () => {
+    const menu = "apps/geolibre-desktop/src/components/layout/MapContextMenu.tsx";
+    const graph = firstViewGraph().map((file) => path.relative(root, file));
+    assert.ok(graph.includes(menu));
+    assert.match(read(menu), /import\(["']\.\.\/\.\.\/lib\/run-viewshed["']\)/);
+    for (const file of [
+      "apps/geolibre-desktop/src/lib/run-viewshed.ts",
+      "apps/geolibre-desktop/src/lib/quick-analysis-dem.ts",
+      "packages/processing/src/terrain-viewshed.ts",
+    ]) {
+      assert.ok(existsSync(path.join(root, file)), `${file} moved`);
+      assert.ok(!graph.includes(file), `${file} is in the first view`);
+    }
+  });
+
   it("keeps the vector control out of the chunk with its error helpers", () => {
     const chunkName = (file: string) => {
       const name = CODE_SPLITTING_GROUPS.map((group) => group.name).find(
