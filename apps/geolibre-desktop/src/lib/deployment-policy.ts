@@ -43,6 +43,37 @@ export interface PluginsPolicy {
   defaultActive?: string[];
   openPanel?: string;
   fileAccess?: Record<string, string[]>;
+  /**
+   * Public keys trusted to sign the plugin registry document. When any is listed, the registry must come with a valid detached
+   * signature (`<registry URL>.sig`) from one of them, or it is rejected.
+   */
+  registrySigningKeys?: SigningKeyPolicy[];
+  /**
+   * Public keys trusted to sign individual registry entries (publisher
+   * signatures over id, version and `bundleSha256`).
+   */
+  publisherKeys?: SigningKeyPolicy[];
+  /**
+   * Whether registry entries need a reviewed `bundleSha256` before they can be
+   * installed, updated or trusted from a `?plugin=` link. Default true
+   * `false` restores trust-on-first-use installs.
+   */
+  requireBundleHash?: boolean;
+  /**
+   * Whether registry entries need a valid publisher signature from
+   * `publisherKeys` before they can be installed. Default false.
+   */
+  requirePublisherSignature?: boolean;
+}
+
+/** One trusted Ed25519 public key for registry or publisher signatures. */
+export interface SigningKeyPolicy {
+  /** Short identifier the detached signature names, e.g. `registry-2026`. */
+  keyId: string;
+  /** Signature algorithm; only `ed25519` is supported. */
+  alg: "ed25519";
+  /** Raw 32-byte public key, base64 (standard or URL-safe). */
+  publicKey: string;
 }
 
 /** One curated web-service library entry. */
@@ -377,6 +408,37 @@ function readFileAccess(v: unknown): Result<Record<string, string[]>> {
   return { value: result };
 }
 
+// A key id is short and printable so it can be shown and logged verbatim.
+const SIGNING_KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Raw Ed25519 public keys are 32 bytes: 43 base64 characters plus optional
+// padding, standard or URL-safe alphabet.
+const RAW_ED25519_BASE64 = /^[A-Za-z0-9+/_-]{43}=?$/;
+
+function readSigningKeys(v: unknown, field: string): Result<SigningKeyPolicy[]> {
+  if (!Array.isArray(v)) return err(`'${field}' must be an array`);
+  if (v.length > 32) return err(`'${field}' lists more than 32 keys`);
+  const out: SigningKeyPolicy[] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of v.entries()) {
+    const label = `${field}[${index}]`;
+    if (!isPlainObject(item)) return err(`'${label}' must be an object`);
+    const keyId = typeof item.keyId === "string" ? item.keyId.trim() : "";
+    if (!SIGNING_KEY_ID.test(keyId)) {
+      return err(`'${label}.keyId' must be 1-64 letters, digits, '.', '_' or '-'`);
+    }
+    if (seen.has(keyId)) return err(`'${label}.keyId' duplicates '${keyId}'`);
+    seen.add(keyId);
+    const alg = item.alg === undefined ? "ed25519" : item.alg;
+    if (alg !== "ed25519") return err(`'${label}.alg' must be 'ed25519'`);
+    const publicKey = typeof item.publicKey === "string" ? item.publicKey.trim() : "";
+    if (!RAW_ED25519_BASE64.test(publicKey)) {
+      return err(`'${label}.publicKey' must be a raw 32-byte Ed25519 key in base64`);
+    }
+    out.push({ keyId, alg: "ed25519", publicKey });
+  }
+  return { value: out };
+}
+
 function readPlugins(v: unknown): Result<PluginsPolicy> {
   const obj = readObject(v, [
     "registryUrl",
@@ -387,10 +449,18 @@ function readPlugins(v: unknown): Result<PluginsPolicy> {
     "defaultActive",
     "openPanel",
     "fileAccess",
+    "registrySigningKeys",
+    "publisherKeys",
+    "requireBundleHash",
+    "requirePublisherSignature",
   ]);
   if ("error" in obj) return obj;
   const r = readFields(obj.value, {
     registryUrl: (x) => readNonBlank(x, "registryUrl"),
+    registrySigningKeys: (x) => readSigningKeys(x, "registrySigningKeys"),
+    publisherKeys: (x) => readSigningKeys(x, "publisherKeys"),
+    requireBundleHash: (x) => readBoolean(x, "requireBundleHash"),
+    requirePublisherSignature: (x) => readBoolean(x, "requirePublisherSignature"),
     allowed: (x) => readIdList(x, "allowed"),
     blocked: (x) => readIdList(x, "blocked"),
     disabledBuiltins: (x) => readIdList(x, "disabledBuiltins"),

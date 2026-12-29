@@ -18,6 +18,8 @@ const { ManagePluginsDialog } =
 
 const HEATMAP_URL = "https://plugins.example.com/heatmap/plugin.json";
 const TIDES_URL = "https://plugins.example.com/tides/plugin.json";
+// Registry entries need a reviewed bundle hash to be installable.
+const HASH = `v2:${"ab".repeat(32)}`;
 
 const REGISTRY = {
   plugins: [
@@ -28,6 +30,7 @@ const REGISTRY = {
       manifestUrl: HEATMAP_URL,
       description: "Density surfaces from points",
       author: "Mapper",
+      bundleSha256: HASH,
     },
     {
       id: "test-tides",
@@ -35,6 +38,7 @@ const REGISTRY = {
       version: "0.4.0",
       manifestUrl: TIDES_URL,
       description: "Tide gauge readings",
+      bundleSha256: HASH,
     },
   ],
 };
@@ -150,6 +154,7 @@ describe("ManagePluginsDialog", () => {
             manifestUrl: "https://plugins.example.com/future-api/plugin.json",
             minGeoLibreVersion: "0.0.0",
             pluginApiVersion: "^2.0.0",
+            bundleSha256: HASH,
           },
           {
             id: "future-app",
@@ -158,6 +163,7 @@ describe("ManagePluginsDialog", () => {
             manifestUrl: "https://plugins.example.com/future-app/plugin.json",
             minGeoLibreVersion: "99.0.0",
             pluginApiVersion: "^1.0.0",
+            bundleSha256: HASH,
           },
           {
             id: "compat-both",
@@ -166,6 +172,7 @@ describe("ManagePluginsDialog", () => {
             manifestUrl: "https://plugins.example.com/compat/plugin.json",
             minGeoLibreVersion: "0.0.0",
             pluginApiVersion: "^1.0.0",
+            bundleSha256: HASH,
           },
         ],
       },
@@ -187,5 +194,39 @@ describe("ManagePluginsDialog", () => {
 
     const compatInstall = screen.getByRole("button", { name: "Install Compatible Plugin" });
     assert.equal(compatInstall.hasAttribute("disabled"), false);
+  });
+
+  it("disables Install for an entry without a reviewed bundle hash and says why", async () => {
+    registry({
+      status: 200,
+      body: {
+        plugins: [
+          {
+            id: "unpinned",
+            name: "Unpinned Plugin",
+            version: "1.0.0",
+            manifestUrl: "https://plugins.example.com/unpinned/plugin.json",
+          },
+          {
+            id: "pinned",
+            name: "Pinned Plugin",
+            version: "1.0.0",
+            manifestUrl: "https://plugins.example.com/pinned/plugin.json",
+            bundleSha256: HASH,
+          },
+        ],
+      },
+    });
+    renderDialog();
+    await waitFor(() => assert.ok(text().includes("Unpinned Plugin")));
+    const unpinned = screen.getByRole("button", { name: "Install Unpinned Plugin" });
+    assert.equal(unpinned.hasAttribute("disabled"), true);
+    assert.ok(text().includes("No reviewed bundle hash in the registry"));
+    fireEvent.click(unpinned);
+    assert.deepEqual(manifestUrls(), []);
+    const pinned = screen.getByRole("button", { name: "Install Pinned Plugin" });
+    assert.equal(pinned.hasAttribute("disabled"), false);
+    fireEvent.click(pinned);
+    assert.deepEqual(manifestUrls(), ["https://plugins.example.com/pinned/plugin.json"]);
   });
 });

@@ -7,6 +7,28 @@
   "additionalProperties": false,
   "required": ["version"],
   "$defs": {
+    "signingKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyId", "publicKey"],
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "description": "Short identifier the detached signature names."
+        },
+        "alg": {
+          "type": "string",
+          "enum": ["ed25519"],
+          "default": "ed25519"
+        },
+        "publicKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/_-]{43}=?$",
+          "description": "Raw 32-byte Ed25519 public key, base64."
+        }
+      }
+    },
     "nonBlank": {
       "type": "string",
       "pattern": "\\S"
@@ -122,6 +144,28 @@
           "propertyNames": {
             "pattern": "\\S"
           }
+        },
+        "registrySigningKeys": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/signingKey" },
+          "description": "Ed25519 public keys trusted to sign the plugin registry document. When any is listed, the registry must come with a valid detached signature at '<registry URL>.sig' or it is rejected (GeoStudio SEC-11)."
+        },
+        "publisherKeys": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/signingKey" },
+          "description": "Ed25519 public keys trusted to sign individual registry entries (publisher signatures over id, version and bundleSha256)."
+        },
+        "requireBundleHash": {
+          "type": "boolean",
+          "default": true,
+          "description": "Registry entries need a reviewed bundleSha256 before they can be installed, updated or trusted from a ?plugin= link. false restores trust-on-first-use installs."
+        },
+        "requirePublisherSignature": {
+          "type": "boolean",
+          "default": false,
+          "description": "Registry entries need a valid publisher signature from publisherKeys before they can be installed."
         }
       }
     },

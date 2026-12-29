@@ -669,3 +669,54 @@ test("the Overpass URL pattern is identical in the schema and both client parser
     assert.equal(POLICY_OVERPASS_URL_PATTERN.test(bad), false, bad);
   }
 });
+
+test("plugins signing keys and signature switches are parsed and validated", (t) => {
+  captureWarnings(t);
+  const publicKey = "A".repeat(43);
+  const policy = resolveDeploymentPolicy({
+    version: 1,
+    plugins: {
+      registrySigningKeys: [{ keyId: " registry-2026 ", publicKey: ` ${publicKey}= ` }],
+      publisherKeys: [{ keyId: "acme", alg: "ed25519", publicKey }],
+      requireBundleHash: false,
+      requirePublisherSignature: true,
+    },
+  });
+  assert.deepEqual(policy?.plugins?.registrySigningKeys, [
+    { keyId: "registry-2026", alg: "ed25519", publicKey: `${publicKey}=` },
+  ]);
+  assert.deepEqual(policy?.plugins?.publisherKeys, [{ keyId: "acme", alg: "ed25519", publicKey }]);
+  assert.equal(policy?.plugins?.requireBundleHash, false);
+  assert.equal(policy?.plugins?.requirePublisherSignature, true);
+
+  // A malformed key invalidates the whole plugins section (fail closed), as
+  // any other invalid plugins field does.
+  for (const bad of [
+    [{ keyId: "k", publicKey: "not-base64" }],
+    [{ keyId: "bad key", publicKey }],
+    [{ keyId: "k", alg: "rsa", publicKey }],
+    [
+      { keyId: "k", publicKey },
+      { keyId: "k", publicKey },
+    ],
+    "not-an-array",
+  ]) {
+    const rejected = resolveDeploymentPolicy({
+      version: 1,
+      capabilities: [],
+      plugins: { registrySigningKeys: bad },
+    });
+    assert.equal(rejected?.plugins, undefined, JSON.stringify(bad));
+  }
+  assert.ok(
+    validate({
+      version: 1,
+      plugins: { registrySigningKeys: [{ keyId: "k", alg: "ed25519", publicKey }] },
+    }),
+    JSON.stringify(validate.errors),
+  );
+  assert.equal(
+    validate({ version: 1, plugins: { registrySigningKeys: [{ keyId: "k", publicKey: "x" }] } }),
+    false,
+  );
+});

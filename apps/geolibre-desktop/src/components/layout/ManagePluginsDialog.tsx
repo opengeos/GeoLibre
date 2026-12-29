@@ -64,6 +64,8 @@ import {
   fetchPluginRegistry,
   isNewerVersion,
   pinRegistryEntryBundle,
+  registryEntryBlocker,
+  type RegistrySignatureState,
   satisfiesMinVersion,
   type PluginRegistryEntry,
 } from "../../lib/plugin-registry";
@@ -103,7 +105,7 @@ type ManageSection = "all" | "installed" | "not-installed" | "upgradeable" | "se
 type RegistryState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; entries: PluginRegistryEntry[] };
+  | { status: "ready"; entries: PluginRegistryEntry[]; signature: RegistrySignatureState };
 
 const APP_VERSION = __GEOLIBRE_VERSION__;
 
@@ -195,7 +197,7 @@ export function ManagePluginsDialog({
     fetchPluginRegistry(undefined, abortController.signal)
       .then((result) => {
         if (!cancelled) {
-          setRegistry({ status: "ready", entries: result.entries });
+          setRegistry({ status: "ready", entries: result.entries, signature: result.signature });
         }
       })
       .catch((error: unknown) => {
@@ -307,6 +309,8 @@ export function ManagePluginsDialog({
     (url: string, registryEntry?: PluginRegistryEntry) => {
       if (registryEntry) {
         if (!evaluatePlugin(registryEntry.id, "registry", getDeploymentPolicy()).allowed) return;
+        // No reviewed hash (or required publisher signature), no install.
+        if (registryEntryBlocker(registryEntry)) return;
       } else if (getDeploymentPolicy()?.plugins?.sideload === false) {
         return;
       }
@@ -337,6 +341,16 @@ export function ManagePluginsDialog({
   const handleUpgrade = useCallback(
     async (entry: PluginRegistryEntry) => {
       if (!evaluatePlugin(entry.id, "registry", getDeploymentPolicy()).allowed) return;
+      const blocker = registryEntryBlocker(entry);
+      if (blocker) {
+        setActionError({
+          id: entry.id,
+          message: t(
+            blocker === "unpinned" ? "managePlugins.unpinnedEntry" : "managePlugins.unsignedEntry",
+          ),
+        });
+        return;
+      }
       setActionError(null);
       setBusyId(entry.id);
       try {
@@ -713,6 +727,12 @@ export function ManagePluginsDialog({
                   </Button>
                 </div>
 
+                {registry.status === "ready" && registry.signature.status === "verified" ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("managePlugins.registryVerified", { keyId: registry.signature.keyId })}
+                  </p>
+                ) : null}
+
                 {registry.status === "loading" ? (
                   <div className="flex items-center gap-2 rounded-md border border-dashed p-4 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -757,6 +777,7 @@ export function ManagePluginsDialog({
                     const updateAvailable = isUpgradeable(entry);
                     const loadPending = isLoadPending(entry);
                     const heldBackUpdate = isHeldBackUpdate(entry);
+                    const blocker = registryEntryBlocker(entry, policy);
                     // A release the registry announces is an update, not a failure.
                     const loadIssue = heldBackUpdate
                       ? undefined
@@ -838,6 +859,19 @@ export function ManagePluginsDialog({
                                     })}
                               </span>
                             ) : null}
+                            {blocker ? (
+                              <span className="text-destructive">
+                                {t(
+                                  blocker === "unpinned"
+                                    ? "managePlugins.unpinnedEntry"
+                                    : "managePlugins.unsignedEntry",
+                                )}
+                              </span>
+                            ) : entry.publisherSignature === "verified" ? (
+                              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-400">
+                                {t("managePlugins.publisherVerified")}
+                              </span>
+                            ) : null}
                           </div>
                           {actionError?.id === entry.id ? (
                             <p className="text-[11px] text-destructive">
@@ -860,7 +894,7 @@ export function ManagePluginsDialog({
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={!compatible}
+                              disabled={!compatible || blocker !== null}
                               aria-label={t("managePlugins.installAria", { name: displayName })}
                               onClick={() => installUrl(entry.manifestUrl, entry)}
                             >
@@ -904,7 +938,7 @@ export function ManagePluginsDialog({
                                   size="sm"
                                   variant="outline"
                                   // Prevent updating into a release incompatible with this app or plugin API version.
-                                  disabled={busyId === entry.id || !compatible}
+                                  disabled={busyId === entry.id || !compatible || blocker !== null}
                                   aria-label={t("managePlugins.updateAria", { name: displayName })}
                                   onClick={() => void handleUpgrade(entry)}
                                 >

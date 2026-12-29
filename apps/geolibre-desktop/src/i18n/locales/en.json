@@ -557,7 +557,11 @@
     "reloadConflict": "Plugin \"{{pluginId}}\" could not be reloaded because another source already provides that ID.",
     "reloadReactivateFailed": "Plugin \"{{pluginId}}\" reloaded but could not be reactivated.",
     "apiIncompatible": "Plugin \"{{name}}\" requires plugin API {{required}}, but this GeoLibre host provides plugin API {{host}}.",
-    "apiVersionInvalid": "Plugin \"{{name}}\" declares an invalid plugin API version \"{{required}}\" (host provides plugin API {{host}})."
+    "apiVersionInvalid": "Plugin \"{{name}}\" declares an invalid plugin API version \"{{required}}\" (host provides plugin API {{host}}).",
+    "unpinnedEntry": "No reviewed bundle hash in the registry: installing and updating are disabled by policy.",
+    "unsignedEntry": "Publisher signature missing or not trusted: installing and updating are disabled by policy.",
+    "publisherVerified": "publisher signature verified",
+    "registryVerified": "Registry signature verified (key {{keyId}})."
   },
   "viewState": {
     "panelTitle": "Info"

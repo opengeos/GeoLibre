@@ -14,6 +14,14 @@ import {
   isValidPluginBundleHash,
   pinPluginBundle,
 } from "./plugin-integrity";
+import type { DeploymentPolicy, SigningKeyPolicy } from "./deployment-policy";
+import {
+  parseDetachedSignatures,
+  publisherSignedMessage,
+  registrySignatureUrl,
+  verifyDetachedSignature,
+  type DetachedSignature,
+} from "./plugin-registry-signature";
 import { readBodyBytesWithCap } from "./capped-body";
 
 /** A single curated plugin in the marketplace registry. */
@@ -45,12 +53,56 @@ export interface PluginRegistryEntry {
    * against it instead of trusting whatever the URL serves first.
    */
   bundleSha256?: string;
+  /**
+   * Publisher signature over id, version and `bundleSha256` as the registry
+   * carries it; kept so the entry can be re-verified against another key set.
+   */
+  signature?: DetachedSignature;
+  /**
+   * Result of checking `signature` against the deployment's `publisherKeys`:
+   * `none` when the entry has no signature or no hash to sign, `unknown-key`
+   * when no trusted key matches the signature's key id.
+   */
+  publisherSignature: "verified" | "invalid" | "unknown-key" | "unsupported" | "none";
 }
+
+/** How the registry document itself was authenticated. */
+export type RegistrySignatureState =
+  | { status: "verified"; keyId: string }
+  | { status: "not-required" };
 
 export interface PluginRegistry {
   entries: PluginRegistryEntry[];
   /** Absolute URL the registry was fetched from. */
   registryUrl: string;
+  /** Detached-signature outcome. A failed check rejects the registry instead. */
+  signature: RegistrySignatureState;
+}
+
+/** Why a registry entry cannot be installed, updated or trusted right now. */
+export type RegistryEntryBlocker = "unpinned" | "unsigned";
+
+/**
+ * Whether policy lets this entry be installed: a reviewed `bundleSha256` is
+ * mandatory unless `plugins.requireBundleHash` is false, and a valid publisher
+ * signature when `plugins.requirePublisherSignature` is true.
+ *
+ * @param entry - A normalized registry entry.
+ * @param policy - The active deployment policy (defaults to the current one).
+ * @returns null when installable, otherwise the first blocker.
+ */
+export function registryEntryBlocker(
+  entry: PluginRegistryEntry,
+  policy: DeploymentPolicy | null = getDeploymentPolicy(),
+): RegistryEntryBlocker | null {
+  if (policy?.plugins?.requireBundleHash !== false && !entry.bundleSha256) return "unpinned";
+  if (
+    policy?.plugins?.requirePublisherSignature === true &&
+    entry.publisherSignature !== "verified"
+  ) {
+    return "unsigned";
+  }
+  return null;
 }
 
 // The curated registry is hosted at plugins.geolibre.app (the geolibre-plugins
@@ -125,7 +177,15 @@ export async function fetchPluginRegistry(
     if (!response.ok) {
       throw new Error(`Could not fetch plugin registry: HTTP ${response.status}`);
     }
-    const text = await readBodyWithCap(response, MAX_REGISTRY_BYTES);
+    const bytes = await readBodyBytesWithCap(response, MAX_REGISTRY_BYTES, "plugin registry");
+    const policy = getDeploymentPolicy();
+    const signature = await verifyRegistryDocument(
+      registryUrl,
+      bytes,
+      policy?.plugins?.registrySigningKeys ?? [],
+      controller.signal,
+    );
+    const text = new TextDecoder().decode(bytes);
     let payload: unknown;
     try {
       payload = JSON.parse(text);
@@ -138,12 +198,88 @@ export async function fetchPluginRegistry(
     const entries = rawEntries
       .map((entry) => normalizeEntry(entry, registryUrl))
       .filter((entry): entry is PluginRegistryEntry => entry !== null);
+    await verifyPublisherSignatures(entries, policy?.plugins?.publisherKeys ?? []);
     publishRegistrySettings(entries);
-    return { entries, registryUrl };
+    return { entries, registryUrl, signature };
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener("abort", onExternalAbort);
   }
+}
+
+// The detached signature is small: a few signatures of 64 bytes each.
+const MAX_SIGNATURE_BYTES = 16 * 1024;
+
+/**
+ * Enforce the registry's detached signature when the deployment trusts signing
+ * keys. Without keys nothing is fetched and the document stands unverified, as
+ * before signing. With keys, a missing, oversized, malformed or non-matching
+ * signature rejects the registry: nothing from it is shown or installable.
+ */
+async function verifyRegistryDocument(
+  registryUrl: string,
+  bytes: Uint8Array,
+  keys: readonly SigningKeyPolicy[],
+  signal: AbortSignal,
+): Promise<RegistrySignatureState> {
+  if (keys.length === 0) return { status: "not-required" };
+  const signatureUrl = registrySignatureUrl(registryUrl);
+  if (!signatureUrl)
+    throw new Error("Plugin registry rejected: its URL has no signature location.");
+  const response = await fetch(signatureUrl, { signal });
+  if (!response.ok) {
+    throw new Error(
+      `Plugin registry rejected: deployment policy requires a signed registry, but its signature (${signatureUrl}) answered HTTP ${response.status}.`,
+    );
+  }
+  let signatures: DetachedSignature[];
+  try {
+    signatures = parseDetachedSignatures(
+      JSON.parse(
+        new TextDecoder().decode(
+          await readBodyBytesWithCap(response, MAX_SIGNATURE_BYTES, "plugin registry signature"),
+        ),
+      ),
+    );
+  } catch {
+    throw new Error("Plugin registry rejected: its signature file is not valid JSON.");
+  }
+  const result = await verifyDetachedSignature(bytes, signatures, keys);
+  if (result.status === "verified") return result;
+  throw new Error(
+    result.status === "unsupported"
+      ? `Plugin registry rejected: ${result.reason}, and deployment policy requires a signed registry.`
+      : `Plugin registry rejected: its signature did not verify (${result.reason}).`,
+  );
+}
+
+/**
+ * Check each entry's publisher signature against the trusted publisher keys.
+ * Entries are never dropped here; `registryEntryBlocker` decides, by policy,
+ * whether an unverified entry may be installed.
+ */
+async function verifyPublisherSignatures(
+  entries: PluginRegistryEntry[],
+  keys: readonly SigningKeyPolicy[],
+): Promise<void> {
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!entry.signature || !entry.bundleSha256) {
+        entry.publisherSignature = "none";
+        return;
+      }
+      if (!keys.some((key) => key.keyId === entry.signature!.keyId)) {
+        entry.publisherSignature = "unknown-key";
+        return;
+      }
+      const result = await verifyDetachedSignature(
+        publisherSignedMessage(entry.id, entry.version, entry.bundleSha256),
+        [entry.signature],
+        keys,
+      );
+      entry.publisherSignature = result.status;
+    }),
+  );
 }
 
 /**
@@ -255,6 +391,8 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
     pluginApiVersion: normalizePluginApiVersion(record.pluginApiVersion),
     publishableSettings: normalizePublishableSettings(record.publishableSettings),
     bundleSha256: bundleHashOrUndefined(record.bundleSha256, id),
+    signature: parseDetachedSignatures(record.signature)[0],
+    publisherSignature: "none",
   };
 }
 
@@ -281,6 +419,11 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  * @param entry - The registry entry being installed.
  */
 export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
+  if (registryEntryBlocker(entry)) {
+    throw new Error(
+      `Plugin "${entry.id}" cannot be installed: the registry entry has no reviewed bundle hash or publisher signature required by deployment policy.`,
+    );
+  }
   if (entry.bundleSha256) {
     // The announced hash replaces any earlier pin. Where that was a v2 one, the
     // manifest was reviewed too: the next load is no first load, and a plugin

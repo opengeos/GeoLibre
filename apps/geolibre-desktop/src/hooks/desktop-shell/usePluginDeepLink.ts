@@ -26,6 +26,7 @@ import { scrubForIssueReport } from "../../lib/issue-report";
 import {
   fetchPluginRegistry,
   pinRegistryEntryBundle,
+  registryEntryBlocker,
   satisfiesMinVersion,
   type PluginRegistryEntry,
 } from "../../lib/plugin-registry";
@@ -250,6 +251,12 @@ export function usePluginDeepLink({
           } else if (!satisfiesMinVersion(__GEOLIBRE_VERSION__, entry.minGeoLibreVersion)) {
             console.warn(
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
+            );
+          } else if (registryEntryBlocker(entry)) {
+            // A link can only install entries the registry pins (and,
+            // where policy asks, signs); nothing is prompted for the rest.
+            console.warn(
+              `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: the registry entry has no reviewed bundle hash or publisher signature required by deployment policy.`,
             );
           } else {
             const apiCompatibility = checkPluginApiCompatibility(

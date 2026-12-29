@@ -7,11 +7,7 @@ import type { Feature, FeatureCollection, Geometry } from "geojson";
 import type { IControl } from "maplibre-gl";
 import type * as Proj4 from "proj4";
 
-export type GeoLibreMapControlPosition =
-  | "top-left"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-right";
+export type GeoLibreMapControlPosition = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export type GeoLibreBuiltInMapControl =
   | "navigation"
@@ -54,14 +50,11 @@ export interface GeoLibrePlugin {
   // the optimistic active state.
   activate: (app: GeoLibreAppAPI) => boolean | void | Promise<boolean | void>;
   deactivate: (app: GeoLibreAppAPI) => void;
-  handleUrlParameters?: (
-    app: GeoLibreAppAPI,
-    params: URLSearchParams
-  ) => void | Promise<void>;
+  handleUrlParameters?: (app: GeoLibreAppAPI, params: URLSearchParams) => void | Promise<void>;
   getMapControlPosition?: () => GeoLibreMapControlPosition;
   setMapControlPosition?: (
     app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition
+    position: GeoLibreMapControlPosition,
   ) => boolean | void;
   getProjectState?: () => unknown;
   applyProjectState?: (app: GeoLibreAppAPI, state: unknown) => boolean | void;
@@ -144,11 +137,7 @@ export interface GeoLibreAppAPI {
   // GeoLibre application version. See "API versioning and deprecation policy".
   getPluginApiVersion?: () => string;
   setBasemap: (styleUrl: string) => void;
-  addGeoJsonLayer: (
-    name: string,
-    data: FeatureCollection,
-    sourcePath?: string
-  ) => string;
+  addGeoJsonLayer: (name: string, data: FeatureCollection, sourcePath?: string) => string;
   // Replace a GeoJSON layer's features in place, or remove a layer.
   // See "Updating and removing layers".
   updateGeoJsonLayer?: (layerId: string, data: FeatureCollection) => boolean;
@@ -156,10 +145,7 @@ export interface GeoLibreAppAPI {
   listLayers?: () => GeoLibreLayerSummary[];
   getLayerFeatures?: (layerId: string) => Feature<Geometry | null>[];
   // Dress a layer with an SLD, QML or Mapbox GL style. See "Layer styles".
-  importLayerStyle?: (
-    layerId: string,
-    text: string
-  ) => GeoLibreImportLayerStyleResult;
+  importLayerStyle?: (layerId: string, text: string) => GeoLibreImportLayerStyleResult;
   // Show or hide a layer like the Layers panel's eye. See "Layer visibility".
   setLayerVisibility?: (layerId: string, visible: boolean) => void;
   getSelectedFeatures?: () => Feature<Geometry | null>[];
@@ -168,125 +154,85 @@ export interface GeoLibreAppAPI {
   // values" below.
   readRasterWindow?: (
     layerId: string,
-    options: GeoLibreRasterWindowOptions
+    options: GeoLibreRasterWindowOptions,
   ) => Promise<GeoLibreRasterWindowReading | null>;
   getDrawnFeatures?: () => Feature<Geometry | null>[];
-  onSelectionChange?: (
-    callback: (selection: GeoLibreSelection) => void
-  ) => () => void;
+  onSelectionChange?: (callback: (selection: GeoLibreSelection) => void) => () => void;
   getActiveMapTool?: () => GeoLibreActiveMapTool;
-  onActiveMapToolChange?: (
-    callback: (tool: GeoLibreActiveMapTool) => void
-  ) => () => void;
+  onActiveMapToolChange?: (callback: (tool: GeoLibreActiveMapTool) => void) => () => void;
   // GeoEditor sessions on a layer. See "GeoEditor sessions".
   getEditSessionLayerId?: () => string | null;
-  onEditSessionChange?: (
-    callback: (change: GeoLibreEditSessionChange) => void
-  ) => () => void;
+  onEditSessionChange?: (callback: (change: GeoLibreEditSessionChange) => void) => () => void;
   startEditSession?: (layerId: string) => Promise<boolean>;
   // Native raster/tile layers (see "Raster and tile layers" below). Each
   // returns the new layer's id and the layer appears in the Layers panel and
   // persists with the project, like addGeoJsonLayer does for vector data.
-  addTileLayer?: (
-    name: string,
-    url: string,
-    options?: GeoLibreTileLayerOptions
-  ) => string;
-  addWmtsLayer?: (
-    name: string,
-    url: string,
-    options?: GeoLibreTileLayerOptions
-  ) => string;
+  addTileLayer?: (name: string, url: string, options?: GeoLibreTileLayerOptions) => string;
+  addWmtsLayer?: (name: string, url: string, options?: GeoLibreTileLayerOptions) => string;
   addVectorTileLayer?: (
     name: string,
     url: string,
-    options: GeoLibreVectorTileLayerOptions
+    options: GeoLibreVectorTileLayerOptions,
   ) => string;
   addPMTilesLayer?: (
     name: string,
     url: string,
-    options?: GeoLibrePMTilesLayerOptions
+    options?: GeoLibrePMTilesLayerOptions,
   ) => Promise<string>;
-  setLayerRequestHeaders?: (
-    layerId: string,
-    headers: Record<string, string> | null
-  ) => boolean;
-  setUrlRequestHeaders?: (
-    urlPrefix: string,
-    headers: Record<string, string> | null
-  ) => void;
-  setLayerCapabilities?: (
-    layerId: string,
-    capabilities: Partial<LayerCapabilityFlags>
-  ) => boolean;
+  setLayerRequestHeaders?: (layerId: string, headers: Record<string, string> | null) => boolean;
+  setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
+  setLayerCapabilities?: (layerId: string, capabilities: Partial<LayerCapabilityFlags>) => boolean;
   setLayerPopup?: (layerId: string, popup: LayerPopupConfig | null) => boolean;
   listLayerLibrary?: () => Promise<GeoLibreLayerLibraryItem[]>;
   addLayerFromLibrary?: (
     entryId: string,
-    options?: GeoLibreAddLayerFromLibraryOptions
+    options?: GeoLibreAddLayerFromLibraryOptions,
   ) => Promise<string>;
   addWmsLayer?: (name: string, options: GeoLibreWmsLayerOptions) => string;
   addWfsLayer?: (name: string, options: GeoLibreWfsLayerOptions) => Promise<string>;
   // Native client-side COG (reads the GeoTIFF directly; band/rescale/colormap/
   // nodata controls). Resolves with the new layer's id (see "Raster and tile
   // layers" below).
-  addCogLayer?: (
-    name: string,
-    url: string,
-    options?: GeoLibreCogLayerOptions
-  ) => Promise<string>;
+  addCogLayer?: (name: string, url: string, options?: GeoLibreCogLayerOptions) => Promise<string>;
   // Zarr through the host's own @carbonplan/zarr-layer instance, with
   // crs/proj4 reprojection (see "Zarr layers" below).
-  addZarrLayer?: (
-    name: string,
-    url: string,
-    options: GeoLibreZarrLayerOptions
-  ) => Promise<string>;
+  addZarrLayer?: (name: string, url: string, options: GeoLibreZarrLayerOptions) => Promise<string>;
   // LAS/LAZ/COPC/EPT through the host's own LiDAR layer. Resolves with the new
   // layer's id (see "Point cloud layers" below).
   addPointCloudLayer?: (
     source: string | File | ArrayBuffer | Uint8Array,
-    options?: GeoLibrePointCloudLayerOptions
+    options?: GeoLibrePointCloudLayerOptions,
   ) => Promise<string>;
   // Apache Iceberg table (metadata JSON URL) through the host's Iceberg reader.
   // Resolves with the new layer's id (see "Iceberg layers" below).
-  addIcebergLayer?: (
-    url: string,
-    options?: GeoLibreIcebergLayerOptions
-  ) => Promise<string>;
+  addIcebergLayer?: (url: string, options?: GeoLibreIcebergLayerOptions) => Promise<string>;
   setZarrLayerSelector?: (
     layerId: string,
     // import type { ZarrLayerSelector } from "@geolibre/core";
-    selector: ZarrLayerSelector
+    selector: ZarrLayerSelector,
   ) => Promise<boolean>;
   // Click-to-value / region statistics on a Zarr layer (see "Zarr layers").
   queryZarrLayer?: (
     layerId: string,
     geometry: GeoLibreZarrQueryGeometry,
     selector?: GeoLibreZarrQuerySelector,
-    options?: GeoLibreZarrQueryOptions
+    options?: GeoLibreZarrQueryOptions,
   ) => Promise<GeoLibreZarrQueryResult | null>;
   // Register a layer the plugin added to the map itself, so it appears in the
   // Layers panel (see "Custom (WebGL) layers and paint ownership" below).
-  registerExternalNativeLayer?: (
-    layer: GeoLibreExternalNativeLayerRegistration
-  ) => void;
+  registerExternalNativeLayer?: (layer: GeoLibreExternalNativeLayerRegistration) => void;
   unregisterExternalNativeLayer?: (id: string) => void;
   // Layers-panel groups (folders). See "Layer groups" below.
   addLayerGroup?: (name?: string, layerIds?: string[]) => string;
   listLayerGroups?: () => GeoLibreLayerGroupSummary[];
-  moveLayersToGroup?: (
-    layerIds: string[],
-    groupId: string | null,
-    beforeLayerId?: string
-  ) => void;
+  moveLayersToGroup?: (layerIds: string[], groupId: string | null, beforeLayerId?: string) => void;
   moveLayerGroupToGroup?: (id: string, parentId: string | null) => void;
   removeLayerGroup?: (id: string) => void;
   // Time Slider adapters (see "Driving a layer's own time dimension" below).
   registerTemporalLayer?: (
     layerId: string,
     adapter: TemporalLayerAdapter,
-    options?: { bind?: boolean }
+    options?: { bind?: boolean },
   ) => () => void;
   unregisterTemporalLayer?: (layerId: string) => void;
   // See "Activating and deactivating other plugins" below.
@@ -298,11 +244,7 @@ export interface GeoLibreAppAPI {
   // Presign private S3 objects through a configured connection (see "Reading S3 objects").
   resolveReadableUrl?: (url: string, signal?: AbortSignal) => Promise<string>;
   // Save plugin output through the host's browser or native file dialog.
-  exportTextFile?: (
-    filename: string,
-    content: string,
-    options?: GeoLibreFileDialogOptions
-  ) => void;
+  exportTextFile?: (filename: string, content: string, options?: GeoLibreFileDialogOptions) => void;
   // Save binary plugin output (`Blob` or `Uint8Array`) through the host's
   // native or browser file dialog. Resolves to the saved path/name, or null
   // when the user cancels on desktop or in browsers with the File System Access
@@ -312,14 +254,11 @@ export interface GeoLibreAppAPI {
   saveBinaryFile?: (
     filename: string,
     data: Blob | Uint8Array,
-    options?: GeoLibreFileDialogOptions
+    options?: GeoLibreFileDialogOptions,
   ) => Promise<string | null>;
   // Convert WGS84 GeoJSON to GeoParquet with the host's established writer.
   // The filename is a base name without an extension.
-  exportGeoParquetFile?: (
-    filename: string,
-    data: FeatureCollection
-  ) => Promise<string | null>;
+  exportGeoParquetFile?: (filename: string, data: FeatureCollection) => Promise<string | null>;
   // Desktop only: fetch through the native client (see "Signing in with a session cookie").
   nativeFetch?: typeof globalThis.fetch;
   fitBounds?: (bounds: [number, number, number, number]) => void;
@@ -331,7 +270,10 @@ export interface GeoLibreAppAPI {
   // getMap()?.getBounds() — see "Reading the viewport" below.
   getViewBounds?: () => [number, number, number, number] | null;
   getMap?: () => import("maplibre-gl").Map | null;
-  registerMapProtocol?: (scheme: string, load: import("maplibre-gl").AddProtocolAction) => () => void;
+  registerMapProtocol?: (
+    scheme: string,
+    load: import("maplibre-gl").AddProtocolAction,
+  ) => () => void;
   // The active primary renderer, including while its canvas is being replaced.
   getMapRenderer?: () => "maplibre" | "mapbox" | "cesium" | "arcgis";
   // The CRS the map is drawn in ({ id, code, wmsSrs? }), or null on the default
@@ -352,9 +294,7 @@ export interface GeoLibreAppAPI {
   getMapboxAccessToken?: () => string | null;
   // The primary ArcGIS MapView or SceneView, or null on another renderer.
   // The shared deck overlay hosts flat maps and local scenes only.
-  getArcgisView?: () => ReturnType<
-    import("@geolibre/map").ArcgisEngine["getView"]
-  >;
+  getArcgisView?: () => ReturnType<import("@geolibre/map").ArcgisEngine["getView"]>;
   // The MapLibre-shaped map controls receive on ArcGIS, or null on another
   // renderer. Its style calls are recorded, not drawn by the SDK: the host
   // draws the store layers they mirror and GeoJSON overlays itself (see
@@ -371,10 +311,7 @@ export interface GeoLibreAppAPI {
   // canvas, readView), or null when the primary map is not a globe. The globe's
   // counterpart to getMap for plugins that declare engines: ["maplibre", "cesium"].
   getCesiumScene?: () => import("@geolibre/map").CesiumSceneHandle | null;
-  addMapControl: (
-    control: IControl,
-    position?: GeoLibreMapControlPosition
-  ) => boolean;
+  addMapControl: (control: IControl, position?: GeoLibreMapControlPosition) => boolean;
   removeMapControl: (control: IControl) => void;
   // The host's existing menu panels. See "Built-in control panels" below.
   openControlPanel?: {
@@ -387,16 +324,11 @@ export interface GeoLibreAppAPI {
   // Note: showing the "terrain" control (visible: true) also switches 3D
   // terrain on, mirroring the Controls menu so the user doesn't have to click
   // the control button as a second step. Hiding it turns terrain back off.
-  setBuiltInMapControlVisible: (
-    control: GeoLibreBuiltInMapControl,
-    visible: boolean
-  ) => boolean;
-  getBuiltInMapControlPosition: (
-    control: GeoLibreBuiltInMapControl
-  ) => GeoLibreMapControlPosition;
+  setBuiltInMapControlVisible: (control: GeoLibreBuiltInMapControl, visible: boolean) => boolean;
+  getBuiltInMapControlPosition: (control: GeoLibreBuiltInMapControl) => GeoLibreMapControlPosition;
   setBuiltInMapControlPosition: (
     control: GeoLibreBuiltInMapControl,
-    position: GeoLibreMapControlPosition
+    position: GeoLibreMapControlPosition,
   ) => boolean;
   getDeckGL?: () => Promise<GeoLibreDeckGL>;
   // This plugin's layers on the shared interleaved deck.gl overlay (see below).
@@ -429,34 +361,28 @@ export interface GeoLibreAppAPI {
   translate?: (
     key: string,
     defaultValue: string,
-    params?: Record<string, string | number>
+    params?: Record<string, string | number>,
   ) => string;
-  registerTranslations?: (
-    resources: Record<string, Record<string, string>>
-  ) => void;
+  registerTranslations?: (resources: Record<string, Record<string, string>>) => void;
   // Credential storage (see "Saving credentials" below).
   credentials?: GeoLibrePluginCredentials;
   // OAuth authorization-code sign-in (see "Signing in with OAuth" below).
   getOAuthRedirectUri?: () => string;
   authorizeInPopup?: (
     authorizationUrl: string,
-    options?: { timeoutMs?: number; issuer?: string }
+    options?: { timeoutMs?: number; issuer?: string },
   ) => Promise<string>;
   // Top toolbar menus (see "Toolbar menus" below).
   registerToolbarMenu?: (menu: GeoLibreToolbarMenu) => () => void;
   unregisterToolbarMenu?: (id: string) => void;
   // Items in the built-in menus (see "Adding items to built-in menus" below).
-  registerMenuContribution?: (
-    contribution: GeoLibreMenuContribution
-  ) => () => void;
+  registerMenuContribution?: (contribution: GeoLibreMenuContribution) => () => void;
   unregisterMenuContribution?: (id: string) => void;
   // Files dropped on the map (see "Receiving dropped files" below).
   registerFileHandler?: (handler: GeoLibreFileHandler) => () => void;
   unregisterFileHandler?: (id: string) => void;
   // Floating panels (see "Floating panels" below).
-  registerFloatingPanel?: (
-    panel: GeoLibreFloatingPanelRegistration
-  ) => () => void;
+  registerFloatingPanel?: (panel: GeoLibreFloatingPanelRegistration) => () => void;
   unregisterFloatingPanel?: (id: string) => void;
   openFloatingPanel?: (id: string) => boolean;
   closeFloatingPanel?: (id: string) => void;
@@ -512,7 +438,7 @@ export interface GeoLibreFileHandler {
   name: string; // shown in the drop status message
   extensions: string[]; // cheap pre-filter, e.g. [".zip", ".xml"]
   claim: (
-    files: GeoLibreDroppedFileInfo[]
+    files: GeoLibreDroppedFileInfo[],
   ) => GeoLibreDroppedFileInfo[] | Promise<GeoLibreDroppedFileInfo[]>;
   open: (files: GeoLibreDroppedFile[]) => void | Promise<void>;
 }
@@ -978,7 +904,6 @@ if (!(await app.startEditSession?.(myLayerId))) {
 
 All three are optional, so call them with optional chaining for older hosts.
 
-
 ## Updating and removing layers
 
 A plugin that shows data held elsewhere, such as records in a remote service, can keep its layer current without removing and re-adding it. `updateGeoJsonLayer` replaces a GeoJSON layer's features, as saving a GeoEditor session or refreshing a layer does: the layer keeps its id, name, place in the layer order, group, style and visibility. `removeLayer` removes a layer the way the Layers panel does.
@@ -1060,14 +985,11 @@ A plugin that adds features from a web service can dress them as the service doe
 
 ```typescript
 const layerId = app.addGeoJsonLayer("Land cover", features);
-const sld = await(
-  await fetch(
-    `${wmsUrl}?service=WMS&version=1.1.1&request=GetStyles&layers=M5:L4`
-  )
+const sld = await (
+  await fetch(`${wmsUrl}?service=WMS&version=1.1.1&request=GetStyles&layers=M5:L4`)
 ).text();
 const result = app.importLayerStyle?.(layerId, sld);
-if (result && !result.ok)
-  console.warn(`Style not applied (${result.reason})`, result.warnings);
+if (result && !result.ok) console.warn(`Style not applied (${result.reason})`, result.warnings);
 ```
 
 `result.warnings` lists what the style asked for that GeoLibre could not represent. On failure, `reason` is `invalid` when the text is not a style in any format read, `no-match` when it parsed but describes no symbology the layer can wear, `unsupported-layer` when the layer is not a vector layer; the layer is left untouched.
@@ -1147,21 +1069,14 @@ export interface GeoLibreCogLayerOptions {
 
 ```typescript
 // XYZ tiles (e.g. an imagery, topo, or DEM hillshade endpoint).
-app.addTileLayer?.(
-  "LINZ Aerial Imagery",
-  "https://tiles.example.nz/aerial/{z}/{x}/{y}.png",
-  {
-    attribution: "Sourced from LINZ. CC BY 4.0",
-    maxzoom: 22,
-    bounds: [166.0, -47.5, 178.6, -34.0],
-  }
-);
+app.addTileLayer?.("LINZ Aerial Imagery", "https://tiles.example.nz/aerial/{z}/{x}/{y}.png", {
+  attribution: "Sourced from LINZ. CC BY 4.0",
+  maxzoom: 22,
+  bounds: [166.0, -47.5, 178.6, -34.0],
+});
 
 // WMTS tile URL template.
-app.addWmtsLayer?.(
-  "LINZ Topo50",
-  "https://tiles.example.nz/topo50/{z}/{x}/{y}.png"
-);
+app.addWmtsLayer?.("LINZ Topo50", "https://tiles.example.nz/topo50/{z}/{x}/{y}.png");
 
 // WMS — pass the request parameters; the host builds the GetMap tile URL.
 app.addWmsLayer?.("LINZ Coverage", {
@@ -1198,11 +1113,10 @@ app.addWmsLayer?.("Bathymetry", {
 });
 
 // COG — read the GeoTIFF directly (client-side), with raster controls.
-const cogId = await app.addCogLayer?.(
-  "LINZ DEM",
-  "https://cog.example.nz/dem.tif",
-  { colormap: "terrain", nodata: -9999 }
-);
+const cogId = await app.addCogLayer?.("LINZ DEM", "https://cog.example.nz/dem.tif", {
+  colormap: "terrain",
+  nodata: -9999,
+});
 ```
 
 `addTileLayer`, `addWmtsLayer`, `addWmsLayer`, and `addWfsLayer` take an optional `metadata` object, merged into the new layer's `metadata`. Use it to leave a catalogue layer's provenance with it (the record id, a link to its metadata page, the publisher, the licence): it is shown in the layer's Metadata dialog and saved with the project. It must be a plain, JSON-serializable object, or the call throws (`addWfsLayer` rejects). GeoLibre's own keys win over a field of the same name, and credential-named fields (`token`, `apiKey`, ...) are stripped when the project is shared or exported. The Metadata dialog also shows the service address and request fields GeoLibre keeps on a service or tile layer's `source` (for WMS: `url`, `layers`, `styles`, `format`, `version`, `crs`, and `queryable` when false), with credentials removed.
@@ -1251,10 +1165,14 @@ export interface GeoLibreVectorTileLayerOptions {
   headers?: Record<string, string>; // sent with tile requests; see below
 }
 
-const layerId = app.addVectorTileLayer?.("Sites", "https://tiles.example.org/sites/{z}/{x}/{y}.pbf", {
-  sourceLayers: ["sites"],
-  maxzoom: 14,
-});
+const layerId = app.addVectorTileLayer?.(
+  "Sites",
+  "https://tiles.example.org/sites/{z}/{x}/{y}.pbf",
+  {
+    sourceLayers: ["sites"],
+    maxzoom: 14,
+  },
+);
 ```
 
 The URL must be absolute HTTP(S), and a template needs all three of `{z}`, `{x}` and `{y}`, written in lowercase (a URL with none is read as TileJSON). Other placeholders such as `{s}` or `{-y}` aren't recognized; for a TMS tileset, serve or rewrite an XYZ template. It throws when that isn't so, `name` is blank or not a string, `sourceLayers` is missing, empty or holds a blank name, `bounds` is not four numbers, the zoom range is out of bounds or inverted, or `opacity` is outside 0–1. The layer's `metadata.sourceKind` is `"plugin-vector-tiles"`; metadata keys GeoLibre uses to decide how a layer is drawn (`sourceKind`, `customLayerType`, `nativeLayerIds`, `sourceIds`, `sourceId`, `externalNativeLayer`, `externalDeckLayer`, `controlOwnsPaint`, `nativeFillExtrusion`) are dropped from `options.metadata`. With a TileJSON URL, MapLibre reads the zoom range from the TileJSON, so `minzoom` and `maxzoom` throw there; `bounds` is still kept as the extent **Zoom to layer** uses. `bounds` must lie within ±180° and ±90° with `west` ≤ `east` and `south` ≤ `north` (an extent can't cross the antimeridian). Tiles are drawn on MapLibre, Mapbox and the ArcGIS renderer, and draped on the Cesium globe, like other vector tile layers.
@@ -1434,17 +1352,13 @@ export interface GeoLibreZarrLayerOptions {
 // A projected national grid: crs/proj4 are forwarded to the renderer, which
 // reprojects on the GPU. Without them the store is read as WGS84 and lands in
 // the wrong place.
-const layerId = await app.addZarrLayer?.(
-  "seNorge tmax",
-  "https://example.no/senorge.zarr",
-  {
-    variable: "tmax",
-    selector: { time: { selected: 0, type: "index" } },
-    clim: [-30, 30],
-    colormap: "viridis",
-    crs: "EPSG:32633",
-  }
-);
+const layerId = await app.addZarrLayer?.("seNorge tmax", "https://example.no/senorge.zarr", {
+  variable: "tmax",
+  selector: { time: { selected: 0, type: "index" } },
+  clim: [-30, 30],
+  colormap: "viridis",
+  crs: "EPSG:32633",
+});
 
 // Drive a time slider without rebuilding the layer: the renderer keeps the
 // chunks it already fetched. (`addZarrLayer` is optional, so guard the id.)
@@ -1458,12 +1372,16 @@ if (layerId) {
 With `icechunk` set, the URL names an Icechunk repository rather than a plain Zarr store. GeoLibre opens it on `branch` (default `"main"`) with its own reader and renders the variable as for any Zarr layer. The layer is recorded under `<repository>#icechunk=<branch>`, so it saves, restores, and binds to the Time Slider exactly like a repository added from the STAC Catalogs panel, and two branches of one repository are two layers. The repository must be public over HTTP(S): `headers` is rejected with `icechunk`, because the repository reader cannot send them. GeoLibre keeps one reader per repository and branch for the life of the page, so a later add of the same branch shows the snapshot read the first time, not commits made since, until the page reloads.
 
 ```typescript
-await app.addZarrLayer?.("Precipitation", "https://example.org/stac/rasters/precip/precip.icechunk/", {
-  variable: "precip",
-  icechunk: { branch: "main" },
-  selector: { t: { selected: 0, type: "index" } },
-  clim: [0, 500],
-});
+await app.addZarrLayer?.(
+  "Precipitation",
+  "https://example.org/stac/rasters/precip/precip.icechunk/",
+  {
+    variable: "precip",
+    icechunk: { branch: "main" },
+    selector: { t: { selected: 0, type: "index" } },
+    clim: [0, 500],
+  },
+);
 ```
 
 ### Selectors
@@ -1585,10 +1503,13 @@ export interface GeoLibreIcebergLayerOptions {
   signal?: AbortSignal; // abandon the load; no layer is added once it aborts
 }
 
-const id = await app.addIcebergLayer?.("https://example.com/warehouse/t/metadata/v3.metadata.json", {
-  name: "Parcels",
-  rowLimit: 20_000,
-});
+const id = await app.addIcebergLayer?.(
+  "https://example.com/warehouse/t/metadata/v3.metadata.json",
+  {
+    name: "Parcels",
+    rowLimit: 20_000,
+  },
+);
 ```
 
 The table is read **unsigned**: the host does not sign the metadata URL or the data files it points to. A catalog that protects its tables with a token (for example a signed-URL catalog such as Planetary Computer) is not supported yet.
@@ -1625,7 +1546,7 @@ const detach = app.registerTemporalLayer?.(
     getTimeValues: () => times,
     setTime: (date) => showFrame(nearestFrame(date)),
   },
-  { bind: true }
+  { bind: true },
 );
 ```
 
@@ -1890,14 +1811,11 @@ Every `label` (the menu button's, a submenu trigger's, an action's) accepts a **
 ```typescript
 app.registerToolbarMenu?.({
   id: "my-plugin-menu",
-  label: () =>
-    app.translate?.("plugin.my-plugin.menu", "Workbench") ?? "Workbench",
+  label: () => app.translate?.("plugin.my-plugin.menu", "Workbench") ?? "Workbench",
   items: [
     {
       id: "open",
-      label: () =>
-        app.translate?.("plugin.my-plugin.open", "Open workbench") ??
-        "Open workbench",
+      label: () => app.translate?.("plugin.my-plugin.open", "Open workbench") ?? "Open workbench",
       onSelect: () => app.openRightPanel?.("my-workbench"),
     },
   ],
@@ -2008,8 +1926,7 @@ The GeoLibre UI is translated with react-i18next, but a plugin renders its panel
 const locale = app.getLocale?.() ?? "en";
 
 // Resolve a key, falling back to your own English text when no catalog has it.
-const title =
-  app.translate?.("plugin.my-plugin.title", "Workbench") ?? "Workbench";
+const title = app.translate?.("plugin.my-plugin.title", "Workbench") ?? "Workbench";
 const label = app.translate?.("plugin.my-plugin.count", "{{n}} features", {
   n: 3,
 });
@@ -2154,7 +2071,11 @@ const http = app.nativeFetch ?? fetch;
 await http(`${server}/o/token/`, {
   method: "POST",
   headers: { "x-geolibre-expected-status": "400" }, // comma-separated statuses
-  body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code, client_id }),
+  body: new URLSearchParams({
+    grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+    device_code,
+    client_id,
+  }),
 });
 ```
 
@@ -2172,8 +2093,7 @@ const unregister = app.registerFloatingPanel?.({
   title: "Data QA",
   defaultWidth: 300,
   render(container) {
-    container.textContent =
-      "Rendered by the plugin via registerFloatingPanel().";
+    container.textContent = "Rendered by the plugin via registerFloatingPanel().";
     return () => {
       // optional cleanup, run on close/unregister
     };
@@ -2315,7 +2235,7 @@ a `plugins` array, of entries:
 
 `id`, `name`, `version`, and `manifestUrl` are required; the rest are optional. A relative `manifestUrl` is resolved against the registry location, so a plugin hosted alongside the registry (e.g. `sample/plugin.json`) can be listed with a relative path. `minGeoLibreVersion` gates installation against the running GeoLibre application version, while `pluginApiVersion` gates installation, updates, and activation independently against the host plugin API version (`PLUGIN_API_VERSION`). Both checks must pass when both fields are declared. `publishableSettings` is optional and lets a plugin's project state (`getProjectState()`) survive "Strip credentials" and shared or exported projects. By default an external plugin's whole state is dropped there and counted as credential-bearing, because it can hold anything. List the top-level state keys that are safe to publish (`["search", "filters"]`), or use `true` to keep the whole state. The declaration is reviewed with the registry entry and is never read from a project file. What is kept is still scrubbed for credential-named fields and credentialed URLs, and a registry entry cannot widen a built-in plugin's list. Keep secrets out of those keys; use `app.credentials` for them.
 
-`bundleSha256` is optional: the lowercase hex SHA-256 of the published bundle, computed the way `computePluginBundleHash` in `plugin-integrity.ts` does (SHA-256 of the entry, SHA-256 of the style or of an empty string, then SHA-256 of the two digests). The hosted registry generates it for every plugin it serves. When an entry has one, installing it from the marketplace or a `?plugin=` deep link pins that hash before the URL is installed, so the first load checks the downloaded code against the reviewed hash instead of trusting whatever the URL serves first; a mismatch is held back like any changed bundle. The Update action likewise refuses a download that doesn't match, before evaluating it. An entry without `bundleSha256` keeps the trust-on-first-use pin.
+`bundleSha256` is required for an entry to be installable (deployment policy `plugins.requireBundleHash: false` relaxes this to the former trust-on-first-use behaviour): the lowercase hex SHA-256 of the published bundle, computed the way `computePluginBundleHash` in `plugin-integrity.ts` does (SHA-256 of the entry, SHA-256 of the style or of an empty string, then SHA-256 of the two digests). The hosted registry generates it for every plugin it serves. When an entry has one, installing it from the marketplace or a `?plugin=` deep link pins that hash before the URL is installed, so the first load checks the downloaded code against the reviewed hash instead of trusting whatever the URL serves first; a mismatch is held back like any changed bundle. The Update action likewise refuses a download that doesn't match, before evaluating it. An entry without `bundleSha256` is listed with the reason but cannot be installed, updated or trusted from a `?plugin=` link unless policy relaxes the requirement. An entry may also carry `signature: { "alg": "ed25519", "keyId": "…", "sig": "<base64>" }`, a publisher signature over `"geolibre-plugin-bundle\n" + id + "\n" + version + "\n" + bundleSha256 + "\n"`, which GeoLibre verifies against the deployment's `plugins.publisherKeys` and can require (`plugins.requirePublisherSignature`). The registry document itself can be signed with a detached `<registry URL>.sig`; see [Signed registries](deployment-policy.md#signed-registries).
 
 The registry's maintainers can also pull plugins through `blocklist.json`, published next to the registry (`https://plugins.geolibre.app/blocklist.json` for the hosted one, or `blocklist.json` beside a configured `registryUrl`). GeoLibre fetches it once per session before loading external plugins and caches it for offline starts. An entry with only an `id` blocks every version of that plugin from every external source (registry, manifest URL, zip, plugin directory): installing and loading are refused through the same policy gate as deployment-policy `blocked`, with the entry's `reason` shown. An entry that also has a `bundleSha256` blocks just that bundle, from every external source: a URL plugin, zip archive or plugin directory with exactly that code isn't loaded or installed, and an Update to it is refused, all before the code runs. Bundled drop-ins are never blocked. If the blocklist can't be fetched (or returns 404 after a list was cached), the cached copy applies; a registry that has never published one blocks nothing.
 
@@ -2389,16 +2309,12 @@ export default {
   activate(app) {
     // Share this function with the panel's Add button.
     async function addCities(input, context) {
-      if (
-        !input ||
-        typeof input !== "object" ||
-        typeof input.name !== "string"
-      ) {
+      if (!input || typeof input !== "object" || typeof input.name !== "string") {
         throw new Error("name must be a string");
       }
       const response = await fetch(
         "https://raw.githubusercontent.com/opengeos/leafmap/master/examples/data/us_cities.geojson",
-        { signal: context?.signal }
+        { signal: context?.signal },
       );
       if (!response.ok) throw new Error(`Download failed: ${response.status}`);
       const data = await response.json();
@@ -2537,7 +2453,7 @@ export default {
         "For PM2.5 questions, call plugin_11_air-quality_get_pm25_ranking directly",
         "with its own arguments. Never wrap it in run_sql or use it as a FROM clause;",
         "it is not a SQL table function.",
-      ].join(" ")
+      ].join(" "),
     );
   },
   deactivate() {
@@ -2692,9 +2608,7 @@ const reading = await app.readRasterWindow?.(layerId, {
   signal: controller.signal,
 });
 const values =
-  reading?.values.filter(
-    (value) => Number.isFinite(value) && value !== reading.nodata
-  ) ?? [];
+  reading?.values.filter((value) => Number.isFinite(value) && value !== reading.nodata) ?? [];
 if (values.length === 0) return; // window missed the raster entirely
 ```
 

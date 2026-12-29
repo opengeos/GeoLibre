@@ -153,16 +153,24 @@ An array of the capability names from
 
 ### `plugins`
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `registryUrl` | string | Plugin marketplace registry URL, absolute or relative to the app. |
-| `allowed` | string[] | External plugin ids allowed to load. Omit for any; `[]` for none. |
-| `blocked` | string[] | External plugin ids never loaded. |
-| `disabledBuiltins` | string[] | Built-in plugin ids disabled by policy (inactive on startup and project restore, prevented from activating or loading lazily). |
-| `sideload` | boolean | Allow installing from a manifest URL, zip, directory or project file (default true). |
-| `defaultActive` | string[] | Plugin ids active in a fresh project. |
-| `openPanel` | string | Panel id to open automatically on startup in a fresh project. |
-| `fileAccess` | object (plugin id → string[]) | Literal absolute file paths each plugin may read; honoured only from a machine-wide policy file. |
+| Field                       | Type                          | Meaning                                                                                                                                                                                                                                                                     |
+| --------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registryUrl`               | string                        | Plugin marketplace registry URL, absolute or relative to the app.                                                                                                                                                                                                           |
+| `allowed`                   | string[]                      | External plugin ids allowed to load. Omit for any; `[]` for none.                                                                                                                                                                                                           |
+| `blocked`                   | string[]                      | External plugin ids never loaded.                                                                                                                                                                                                                                           |
+| `disabledBuiltins`          | string[]                      | Built-in plugin ids disabled by policy (inactive on startup and project restore, prevented from activating or loading lazily).                                                                                                                                              |
+| `sideload`                  | boolean                       | Allow installing from a manifest URL, zip, directory or project file (default true).                                                                                                                                                                                        |
+| `defaultActive`             | string[]                      | Plugin ids active in a fresh project.                                                                                                                                                                                                                                       |
+| `openPanel`                 | string                        | Panel id to open automatically on startup in a fresh project.                                                                                                                                                                                                               |
+| `fileAccess`                | object (plugin id → string[]) | Literal absolute file paths each plugin may read; honoured only from a machine-wide policy file.                                                                                                                                                                            |
+| `registrySigningKeys`       | object[]                      | Ed25519 public keys (`keyId`, `alg: "ed25519"`, raw `publicKey` in base64) trusted to sign the registry. When any is listed the registry must come with a valid detached signature at `<registry URL>.sig`, or it is rejected. See [Signed registries](#signed-registries). |
+| `publisherKeys`             | object[]                      | Keys (same shape) trusted to sign individual registry entries over id, version and `bundleSha256`.                                                                                                                                                                          |
+| `requireBundleHash`         | boolean                       | Registry entries need a reviewed `bundleSha256` to be installed, updated or trusted from a `?plugin=` link (default true). `false` restores trust-on-first-use installs.                                                                                                    |
+| `requirePublisherSignature` | boolean                       | Registry entries need a valid publisher signature from `publisherKeys` to be installed (default false).                                                                                                                                                                     |
+
+#### Signed registries
+
+A deployment that runs its own registry can have GeoLibre authenticate it: list the registry's Ed25519 public keys in `registrySigningKeys` and publish `<registry URL>.sig` next to the registry, a JSON document `{ "signatures": [{ "alg": "ed25519", "keyId": "…", "sig": "<base64>" }] }` over the exact bytes served. One valid signature from a listed key is enough, so a key can be rotated by signing with both for a while. A missing, malformed or non-matching signature rejects the whole registry and Manage Plugins shows why. `scripts/geostudio/sign-plugin-registry.mjs` generates keys, signs, verifies and produces entry signatures without any dependency. Without `registrySigningKeys` nothing is fetched or required. Whatever the signature setting, entries without a reviewed `bundleSha256` cannot be installed unless `requireBundleHash` is `false`.
 
 ### `services`
 
