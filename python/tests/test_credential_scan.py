@@ -52,7 +52,7 @@ def test_catches_inlined_env_object(tmp_path: Path) -> None:
     """The whole-object env shape Vite inlines is caught by name."""
     bundle = (
         f'{{PROD:!0,VITE_GOOGLE_MAPS_API_KEY:"{GOOGLE_KEY}",'
-        'VITE_PROTOMAPS_API_KEY:"52c129d45874742d"}}'
+        'VITE_PROTOMAPS_API_KEY:"0123456789abcdef"}}'
     )
     findings = scan_for_credentials(write(tmp_path, {"assets/ClerkGate-abc.js": bundle}))
     assert any("VITE_GOOGLE_MAPS_API_KEY" in f for f in findings)
