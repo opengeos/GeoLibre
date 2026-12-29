@@ -287,7 +287,8 @@ export function MapboxCanvas({
               next.layerGroups !== previous.layerGroups ||
               next.mapLayout.syncLayers !== previous.mapLayout.syncLayers ||
               targetPane?.layerVisibility !== previousPane?.layerVisibility ||
-              targetPane?.layerStyles !== previousPane?.layerStyles
+              targetPane?.layerStyles !== previousPane?.layerStyles ||
+              targetPane?.layerFilters !== previousPane?.layerFilters
             ) {
               const layers = applySecondaryPaneOverrides(
                 next.layers,

@@ -224,6 +224,7 @@ const FULL_REGISTRY_IDS = [
   "view.reset-pitch",
   "view.reset-pitch-bearing",
   "view.set-view",
+  "view.small-multiples",
   "view.comments",
   "view.theme",
   "view.color-vision.protanopia",

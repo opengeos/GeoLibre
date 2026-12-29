@@ -21,6 +21,7 @@ import { PaneRasterMirror } from "@geolibre/plugins/pane-raster-mirror";
 import { isRasterControlStoreLayer } from "@geolibre/plugins/raster-layer-sync";
 import {
   Button,
+  cn,
   ColorField,
   DropdownMenu,
   DropdownMenuContent,
@@ -32,6 +33,7 @@ import {
 import {
   Check,
   ChevronDown,
+  Funnel,
   Globe,
   Layers,
   Lock,
@@ -57,36 +59,59 @@ import { DeferredCesiumCanvas } from "./deferredCesiumCanvas";
 import { PrimaryArcgisCanvas, PrimaryMapboxCanvas } from "./desktopShellLazyPanels";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
+import { quickFilterTitle } from "../../lib/quick-filter-title";
 
 /**
- * An editable label shown centered at the top of a map pane. Empty by default;
- * users type a custom name (e.g. a date or scenario) to tell panes apart.
+ * An editable label at the top of a map pane. Empty by default; users type a
+ * custom name (e.g. a date or scenario) to tell panes apart. In small multiples
+ * it reads what the pane shows until a name is typed.
  */
 function PaneLabel({
   value,
+  shows,
   onChange,
   ariaLabel,
+  className,
 }: {
   value: string;
+  /** What the pane is narrowed to, standing in for a missing name. */
+  shows?: string;
   onChange: (value: string) => void;
   ariaLabel: string;
+  className: string;
 }) {
   const { t } = useTranslation();
   return (
-    // The wrapper is click-through so it never blocks map interaction; only the
-    // centered field itself is interactive. `max-w` keeps it clear of the
-    // top-left and top-right control clusters.
-    <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center">
-      <input
-        type="text"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        aria-label={ariaLabel}
-        placeholder={t("mapGrid.labelPlaceholder")}
-        className="pointer-events-auto h-7 w-32 max-w-[40%] rounded-md border border-input map-glass px-2 text-center text-sm text-foreground shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none"
-      />
-    </div>
+    <input
+      type="text"
+      dir="auto"
+      value={value}
+      size={Math.max(shows ? 5 : 13, (value || shows || "").length)}
+      onChange={(event) => onChange(event.target.value)}
+      aria-label={ariaLabel}
+      placeholder={shows || t("mapGrid.labelPlaceholder")}
+      title={value || shows || undefined}
+      className={cn(
+        "pointer-events-auto h-7 rounded-md border border-input map-glass px-2 text-center text-sm text-ellipsis text-foreground shadow-sm transition-colors focus-visible:border-ring focus-visible:outline-none",
+        shows ? "placeholder:text-foreground" : "placeholder:text-muted-foreground",
+        className,
+      )}
+    />
   );
+}
+
+/** What a pane's first layer filter keeps, or "" for a pane that shows everything. */
+function usePaneFilterTitle(viewId: string): string {
+  const { t, i18n } = useTranslation();
+  const layerFilters = useAppStore(
+    (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.layerFilters,
+  );
+  const [layerId, filters] = Object.entries(layerFilters ?? {})[0] ?? [];
+  const style = useAppStore((s) =>
+    layerId ? s.layers.find((layer) => layer.id === layerId)?.style : undefined,
+  );
+  if (!filters?.length) return "";
+  return quickFilterTitle(filters[0], style, t("quickFilters.blankValue"), i18n.language);
 }
 
 interface MapGridProps {
@@ -103,7 +128,8 @@ interface MapGridProps {
  * revokes the session URLs of rasters opened from local files (issue #4286).
  * With a larger grid it tiles
  * the primary map plus one {@link SecondaryMapCanvas} per `secondaryMapViews`
- * entry into a CSS grid. Every pane shares the primary's basemap and layers;
+ * entry into a CSS grid, whose last cells stay blank when the panes do not fill
+ * it. Every pane shares the primary's basemap and layers;
  * each secondary pane carries a layer-visibility toggle so it can show a
  * different subset of the shared layers, plus a button to drop the pane. Camera
  * sync between panes is handled inside the canvases (via the shared global
@@ -119,6 +145,8 @@ export function MapGrid({ children }: MapGridProps) {
   const cesiumToken = useCesiumIonToken();
 
   const split = rows * cols > 1;
+  const smallMultiples = secondaryMapViews.some((pane) => pane.layerFilters);
+  const blankCells = Math.max(0, rows * cols - 1 - secondaryMapViews.length);
 
   return (
     <div
@@ -140,11 +168,18 @@ export function MapGrid({ children }: MapGridProps) {
       >
         {children}
         {split ? (
-          <PaneLabel
-            value={primaryMapLabel}
-            onChange={setPrimaryMapLabel}
-            ariaLabel={t("mapGrid.labelLabel", { number: 1 })}
-          />
+          // The wrapper is click-through so it never blocks map interaction;
+          // only the centered field itself is interactive. `max-w` keeps it
+          // clear of the top-left and top-right control clusters.
+          <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center">
+            <PaneLabel
+              value={primaryMapLabel}
+              shows={smallMultiples ? t("quickFilters.allValues") : undefined}
+              onChange={setPrimaryMapLabel}
+              ariaLabel={t("mapGrid.labelLabel", { number: 1 })}
+              className="w-32 max-w-[40%]"
+            />
+          </div>
         ) : null}
       </div>
       {split
@@ -155,6 +190,11 @@ export function MapGrid({ children }: MapGridProps) {
               index={index}
               cesiumToken={cesiumToken}
             />
+          ))
+        : null}
+      {split
+        ? Array.from({ length: blankCells }, (_, index) => (
+            <div key={index} className="bg-background" data-testid="map-grid-blank" />
           ))
         : null}
     </div>
@@ -176,11 +216,12 @@ interface SecondaryMapPaneProps {
 }
 
 function SecondaryMapPane({ viewId, index, cesiumToken }: SecondaryMapPaneProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const removeSecondaryMapView = useAppStore((s) => s.removeSecondaryMapView);
   const setSecondaryMapLabel = useAppStore((s) => s.setSecondaryMapLabel);
   const setSecondaryViewKind = useAppStore((s) => s.setSecondaryViewKind);
   const label = useAppStore((s) => s.secondaryMapViews.find((p) => p.id === viewId)?.label ?? "");
+  const filterTitle = usePaneFilterTitle(viewId);
   // Absent viewKind means the default 2D map (back-compat with older panes).
   const renderer = useAppStore(
     (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.viewKind ?? "maplibre",
@@ -220,61 +261,76 @@ function SecondaryMapPane({ viewId, index, cesiumToken }: SecondaryMapPaneProps)
         )}
       </SectionErrorBoundary>
       {is3d && !cesiumToken ? <CesiumTokenHint /> : null}
-      <PaneLabel
-        value={label}
-        onChange={(value) => setSecondaryMapLabel(viewId, value)}
-        ariaLabel={t("mapGrid.labelLabel", { number: index + 2 })}
-      />
-      {/* eslint-disable-next-line local/no-physical-tailwind -- anchored to the map, whose controls sit at physical corners in every locale. */}
-      <div className="absolute left-2 top-2 z-10 flex items-center gap-1.5">
-        {/* Every renderer draws the shared layers, so the per-pane
-            layer-visibility toggle applies to each of them. */}
-        <PaneLayerToggle viewId={viewId} index={index} renderer={renderer} />
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+      {/* The label is centered over the map until it would run into the
+          buttons, then sits beside them, and goes below them where even that is
+          too narrow. Its padding is the room the map's own buttons take. The
+          strip runs left to right in every locale, as those sit at a physical
+          corner, and lets clicks between its items through to the map. */}
+      <div
+        dir="ltr"
+        className="@container pointer-events-none absolute inset-x-2 top-2 z-10 flex flex-wrap gap-1.5"
+      >
+        <div className="min-w-max grow basis-10.5">
+          <div dir={i18n.dir()} className="pointer-events-auto flex w-fit items-center gap-1.5">
+            {/* Every renderer draws the shared layers, so the per-pane
+              layer-visibility toggle applies to each of them. */}
+            <PaneLayerToggle viewId={viewId} index={index} renderer={renderer} />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="flex h-7 w-7 items-center justify-center rounded-md border border-input map-glass text-muted-foreground shadow-sm hover:bg-accent"
+                  aria-label={t("mapGrid.renderingEngineLabel", { number: index + 2 })}
+                >
+                  {is3d ? <Globe className="h-4 w-4" /> : <MapIcon className="h-4 w-4" />}
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuRadioGroup
+                  value={renderer}
+                  onValueChange={(value) =>
+                    setSecondaryViewKind(
+                      viewId,
+                      value === "cesium" || value === "mapbox" || value === "arcgis"
+                        ? value
+                        : "maplibre",
+                    )
+                  }
+                >
+                  <DropdownMenuRadioItem value="maplibre">
+                    {t("toolbar.item.rendererMapLibre")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="mapbox">
+                    {t("toolbar.item.rendererMapbox")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="arcgis">
+                    {t("toolbar.item.rendererArcgis")}
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="cesium">
+                    {t("toolbar.item.rendererCesium")}
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <button
               type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-input map-glass text-muted-foreground shadow-sm hover:bg-accent"
-              aria-label={t("mapGrid.renderingEngineLabel", { number: index + 2 })}
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-input map-glass text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground"
+              aria-label={t("mapGrid.removePane", { number: index + 2 })}
+              onClick={() => removeSecondaryMapView(viewId)}
             >
-              {is3d ? <Globe className="h-4 w-4" /> : <MapIcon className="h-4 w-4" />}
+              <X className="h-4 w-4" />
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuRadioGroup
-              value={renderer}
-              onValueChange={(value) =>
-                setSecondaryViewKind(
-                  viewId,
-                  value === "cesium" || value === "mapbox" || value === "arcgis"
-                    ? value
-                    : "maplibre",
-                )
-              }
-            >
-              <DropdownMenuRadioItem value="maplibre">
-                {t("toolbar.item.rendererMapLibre")}
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="mapbox">
-                {t("toolbar.item.rendererMapbox")}
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="arcgis">
-                {t("toolbar.item.rendererArcgis")}
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="cesium">
-                {t("toolbar.item.rendererCesium")}
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <button
-          type="button"
-          className="flex h-7 w-7 items-center justify-center rounded-md border border-input map-glass text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={t("mapGrid.removePane", { number: index + 2 })}
-          onClick={() => removeSecondaryMapView(viewId)}
-        >
-          <X className="h-4 w-4" />
-        </button>
+          </div>
+        </div>
+        <div className="max-w-full grow pe-12">
+          <PaneLabel
+            value={label}
+            shows={filterTitle}
+            onChange={(value) => setSecondaryMapLabel(viewId, value)}
+            ariaLabel={t("mapGrid.labelLabel", { number: index + 2 })}
+            className="max-w-full"
+          />
+        </div>
       </div>
     </div>
   );
@@ -295,7 +351,7 @@ interface PaneLayerToggleProps {
  * the Mirror Primary action.
  */
 function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // eslint-disable-next-line local/no-renderer-kind-checks -- per-engine layer support table
   const is3d = renderer === "cesium";
   // The layer list lives in the dropdown, which renders only while open, so
@@ -391,10 +447,14 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
   const layerStyles = useAppStore(
     (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.layerStyles,
   );
+  const layerFilters = useAppStore(
+    (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.layerFilters,
+  );
   const setSyncLayers = useAppStore((s) => s.setSyncLayers);
   const setSecondaryLayerVisibility = useAppStore((s) => s.setSecondaryLayerVisibility);
   const setSecondaryLayerStyle = useAppStore((s) => s.setSecondaryLayerStyle);
   const clearSecondaryLayerOverride = useAppStore((s) => s.clearSecondaryLayerOverride);
+  const clearSecondaryLayerFilters = useAppStore((s) => s.clearSecondaryLayerFilters);
   const mirrorPrimaryLayersToPane = useAppStore((s) => s.mirrorPrimaryLayersToPane);
   const setLayerVisibility = useAppStore((s) => s.setLayerVisibility);
   const setLayerOpacity = useAppStore((s) => s.setLayerOpacity);
@@ -499,6 +559,8 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
               const layerOverridden =
                 !syncLayers && hasSecondaryLayerOverride(paneOverrides, layer.id);
               const expanded = expandedLayerId === layer.id;
+              const filters =
+                layerFilters && Object.hasOwn(layerFilters, layer.id) ? layerFilters[layer.id] : [];
 
               const only2d = is3d && !isCesiumSupportedLayerType(layer);
               const only3d = !is3d && isCesiumOnlyLayer(layer);
@@ -594,6 +656,35 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
                       )}
                     </button>
                   </div>
+                  {filters.length > 0 ? (
+                    <div className="flex items-center gap-1 pb-1 ps-7 pe-1.5 text-xs text-muted-foreground">
+                      <Funnel className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {filters
+                          .map((filter) =>
+                            t("mapGrid.layerFilter", {
+                              field: filter.field,
+                              value: quickFilterTitle(
+                                filter,
+                                layer.style,
+                                t("quickFilters.blankValue"),
+                                i18n.language,
+                              ),
+                            }),
+                          )
+                          .join(", ")}
+                      </span>
+                      <button
+                        type="button"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-accent hover:text-foreground"
+                        aria-label={t("mapGrid.clearLayerFilter", { name: layer.name })}
+                        title={t("mapGrid.clearLayerFilter", { name: layer.name })}
+                        onClick={() => clearSecondaryLayerFilters(viewId, layer.id)}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : null}
                   {expanded && !mainMapOnlyControl ? (
                     <div className="space-y-2 border-t border-border/60 bg-muted/30 px-2.5 py-2">
                       <div className="space-y-1">
@@ -691,7 +782,8 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
         onClick={() => setMenuOpen((open) => !open)}
       >
         <Layers className="h-3.5 w-3.5" />
-        {t("mapGrid.layers")}
+        {/* The word gives way to the pane's label in a narrow pane. */}
+        <span className="hidden @md:inline">{t("mapGrid.layers")}</span>
         {syncLayers ? (
           <Lock className="h-3 w-3 text-primary" aria-hidden="true" />
         ) : hasOverrides ? (

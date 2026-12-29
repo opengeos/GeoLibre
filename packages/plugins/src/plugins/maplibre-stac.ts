@@ -8,7 +8,7 @@ import { PLANET_OPEN_DATA_PLUGIN_ID } from "../plugin-ids";
 export { PLANET_OPEN_DATA_PLUGIN_ID } from "../plugin-ids";
 import { defineBuiltInPlugin, builtInPluginMetadata } from "../builtin-plugin-metadata";
 import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
-import { DEFAULT_LAYER_STYLE, useAppStore } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, hiddenLayerGroups, useAppStore } from "@geolibre/core";
 import {
   fillLayerId,
   lineLayerId,
@@ -1223,14 +1223,8 @@ export function revealCogLayer(href: string): boolean {
   const layer = layers.find((entry) => entry.type === "cog" && entry.sourcePath === href);
   if (!layer) return false;
   setLayerVisibility(layer.id, true);
-  // The visited set ends the walk if a damaged project has groups that contain each other.
-  const visited = new Set<string>();
-  let groupId = layer.groupId;
-  while (groupId && !visited.has(groupId)) {
-    visited.add(groupId);
-    const group = layerGroups.find((entry) => entry.id === groupId);
-    if (group && !group.visible) setLayerGroupVisibility(group.id, true);
-    groupId = group?.parentId;
+  for (const group of hiddenLayerGroups(layer, layerGroups)) {
+    setLayerGroupVisibility(group.id, true);
   }
   return true;
 }

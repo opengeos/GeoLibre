@@ -49,8 +49,8 @@ file contents do not change.
 | `widgets`         | array   | Optional Dashboard panel chart widgets (see below); omitted when there are none                              |
 | `appParameters`   | array   | Optional project-level reactive controls (`number`, `select`, `boolean`, `date-range`, `aoi`) driving derived layers in both authoring and `layout=viewer` modes; omitted when empty |
 | `dashboardColumns`| number  | Optional Dashboard widget-grid column count (1-6, default 2); omitted when default                          |
-| `mapLayout`       | object  | Optional multi-map grid (`rows`, `cols`, `syncView`, optional `syncLayers`); omitted for a single map        |
-| `secondaryMapViews` | array | Optional panes past the primary one, each with its own camera, `layerVisibility`, and optional `layerStyles` (`opacity`, `fillColor`, `strokeColor`); omitted for a single map |
+| `mapLayout`       | object  | Optional multi-map grid (`rows`, `cols`, `syncView`, optional `syncLayers`, optional `emptyCells`: how many of the last cells have no pane); omitted for a single map |
+| `secondaryMapViews` | array | Optional panes past the primary one, each with its own camera, `layerVisibility`, optional `layerStyles` (`opacity`, `fillColor`, `strokeColor`), and optional `layerFilters` (layer id → [quick filters](#layer-object) that pane applies on top of the layer's own, as small multiples do); omitted for a single map |
 | `primaryMapLabel` | string  | Optional label for the primary pane of a multi-map grid                                                      |
 | `overviewMap`     | object  | Optional on-map overview / minimap config (`visible`, `collapsed`, `position`, `width`, `height`, `zoomOffset`, `datasetMode`, `layerIds`, optional `basemapStyleUrl`); omitted when default |
 | `bookmarks`       | array   | Optional saved map views from the Bookmarks panel (see below); omitted when there are none                   |

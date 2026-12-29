@@ -34,7 +34,7 @@ describe("credential scan", () => {
     const bundle =
       '{BASE_URL:"./",PROD:!0,VITE_GOOGLE_MAPS_API_KEY:"AIza' +
       "B".repeat(35) +
-      '",VITE_PROTOMAPS_API_KEY:"52c129d45874742d"}';
+      '",VITE_PROTOMAPS_API_KEY:"0123456789abcdef"}';
     const findings = scan({ "assets/ClerkGate-abc.js": bundle });
     assert.ok(
       findings.some((f) => f.includes("VITE_GOOGLE_MAPS_API_KEY")),

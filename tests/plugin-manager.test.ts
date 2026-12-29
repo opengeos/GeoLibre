@@ -948,6 +948,31 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
       assert.deepEqual(manager.getProjectState().activePluginIds, []);
     });
 
+    it("leaves a plugin off that was on before the choice when the restore does not list it", async () => {
+      const manager = new PluginManager();
+      const finish = loadingCatalog(manager, { exclusiveGroup: "stac-browser" });
+      manager.register(testPlugin({ id: "sibling", exclusiveGroup: "stac-browser" }));
+      manager.activate("sibling", app);
+      const activation = manager.activate("catalog", app);
+      manager.restoreProjectState({ ...listing("sibling"), activePluginIds: [] }, app, {
+        keepChoices: ["catalog"],
+      });
+      finish(false);
+      await activation;
+      assert.deepEqual(manager.getProjectState().activePluginIds, []);
+    });
+
+    it("leaves that plugin off when a replacement with the same id fails", async () => {
+      const { manager, finish, activation } = displaceSibling();
+      finish(true);
+      assert.equal(await activation, true);
+
+      manager.unregister("catalog", app);
+      manager.register(testPlugin({ id: "catalog", activate: async () => false }));
+      assert.equal(await manager.activate("catalog", app), false);
+      assert.deepEqual(manager.getProjectState().activePluginIds, []);
+    });
+
     it("leaves that plugin off when a later try fails", async () => {
       const manager = new PluginManager();
       const results = [Promise.resolve(true), Promise.resolve(false)];
