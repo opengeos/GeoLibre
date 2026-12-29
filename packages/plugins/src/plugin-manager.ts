@@ -1158,6 +1158,12 @@ export class PluginManager {
       resetMissingSettings?: boolean;
       mapReplaced?: boolean;
       /**
+       * This project was already restored onto this map, and only the map style
+       * was reloaded (a basemap change). Active plugins keep their live state
+       * and position: `state` can be older, or have nothing for them.
+       */
+      styleReloaded?: boolean;
+      /**
        * Plugins switched on in this project that `state` does not list yet,
        * because they are still loading. They stay on, unless the map was
        * replaced or changed its engine under them.
@@ -1349,6 +1355,7 @@ export class PluginManager {
       ) {
         continue;
       }
+      if (options.styleReloaded && this.active.has(id)) continue;
       // One scoped app per plugin so any menu it (re)registers from
       // setMapControlPosition/applyProjectState is owner-tagged correctly.
       const scopedApp = scopeForRestore(id);

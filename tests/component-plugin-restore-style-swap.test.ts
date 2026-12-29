@@ -1,0 +1,123 @@
+import { useAppStore } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { renderHook } from "@testing-library/react";
+import type { MapEngine } from "@geolibre/map";
+import type { GeoLibrePlugin } from "@geolibre/plugins";
+
+const { usePluginStateRestore } =
+  await import("../apps/geolibre-desktop/src/hooks/desktop-shell/usePluginStateRestore");
+const { rendererCapabilities } = await import("@geolibre/map");
+const { createAppAPI, getPluginManager } =
+  await import("../apps/geolibre-desktop/src/hooks/usePlugins");
+
+const ID = "style-swap-search";
+
+const makeEngine = () =>
+  ({
+    kind: "maplibre",
+    capabilities: rendererCapabilities("maplibre"),
+    getMap: () => null,
+  }) as unknown as MapEngine;
+
+const projectPlugins = (settings: Record<string, unknown>) => ({
+  manifestUrls: [],
+  activePluginIds: [ID],
+  mapControlPositions: {},
+  settings,
+});
+
+/**
+ * A basemap change reports the same engine ready again (`mapReadyGeneration`),
+ * without a project load. What the user did in a plugin since must stay.
+ */
+describe("plugin state across a basemap change", () => {
+  let live: unknown;
+  let activations: number;
+  let mapControllerRef: { current: MapEngine };
+
+  const plugin: GeoLibrePlugin = {
+    id: ID,
+    name: "Style swap search",
+    version: "1.0.0",
+    clearsStateOnProjectLoad: true,
+    activate: () => {
+      activations += 1;
+    },
+    deactivate: () => {},
+    getProjectState: () => live,
+    applyProjectState: (_app, state) => {
+      live = state;
+    },
+  };
+
+  const render = () =>
+    renderHook(
+      ({ ready, project }: { ready: number; project: number }) =>
+        usePluginStateRestore({
+          mapControllerRef,
+          externalPluginsReady: true,
+          enforceViewerPlugins: () => {},
+          mapReadyGeneration: ready,
+          projectGeneration: project,
+          projectUrlSettled: true,
+        }),
+      { initialProps: { ready: 1, project: 1 } },
+    );
+
+  beforeEach(() => {
+    live = undefined;
+    activations = 0;
+    mapControllerRef = { current: makeEngine() };
+    getPluginManager().register(plugin);
+  });
+
+  afterEach(() => {
+    getPluginManager().unregister(ID, createAppAPI(mapControllerRef));
+    useAppStore.setState({ projectPlugins: null });
+  });
+
+  it("keeps a state the project has not stored", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({}) });
+    const hook = render();
+    live = { text: "typed after the load" };
+    hook.rerender({ ready: 2, project: 1 });
+    assert.deepEqual(live, { text: "typed after the load" });
+    assert.equal(activations, 1);
+    hook.unmount();
+  });
+
+  it("keeps changes made since the stored state", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "stored" } }) });
+    const hook = render();
+    assert.deepEqual(live, { text: "stored" });
+    live = { text: "edited" };
+    hook.rerender({ ready: 2, project: 1 });
+    assert.deepEqual(live, { text: "edited" });
+    hook.unmount();
+  });
+
+  it("still applies the state of another project, and clears it when it has none", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({}) });
+    const hook = render();
+    live = { text: "first project" };
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "second project" } }) });
+    hook.rerender({ ready: 1, project: 2 });
+    assert.deepEqual(live, { text: "second project" });
+    useAppStore.setState({ projectPlugins: projectPlugins({}) });
+    hook.rerender({ ready: 1, project: 3 });
+    assert.equal(live, undefined);
+    hook.unmount();
+  });
+
+  it("still restores the plugins onto a new map", () => {
+    useAppStore.setState({ projectPlugins: projectPlugins({ [ID]: { text: "stored" } }) });
+    const hook = render();
+    live = undefined;
+    mapControllerRef.current = makeEngine();
+    hook.rerender({ ready: 2, project: 1 });
+    assert.deepEqual(live, { text: "stored" });
+    assert.equal(activations, 2);
+    hook.unmount();
+  });
+});

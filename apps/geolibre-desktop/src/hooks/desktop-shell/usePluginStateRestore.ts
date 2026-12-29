@@ -186,6 +186,10 @@ export function usePluginStateRestore({
     const pluginManager = getPluginManager();
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       mapReplaced: restoredPluginEngine.current !== null && restoredPluginEngine.current !== engine,
+      // A basemap change reports the same map ready again: not a project load.
+      styleReloaded:
+        restoredPluginEngine.current === engine &&
+        restoredPluginGeneration.current === projectGeneration,
       keepLoading: loadingPluginChoices(appAPI),
     });
     // MapController.init mounts the on-map layer control by default, so hide it
