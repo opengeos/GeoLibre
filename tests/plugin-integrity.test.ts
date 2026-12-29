@@ -235,10 +235,11 @@ describe("plugin bundle integrity pinning", () => {
     );
     assert.equal(tampered.status, "changed");
 
-    // Code or a plugin id that differs from the entry is still held back on the first load.
+    // Different code, another plugin id or activation by default is still held back on the first load.
     for (const served of [
       { ...bundle, entrySource: "console.log('evil')" },
       { ...bundle, manifest: { ...bundle.manifest, id: "other-plugin" } },
+      { ...bundle, manifest: { ...bundle.manifest, activeByDefault: true } },
     ]) {
       removePluginBundlePin(entry.manifestUrl);
       pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
@@ -254,6 +255,33 @@ describe("plugin bundle integrity pinning", () => {
     pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
     const reinstalled = await verifyPluginBundleIntegrity(entry.manifestUrl, bundle, "1.0.0");
     assert.equal(reinstalled.status, "unchanged");
+  });
+
+  it("keeps a pin another tab upgraded while a first load was being checked", async () => {
+    const manifestUrl = "https://plugins.example.com/two-tabs/plugin.json";
+    const bundle = {
+      entrySource: "console.log('registry')",
+      styleSource: null,
+      manifest: { id: "registry-plugin", assistant: { description: "Searches" } },
+    };
+    const v2 = await computePluginBundleHash(bundle);
+    pinRegistryEntryBundle({
+      id: "registry-plugin",
+      name: "Registry plugin",
+      version: "1.0.0",
+      manifestUrl,
+      bundleSha256: await computeLegacyPluginBundleHash(bundle),
+    });
+    const other = { ...bundle, entrySource: "console.log('other')" };
+    const check = verifyPluginBundleIntegrity(
+      manifestUrl,
+      other,
+      "1.0.0",
+      await computePluginBundleHash(other),
+    );
+    pinPluginBundle(manifestUrl, v2, "1.0.0", "registry-plugin");
+    assert.equal((await check).status, "changed");
+    assert.equal(getPluginBundlePin(manifestUrl), v2);
   });
 
   it("holds back a registry install over a reviewed v2 pin", async () => {

@@ -148,8 +148,9 @@ interface PinRecord {
   pluginId?: string;
   /**
    * Set on the pin a registry install writes for a URL with no reviewed v2 pin,
-   * and dropped by its first load, whatever the outcome. The user accepted this entry, and
-   * there is no earlier manifest declaration it could differ from.
+   * and dropped by its first integrity check, whatever the outcome. The install
+   * is the user's acceptance of the entry, so that check lets an `assistant`
+   * block through, which the announced v1 hash does not cover.
    */
   awaitingFirstLoad?: true;
 }
@@ -330,7 +331,9 @@ export async function verifyPluginBundleIntegrity(
     if (
       pin.hash === legacyHash &&
       idMatches &&
-      (pin.awaitingFirstLoad || !hasUnreviewedV2ManifestFields(bundle.manifest))
+      (pin.awaitingFirstLoad
+        ? bundle.manifest?.activeByDefault !== true
+        : !hasUnreviewedV2ManifestFields(bundle.manifest))
     ) {
       // Only auto-upgrade a legacy v1 pin silently when the manifest carries no
       // unreviewed assistant or activeByDefault declarations (and matches any
@@ -338,7 +341,8 @@ export async function verifyPluginBundleIntegrity(
       // explicitly reviews and accepts the newly covered v2 manifest fields.
       // The first load of a registry install is that acceptance: the registry
       // announces v1 hashes, so holding it back would block every new install
-      // of a plugin with those fields (#4403).
+      // of a plugin with an assistant block (#4403). Turning itself on by
+      // default is not part of it, and stays for the user to review.
       pinPluginBundle(
         url,
         currentHash,
@@ -350,7 +354,11 @@ export async function verifyPluginBundleIntegrity(
   }
   // A first load that does not match uses up the acceptance: a later one that
   // serves the announced code gets the full check.
-  if (pin.awaitingFirstLoad) pinPluginBundle(url, pin.hash, pin.version, pin.pluginId);
+  // Read the pin again: another tab may have upgraded it during the hashing.
+  const latest = readPins()[url];
+  if (latest?.awaitingFirstLoad && latest.hash === pin.hash) {
+    pinPluginBundle(url, latest.hash, latest.version, latest.pluginId);
+  }
   return {
     status: "changed",
     pinnedHash: pin.hash,
