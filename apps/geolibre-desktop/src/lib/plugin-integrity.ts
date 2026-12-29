@@ -148,7 +148,7 @@ interface PinRecord {
   pluginId?: string;
   /**
    * Set on the pin a registry install writes for a URL with no reviewed v2 pin,
-   * and dropped once its bundle has loaded. The user accepted this entry, and
+   * and dropped by its first load, whatever the outcome. The user accepted this entry, and
    * there is no earlier manifest declaration it could differ from.
    */
   awaitingFirstLoad?: true;
@@ -348,6 +348,9 @@ export async function verifyPluginBundleIntegrity(
       return { status: "unchanged" };
     }
   }
+  // A first load that does not match uses up the acceptance: a later one that
+  // serves the announced code gets the full check.
+  if (pin.awaitingFirstLoad) pinPluginBundle(url, pin.hash, pin.version, pin.pluginId);
   return {
     status: "changed",
     pinnedHash: pin.hash,

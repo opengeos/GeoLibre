@@ -240,11 +240,20 @@ describe("plugin bundle integrity pinning", () => {
       { ...bundle, entrySource: "console.log('evil')" },
       { ...bundle, manifest: { ...bundle.manifest, id: "other-plugin" } },
     ]) {
+      removePluginBundlePin(entry.manifestUrl);
       pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
       const verdict = await verifyPluginBundleIntegrity(entry.manifestUrl, served, "1.0.0");
       assert.equal(verdict.status, "changed");
       assert.equal(getPluginBundlePin(entry.manifestUrl), announced);
+      // That was the first load: the announced code served later is checked in full.
+      const later = await verifyPluginBundleIntegrity(entry.manifestUrl, bundle, "1.0.0");
+      assert.equal(later.status, "changed");
     }
+
+    // Installing again over a v1 pin, held back or left by an earlier version, is a new acceptance.
+    pinRegistryEntryBundle({ ...entry, bundleSha256: announced });
+    const reinstalled = await verifyPluginBundleIntegrity(entry.manifestUrl, bundle, "1.0.0");
+    assert.equal(reinstalled.status, "unchanged");
   });
 
   it("holds back a registry install over a reviewed v2 pin", async () => {
