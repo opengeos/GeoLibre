@@ -529,6 +529,8 @@ export function useStylePanelDrafts(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       layer?.geojson,
+      layer?.datasetId,
+      layer?.geoarrow,
       layer?.id,
       layer?.metadata.sourceKind,
       layer?.type,

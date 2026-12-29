@@ -126,7 +126,7 @@ export type SuggestableLayer = ClassifiableLayer & {
 const SUGGESTION_SAMPLE_SIZE = 500;
 
 /** A view of the layer over at most {@link SUGGESTION_SAMPLE_SIZE} features. */
-function sampleLayer(layer: SuggestableLayer & VectorDataLayerLike): SuggestableLayer {
+export function sampleLayer(layer: SuggestableLayer & VectorDataLayerLike): SuggestableLayer {
   if (layer.geojson) {
     const features = layer.geojson.features ?? [];
     if (features.length <= SUGGESTION_SAMPLE_SIZE) return layer;
