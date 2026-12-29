@@ -409,6 +409,18 @@ describe("geojson-vt tiling worker", () => {
     (releaseReply as () => void)();
     const stale = await pending;
     assert.equal(stale.byteLength, 0);
+
+    // The same when another map keeps the old index alive.
+    const edited = {};
+    const other = {};
+    const shared = points(50, 3);
+    registerGeoJsonVtSource("S", shared, PLAIN, edited);
+    registerGeoJsonVtSource("S", shared, PLAIN, other);
+    const pendingShared = tile("S", [0, 0, 0]);
+    await new Promise((resolve) => setImmediate(resolve));
+    registerGeoJsonVtSource("S", points(50, 4), PLAIN, edited);
+    (releaseReply as () => void)();
+    assert.equal((await pendingShared).byteLength, 0);
   });
 });
 

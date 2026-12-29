@@ -59,6 +59,34 @@ function parseIsoDayBound(day: string | null | undefined): IsoDayBound | null {
     : null;
 }
 
+/** Whether an untrusted value is a quick filter that the compiler can read. */
+function isQuickFilter(value: unknown): value is LayerQuickFilter {
+  const filter = value as LayerQuickFilter | null;
+  const values: unknown = filter?.values ?? [];
+  const unsetOr = (type: string) => (item: unknown) => item == null || typeof item === type;
+  return (
+    typeof filter?.field === "string" &&
+    filter.field !== "" &&
+    ["categorical", "range", "date", "text"].includes(filter.kind) &&
+    Array.isArray(values) &&
+    values.every((item) => ["string", "number", "boolean"].includes(typeof item)) &&
+    [filter.start, filter.end, filter.text].every(unsetOr("string")) &&
+    [filter.min, filter.max].every(unsetOr("number"))
+  );
+}
+
+/**
+ * The usable quick filters in an untrusted list. One with a property of the
+ * wrong type is dropped whole, since the rest of it could keep other features
+ * than were chosen.
+ *
+ * @param value - The list as read from a project file.
+ * @returns The usable filters, in their original order.
+ */
+export function normalizeQuickFilters(value: unknown): LayerQuickFilter[] {
+  return Array.isArray(value) ? value.filter(isQuickFilter) : [];
+}
+
 /** A finite number, or `null` for every other input (including `NaN`). */
 function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;

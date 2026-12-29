@@ -4,6 +4,7 @@ import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
 import type { Feature, Geometry } from "geojson";
 import { horizontalBbox } from "@geolibre/core/worker-safe";
+import type { ShapeCache } from "./contains";
 import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
@@ -304,6 +305,7 @@ export function matchFeaturesByLocation(
     }
   }
 
+  const shapes: ShapeCache = new WeakMap();
   let unevaluableDropped = 0;
   const matches = inputFeatures.map((f) => {
     if (!f.geometry) return false;
@@ -315,12 +317,12 @@ export function matchFeaturesByLocation(
     let unevaluable = false;
     const testCandidate = (g: Feature): boolean => {
       try {
-        if (rawPredicate(f, g, test)) {
+        if (rawPredicate(f, g, test, shapes)) {
           matchesAny = true;
           return true;
         }
       } catch {
-        // Turf can't evaluate this pair (e.g. a GeometryCollection).
+        // This pair can't be evaluated (e.g. a geometry of an unknown type).
         unevaluable = true;
       }
       return false;
@@ -347,6 +349,9 @@ export function matchFeaturesByLocation(
         if (testCandidate(g)) break;
       }
     }
+    // Only the filter side is tested again. Keeping every input would take
+    // hundreds of megabytes for a large point layer.
+    shapes.delete(f.geometry);
     // For positive predicates an unevaluable pair is just a non-match. For the
     // complement (disjoint) we must NOT claim "no intersection" when a pair
     // couldn't be checked, so require every pair to have been evaluable.

@@ -129,6 +129,32 @@ narrowed. Switch the point renderer back to **Single symbol** to see the
 filtered features drawn individually, one circle each, with no cluster counts to
 misread.
 
+### Small multiples
+
+**View → Split view → Small multiples...** splits a layer into small maps, one for
+each value of a field: one per land-use class, or one per year. The main map keeps
+every feature, and all of them share the layer's colors and move together, so
+values that hide one another on a single map can be compared side by side.
+
+Pick the layer and the field. If the layer is colored by categories, that field is
+already chosen. Each value is listed with its number of features, and up to 12 of
+them get a map beside the main one. A field with more starts with its latest dates
+or years, or else its most common values, and you can choose others. Dates are
+grouped by year, or by month or day when they all fall in one year or month. Other
+fields can have up to 200 different values. Set **Split by** to **Values** for one
+map per exact date, or when long code numbers were taken for dates. For a layer
+of vector tiles, the values and their counts come from the tiles loaded so far, so
+zoom or pan to the whole area first if one is missing.
+
+Each map is titled with the value it shows; type over the title to change it. The
+maps are ordinary [split view](rendering-engines.md#mix-engines-in-split-panes)
+panes and are saved with the project. A map's **Layers** button names its filter
+and can remove it, and the filter comes on top of the layer's own quick filters.
+Open the dialog again to change which values are shown, or choose **Split view →
+Single map** to go back. The maps zoom out as they get smaller, and in again on the
+way back, so that they keep showing the same area. Print layouts and the lightweight
+HTML export show the main map only.
+
 ### Floor picker
 
 Indoor data (rooms, corridors, doors) usually carries the floor each feature is

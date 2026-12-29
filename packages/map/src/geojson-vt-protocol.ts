@@ -36,6 +36,8 @@ export { TILE_MAX_ZOOM, TILE_SOURCE_LAYER, type GeoJsonVtSourceOptions } from ".
 export const GEOJSONVT_PROTOCOL = "geolibre-gjvt";
 
 interface RegistryEntry {
+  /** The layer this index draws. */
+  layerId: string;
   /** Reference to the geojson last indexed — used to detect data changes. */
   geojsonRef?: GeoJSON.FeatureCollection;
   /** Reference to the GeoArrow batch last indexed — used to detect data changes. */
@@ -50,16 +52,38 @@ interface RegistryEntry {
   index: TileIndex | null;
   /** Settles once the worker has been sent everything it needs to build. */
   posted: Promise<void> | null;
-  /** Maps/owners currently referencing this layer's tile index. */
-  owners: Set<object>;
+  /** The maps/owners that draw from this index, with the name in their tile URLs. */
+  owners: Map<object, string>;
 }
 
 const DEFAULT_OWNER = {};
 
-// Keyed by layer id. Module-level rather than on the Zustand record because tile
-// indexes are large, non-serializable objects that must not enter app state or
-// be written to `.geolibre.json`.
+// Keyed by index id, which worker messages carry: the layer's id, plus a suffix
+// for a further index of the same layer. A layer has more than one while its maps
+// draw different data, as split-view panes that each cluster their own filtered
+// points do. Tile URLs name the map instead, so they outlive the index: Layer
+// Swipe copies the main map's source once and must keep getting tiles after an
+// edit has moved that map to a new index. Module-level rather than on the Zustand
+// record because tile indexes are large, non-serializable objects that must not
+// enter app state or be written to `.geolibre.json`.
 const registry = new Map<string, RegistryEntry>();
+
+/** The index a map draws a layer from, with its id. */
+function indexOfMap(layerId: string, owner: object): [string, RegistryEntry] | undefined {
+  return [...registry].find(([, entry]) => entry.layerId === layerId && entry.owners.has(owner));
+}
+
+/** The index that the tile URLs with this name are served from, with its id. */
+function indexNamed(urlName: string): [string, RegistryEntry] | undefined {
+  return [...registry].find(([, entry]) => [...entry.owners.values()].includes(urlName));
+}
+
+/** The layer's id, or the first numbered variant of it that is free. */
+function freeName(layerId: string, isTaken: (name: string) => boolean): string {
+  let name = layerId;
+  for (let number = 2; isTaken(name); number += 1) name = `${layerId}#${number}`;
+  return name;
+}
 
 /**
  * Resolve on a later task. `scheduler.yield` where it exists; otherwise a
@@ -307,19 +331,20 @@ export function disposeGeoJsonVtWorker(): void {
 }
 
 /**
- * Build (or rebuild) the tile index backing a layer's vector source.
+ * Build (or rebuild) the tile index backing a layer's vector source on one map.
  *
- * Rebuilds only when there is no existing index, the underlying GeoJSON object
- * reference changed (the store replaces it on edits), or the clustering
- * configuration changed. The build itself runs on the tiling worker where
- * there is one: this returns at once, and tile requests for the layer wait
- * until the worker has the new data.
+ * Builds only when no index of the layer has this GeoJSON object (the store
+ * replaces it on edits) and clustering configuration; maps that draw the same
+ * data share one. The build itself runs on the tiling worker where there is
+ * one: this returns at once, and tile requests for the layer wait until the
+ * worker has the new data.
  *
  * @param layerId - The owning layer's id.
- * @param geojson - The full feature collection to index.
+ * @param data - The full feature collection to index.
  * @param options - Clustering configuration for point layers.
- * @returns `true` when the index was (re)built, so the caller can refresh the
- *   MapLibre source to evict cached tiles; `false` when reused as-is.
+ * @param owner - The map that draws the layer.
+ * @returns `true` when the map has to add its source again to evict cached tiles;
+ *   `false` when it can keep it.
  */
 export function registerGeoJsonVtSource(
   layerId: string,
@@ -328,47 +353,50 @@ export function registerGeoJsonVtSource(
   owner: object = DEFAULT_OWNER,
 ): boolean {
   const isBinary = isGeoArrowBatch(data);
-  const existing = registry.get(layerId);
-  const unchanged =
-    existing !== undefined &&
-    (isBinary ? existing.batchRef === data : existing.geojsonRef === data) &&
-    existing.cluster === options.cluster &&
-    existing.clusterRadius === options.clusterRadius &&
-    existing.clusterMaxZoom === options.clusterMaxZoom;
-  if (unchanged) {
-    existing.owners.add(owner);
-    return false;
+  const [currentId, current] = indexOfMap(layerId, owner) ?? [];
+  const urlName = current?.owners.get(owner) ?? freeName(layerId, (name) => !!indexNamed(name));
+  for (const [id, entry] of registry) {
+    if (
+      entry.layerId !== layerId ||
+      (isBinary ? entry.batchRef !== data : entry.geojsonRef !== data) ||
+      entry.cluster !== options.cluster ||
+      entry.clusterRadius !== options.clusterRadius ||
+      entry.clusterMaxZoom !== options.clusterMaxZoom
+    )
+      continue;
+    if (id === currentId) return false;
+    entry.owners.set(owner, urlName);
+    if (currentId !== undefined) releaseIndex(currentId, owner);
+    return currentId !== undefined;
   }
 
-  const owners = existing ? new Set(existing.owners) : new Set<object>();
-  owners.add(owner);
+  // Replace the index this map used, unless another map still draws from it.
+  const indexId =
+    currentId !== undefined && current?.owners.size === 1
+      ? currentId
+      : freeName(layerId, (id) => registry.has(id));
 
   const worker = getTileWorker();
-  if (!worker) {
-    const index = isBinary
-      ? buildTileIndexFromBinary(data, options)
-      : buildTileIndex(data, options);
-    registry.set(layerId, {
-      ...(isBinary ? { batchRef: data } : { geojsonRef: data }),
-      ...options,
-      index,
-      posted: null,
-      owners,
-    });
-    return true;
-  }
   const entry: RegistryEntry = {
+    layerId,
     ...(isBinary ? { batchRef: data } : { geojsonRef: data }),
     ...options,
     index: null,
     posted: null,
-    owners,
+    owners: new Map([[owner, urlName]]),
   };
-  registry.set(layerId, entry);
+  if (!worker) {
+    entry.index = isBinary
+      ? buildTileIndexFromBinary(data, options)
+      : buildTileIndex(data, options);
+  }
+  registry.set(indexId, entry);
+  if (currentId !== undefined && currentId !== indexId) releaseIndex(currentId, owner);
+  if (!worker) return true;
   const generation = ++buildGeneration;
   entry.posted = isBinary
     ? worker.buildBinary(
-        layerId,
+        indexId,
         generation,
         data,
         {
@@ -376,10 +404,10 @@ export function registerGeoJsonVtSource(
           clusterRadius: options.clusterRadius,
           clusterMaxZoom: options.clusterMaxZoom,
         },
-        () => registry.get(layerId) === entry,
+        () => registry.get(indexId) === entry,
       )
     : worker.build(
-        layerId,
+        indexId,
         generation,
         data,
         {
@@ -387,20 +415,29 @@ export function registerGeoJsonVtSource(
           clusterRadius: options.clusterRadius,
           clusterMaxZoom: options.clusterMaxZoom,
         },
-        () => registry.get(layerId) === entry,
+        () => registry.get(indexId) === entry,
       );
   return true;
 }
 
-/** Drop a layer's tile index (or release one map's reference in split-pane mode). */
+/** Drop a layer's tile indexes (or release one map's reference in split-pane mode). */
 export function unregisterGeoJsonVtSource(layerId: string, owner?: object): void {
-  const existing = registry.get(layerId);
+  for (const [indexId, entry] of registry) {
+    if (entry.layerId === layerId && (owner === undefined || entry.owners.has(owner))) {
+      releaseIndex(indexId, owner);
+    }
+  }
+}
+
+/** Release one map's hold on an index (or every map's), dropping it once unused. */
+function releaseIndex(indexId: string, owner?: object): void {
+  const existing = registry.get(indexId);
   if (!existing) return;
   if (owner !== undefined) {
     existing.owners.delete(owner);
     if (existing.owners.size > 0) return;
   }
-  registry.delete(layerId);
+  registry.delete(indexId);
   if (!tileWorker) return;
   if (registry.size === 0) {
     // Nothing left to tile: free the worker and the copies it holds.
@@ -408,29 +445,29 @@ export function unregisterGeoJsonVtSource(layerId: string, owner?: object): void
     tileWorker = null;
     host.terminate();
   } else {
-    tileWorker.drop(layerId);
+    tileWorker.drop(indexId);
   }
 }
 
 /** Release every GeoJSON-VT source owned by a map being destroyed. */
 export function unregisterAllGeoJsonVtSourcesForOwner(owner: object): void {
-  const ownedLayerIds: string[] = [];
-  for (const [layerId, entry] of registry) {
-    if (entry.owners.has(owner)) ownedLayerIds.push(layerId);
-  }
-  for (const layerId of ownedLayerIds) {
-    unregisterGeoJsonVtSource(layerId, owner);
+  for (const [indexId, entry] of registry) {
+    if (entry.owners.has(owner)) releaseIndex(indexId, owner);
   }
 }
 
 /** Whether a tile index is currently registered for this layer. */
 export function hasGeoJsonVtSource(layerId: string): boolean {
-  return registry.has(layerId);
+  return [...registry.values()].some((entry) => entry.layerId === layerId);
 }
 
-/** The `tiles` template for a layer's vector source. */
-export function geojsonVtTileUrl(layerId: string): string {
-  return `${GEOJSONVT_PROTOCOL}://${encodeURIComponent(layerId)}/{z}/{x}/{y}`;
+/**
+ * The `tiles` template for a layer's vector source on one map. It stays the same
+ * for as long as the map draws the layer.
+ */
+export function geojsonVtTileUrl(layerId: string, owner: object = DEFAULT_OWNER): string {
+  const urlName = indexOfMap(layerId, owner)?.[1].owners.get(owner) ?? layerId;
+  return `${GEOJSONVT_PROTOCOL}://${encodeURIComponent(urlName)}/{z}/{x}/{y}`;
 }
 
 /**
@@ -452,30 +489,33 @@ async function geojsonVtProtocolHandler(
   const empty = { data: new ArrayBuffer(0) };
   const request = parseTileUrl(params.url);
   if (!request) return empty;
-  const { layerId, z, x, y } = request;
-  const entry = registry.get(layerId);
-  if (!entry) return empty;
+  const { urlName, z, x, y } = request;
+  const [indexId, entry] = indexNamed(urlName) ?? [];
+  if (indexId === undefined || !entry) return empty;
   const signal = abortController?.signal;
+  // Whether the address still leads here: an edit may have moved this map to a
+  // new index while other maps keep the old one.
+  const isCurrent = () => indexNamed(urlName)?.[1] === entry;
 
   const worker = tileWorker;
   if (!entry.index && entry.posted && worker) {
     // Wait for the layer's features to reach the worker, so the tile is cut
     // from this build rather than an earlier one.
     await entry.posted;
-    if (signal?.aborted || registry.get(layerId) !== entry) return empty;
-    const data = await worker.requestTile(layerId, z, x, y, signal);
+    if (signal?.aborted || !isCurrent()) return empty;
+    const data = await worker.requestTile(indexId, z, x, y, signal);
     // If the layer was removed or replaced while the tile was in flight (e.g.
     // unregisterGeoJsonVtSource terminated the worker, or a new registration
     // superseded this entry), discard stale worker data and do not fall back to
     // building a synchronous index on the main thread for the stale entry.
-    if (registry.get(layerId) !== entry) return empty;
+    if (!isCurrent()) return empty;
     if (data) return { data };
     // The worker failed while the entry is still live: tile here from now on.
   }
 
   // MapLibre cancels tiles scrolled off-screen; skip the CPU-heavy encode when
   // the request was already aborted or the entry is no longer active.
-  if (signal?.aborted || registry.get(layerId) !== entry) return empty;
+  if (signal?.aborted || !isCurrent()) return empty;
   entry.index ??= entry.batchRef
     ? buildTileIndexFromBinary(entry.batchRef, entry)
     : entry.geojsonRef
@@ -485,14 +525,14 @@ async function geojsonVtProtocolHandler(
   return { data: encodeTile(entry.index, z, x, y) };
 }
 
-// Parse `geolibre-gjvt://<layerId>/<z>/<x>/<y>`, or null when malformed.
-function parseTileUrl(url: string): { layerId: string; z: number; x: number; y: number } | null {
+// Parse `geolibre-gjvt://<urlName>/<z>/<x>/<y>`, or null when malformed.
+function parseTileUrl(url: string): { urlName: string; z: number; x: number; y: number } | null {
   const path = url.slice(`${GEOJSONVT_PROTOCOL}://`.length);
   const slash = path.indexOf("/");
   if (slash < 0) return null;
-  let layerId: string;
+  let urlName: string;
   try {
-    layerId = decodeURIComponent(path.slice(0, slash));
+    urlName = decodeURIComponent(path.slice(0, slash));
   } catch {
     return null;
   }
@@ -501,5 +541,5 @@ function parseTileUrl(url: string): { layerId: string; z: number; x: number; y: 
     .split("/")
     .map(Number);
   if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-  return { layerId, z, x, y };
+  return { urlName, z, x, y };
 }

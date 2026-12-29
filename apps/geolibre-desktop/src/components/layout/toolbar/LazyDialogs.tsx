@@ -214,6 +214,11 @@ export const ShareProjectDialog = lazy(() =>
     import("../ShareProjectDialog").then((m) => m.ShareProjectDialog),
   ),
 );
+export const SmallMultiplesDialog = lazy(() =>
+  loadLazyDialog("SmallMultiplesDialog", () =>
+    import("../SmallMultiplesDialog").then((m) => m.SmallMultiplesDialog),
+  ),
+);
 export const StatusReadoutEditor = lazy(() =>
   loadLazyDialog("StatusReadoutEditor", () =>
     import("../StatusReadoutEditor").then((m) => m.StatusReadoutEditor),
