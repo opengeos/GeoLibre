@@ -110,7 +110,7 @@ function looksLikeLogin(name: string): boolean {
   // Compounds written as one lower-case word, which the word split below cannot see.
   if (/(access|private|api)[_-]?key|(id|refresh|access|auth)[_-]?token/i.test(name)) return true;
   // A name that simply ends in key or token (sessiontoken, clientkey), except words such as monkey.
-  if (/(?<!mon|don|tur|hoc|joc|whis)(?:key|token)$/i.test(name)) return true;
+  if (/(?:key|token)$/i.test(name) && !/(?:mon|don|tur|hoc|joc|whis)key$/i.test(name)) return true;
   // By whole words, so "api-key", "x-api-key" and "authToken" are caught and "keywords" is not.
   const words = name
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -326,6 +326,7 @@ function pythonLines(
     "            # A new temporary file of its own, written whole, then renamed over the",
     "            # destination (a re-run replaces its own earlier download).",
     '            handle, part = tempfile.mkstemp(dir=folder, suffix=".part")',
+    "            os.chmod(part, 0o644)  # mkstemp makes it owner-only",
     '            with os.fdopen(handle, "wb") as out:',
     "                shutil.copyfileobj(response, out)",
     "        size = os.path.getsize(part)",

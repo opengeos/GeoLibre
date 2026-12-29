@@ -324,6 +324,8 @@ describe("buildStacScript", () => {
     // A redirect to another host must not carry the first host's Host header: copy the request's
     // own headers, not its unredirected ones.
     assert.match(python, /headers=dict\(req\.headers\)/);
+    // A download is readable by others, as mkstemp's owner-only mode would otherwise stay.
+    assert.match(python, /os\.chmod\(part, 0o644\)/);
     assert.doesNotMatch(python, /header_items\(\)/);
     // Relative links are read against the address that answered, after any redirect.
     assert.match(python, /reply, ANSWERED_AT = post\(SEARCH_URL, BODY\)/);

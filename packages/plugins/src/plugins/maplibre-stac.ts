@@ -2996,6 +2996,12 @@ function buildPanel(container: HTMLElement): () => void {
       built = controlSearch(append, extent);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : labels.searchFailed, true);
+      // A caller that passed a generation has already superseded the running search, whose finally
+      // then leaves the buttons alone; nothing else would enable them again.
+      if (generation !== undefined) {
+        setDisabled(searchButton, false);
+        setDisabled(loadMore, false);
+      }
       return;
     }
     const search = generation ?? ++searchGeneration;
