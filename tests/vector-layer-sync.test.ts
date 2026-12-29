@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
   createEmptyProject,
+  getHistoryCoalesceMs,
   projectFromStore,
+  redo,
+  setHistoryCoalesceMs,
   type GeoLibreLayer,
+  undo,
   useAppStore,
 } from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
 import type {
   VectorControl,
   VectorLayerInfo,
@@ -28,6 +33,7 @@ import {
   resumeVectorStoreSync,
   runWithVectorStoreSyncSuspended,
   savedVectorState,
+  setVectorGeometryReader,
   suspendVectorStoreSync,
   syncVectorLayersToStore,
   unwireVectorStoreSync,
@@ -1555,5 +1561,248 @@ describe("savedVectorState", () => {
     assert.equal("extrusionOpacity" in restored, false);
     assert.equal("extrusionColorExpression" in restored, false);
     assert.equal("extrusionColor" in restored, false);
+  });
+});
+
+describe("syncVectorLayersToStore and the undo history", () => {
+  const coalesceMs = getHistoryCoalesceMs();
+  let infos: VectorLayerInfo[];
+  let control: VectorSyncableControl;
+
+  const layer = () => useAppStore.getState().layers[0]!;
+  const steps = () => useAppStore.temporal.getState().pastStates.length;
+  /** The control reports a changed snapshot, as it does after a reload or an edit in its panel. */
+  const report = (patch: Partial<VectorLayerInfo>) => {
+    infos = [{ ...infos[0]!, ...patch }];
+    syncVectorLayersToStore(control);
+  };
+  const open = (saved: GeoLibreLayer) => {
+    useAppStore.getState().loadProject({ ...createEmptyProject(), layers: [saved] });
+    wireVectorStoreSync(control);
+  };
+  const reloaded = {
+    featureCount: 300,
+    bbox: [-10, -20, 30, 40],
+    fields: ["name", "added"],
+    geometryType: "point",
+    layerIds: ["vector-1-circle"],
+  } satisfies Partial<VectorLayerInfo>;
+
+  beforeEach(() => {
+    setHistoryCoalesceMs(0);
+    infos = [vectorInfo({ renderMode: "tiles" })];
+    control = { ...fakeControl().control, getLayers: () => infos };
+  });
+
+  afterEach(() => {
+    unwireVectorStoreSync();
+    resetVectorStoreSyncSuspension();
+    setHistoryCoalesceMs(coalesceMs);
+    useAppStore.getState().loadProject(createEmptyProject());
+  });
+
+  it("leaves out what a reload finds in the data", () => {
+    open(createVectorStoreLayer(infos[0]!));
+
+    report(reloaded);
+
+    assert.equal(layer().metadata.featureCount, 300);
+    assert.deepEqual(layer().metadata.nativeLayerIds, ["vector-1-circle"]);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  it("leaves out dropping the embedded copy that a restore has replayed", () => {
+    const saved = createVectorStoreLayer(infos[0]!);
+    saved.metadata.embeddedGeoJSON = { type: "FeatureCollection", features: [] };
+    open(saved);
+
+    report({});
+
+    assert.equal("embeddedGeoJSON" in layer().metadata, false);
+    assert.equal(steps(), 0);
+    assert.equal(useAppStore.getState().isDirty, false);
+  });
+
+  for (const [what, patch] of [
+    ["visibility", { visible: false }],
+    ["opacity", { opacity: 0.5 }],
+    ["style", { style: vectorStyle({ fillColor: "#ff0000" }) }],
+    ["popup", { picker: false }],
+    ["render mode", { renderMode: "geojson" }],
+    ["source", { source: { kind: "url", url: "https://example.com/other.geojson" } }],
+  ] satisfies [string, Partial<VectorLayerInfo>][]) {
+    it(`records a change of the ${what} in the control's panel, also during a reload`, () => {
+      open(createVectorStoreLayer(infos[0]!));
+
+      report({ ...reloaded, ...patch });
+
+      assert.equal(steps(), 1);
+      assert.equal(useAppStore.getState().isDirty, true);
+    });
+  }
+
+  it("keeps describing the reloaded data when an earlier edit is undone and redone", () => {
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+    report(reloaded);
+    assert.equal(steps(), 1);
+
+    const describesReload = () => {
+      const { metadata } = layer();
+      assert.equal(metadata.featureCount, 300);
+      assert.deepEqual(metadata.bounds, reloaded.bbox);
+      assert.deepEqual(metadata.fields, reloaded.fields);
+      assert.deepEqual(metadata.nativeLayerIds, reloaded.layerIds);
+    };
+    undo();
+    assert.equal(layer().name, "countries");
+    describesReload();
+    redo();
+    assert.equal(layer().name, "Renamed");
+    describesReload();
+  });
+
+  it("describes the reloaded data after an undo while the sync is suspended", () => {
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+    report(reloaded);
+
+    // Another layer's refresh holds the suspension, and may end without a sync.
+    runWithVectorStoreSyncSuspended(() => undo());
+
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().metadata.featureCount, 300);
+    assert.deepEqual(layer().metadata.nativeLayerIds, reloaded.layerIds);
+  });
+
+  it("does not bring back or drop layers when it follows an undo", () => {
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().addLayer(createVectorStoreLayer(vectorInfo({ id: "failed" })));
+    useAppStore.getState().updateLayer("failed", { name: "Renamed" });
+
+    undo();
+    assert.deepEqual(
+      useAppStore.getState().layers.map(({ id }) => id),
+      ["vector-1", "failed"],
+    );
+    undo();
+    assert.deepEqual(
+      useAppStore.getState().layers.map(({ id }) => id),
+      ["vector-1"],
+    );
+  });
+
+  it("records a reload only if it replaces features that the globe draws from the store", () => {
+    const collection = (count: number): FeatureCollection => ({
+      type: "FeatureCollection",
+      features: Array.from({ length: count }, (_, id) => ({
+        type: "Feature",
+        id,
+        properties: {},
+        geometry: { type: "Point", coordinates: [id, 0] },
+      })),
+    });
+    let drawn = collection(0);
+    setVectorGeometryReader(control, () => drawn);
+    const saved = createVectorStoreLayer(infos[0]!);
+    open({ ...saved, type: "geojson", source: { ...saved.source, type: "geojson" } });
+
+    drawn = collection(2);
+    report({ featureCount: 2 });
+    assert.equal(layer().geojson, drawn);
+    assert.equal(steps(), 0);
+
+    const replaced = drawn;
+    drawn = collection(3);
+    report({ featureCount: 3 });
+    assert.equal(steps(), 1);
+    undo();
+    assert.equal(layer().geojson, replaced);
+    assert.equal(layer().metadata.featureCount, 2);
+  });
+
+  it("keeps the features of a tiled layer that reach the globe after an edit", () => {
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    const exported: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry }],
+    };
+    let drawn: FeatureCollection | undefined;
+    setVectorGeometryReader(control, () => drawn);
+    open(createVectorStoreLayer(infos[0]!));
+    report({});
+    assert.equal(layer().type, "vector-tiles");
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+
+    drawn = exported;
+    report({});
+    assert.equal(layer().type, "geojson");
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().type, "geojson");
+    assert.equal(layer().geojson, exported);
+  });
+
+  it("keeps the first features on the globe when they come with a panel edit", () => {
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    const exported: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry }],
+    };
+    let drawn: FeatureCollection | undefined;
+    setVectorGeometryReader(control, () => drawn);
+    open(createVectorStoreLayer(infos[0]!));
+
+    // One sync reports both, as after a restore during which it was suspended.
+    drawn = exported;
+    report({ featureCount: 1, opacity: 0.5 });
+    assert.equal(layer().opacity, 0.5);
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().opacity, 1);
+    assert.equal(layer().geojson, exported);
+    assert.equal(layer().metadata.featureCount, 1);
+  });
+
+  it("describes the reloaded data after an undo when the globe holds no features", () => {
+    // A layer too large for the globe stays without them.
+    setVectorGeometryReader(control, () => undefined);
+    open(createVectorStoreLayer(infos[0]!));
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+    report({ featureCount: 300, bbox: reloaded.bbox });
+    assert.equal(steps(), 1);
+
+    undo();
+    assert.equal(layer().name, "countries");
+    assert.equal(layer().metadata.featureCount, 300);
+    assert.deepEqual(layer().metadata.bounds, reloaded.bbox);
+  });
+
+  it("records a reload that fills a layer the globe has loaded without features", () => {
+    const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
+    let drawn = empty;
+    setVectorGeometryReader(control, () => drawn);
+    const saved = createVectorStoreLayer(infos[0]!);
+    open({
+      ...saved,
+      type: "geojson",
+      source: { ...saved.source, type: "geojson" },
+      geojson: empty,
+    });
+    useAppStore.getState().updateLayer("vector-1", { name: "Renamed" });
+
+    const geometry = { type: "Point" as const, coordinates: [0, 0] };
+    drawn = { ...empty, features: [{ type: "Feature", properties: {}, geometry }] };
+    report({ featureCount: 1 });
+
+    // Without a step of its own, undoing the rename would empty the layer.
+    assert.equal(steps(), 2);
+    undo();
+    assert.equal(layer().geojson, empty);
+    assert.equal(layer().name, "Renamed");
   });
 });
