@@ -1332,14 +1332,14 @@ async fn allow_raster_asset_blocking_runs_safely_on_spawn_blocking_and_rejects_b
 
 #[test]
 fn project_write_path_accepts_only_absolute_project_files() {
-    assert!(is_allowed_project_write_path("/data/jazan.geolibre"));
-    assert!(is_allowed_project_write_path("/data/jazan.geolibre.json"));
-    assert!(is_allowed_project_write_path("C:\\gis\\Jazan.GeoLibre"));
+    assert!(is_allowed_project_write_path("/data/sample.geolibre"));
+    assert!(is_allowed_project_write_path("/data/sample.geolibre.json"));
+    assert!(is_allowed_project_write_path("C:\\gis\\Sample.GeoLibre"));
     assert!(is_allowed_project_write_path("/data/legacy.json"));
-    assert!(!is_allowed_project_write_path("jazan.geolibre"));
-    assert!(!is_allowed_project_write_path("/data/../jazan.geolibre"));
+    assert!(!is_allowed_project_write_path("sample.geolibre"));
+    assert!(!is_allowed_project_write_path("/data/../sample.geolibre"));
     assert!(!is_allowed_project_write_path("/data/parks.geojson"));
-    assert!(!is_allowed_project_write_path("\\\\host\\share\\jazan.geolibre"));
+    assert!(!is_allowed_project_write_path("\\\\host\\share\\sample.geolibre"));
 }
 
 #[test]
@@ -1361,7 +1361,7 @@ async fn write_project_file_creates_replaces_and_refuses_safely() {
     fs::create_dir_all(&dir).unwrap();
     let first = r#"{"version":"0.2.0","projectName":"first","layers":[]}"#;
     let second = r#"{"version":"0.2.0","projectName":"second","layers":[]}"#;
-    let target = dir.join("jazan.geolibre.json");
+    let target = dir.join("sample.geolibre.json");
     let path = target.to_string_lossy().into_owned();
 
     // Save As: the file may not exist yet.
