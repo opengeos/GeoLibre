@@ -1,0 +1,22 @@
+{
+  "name": "buffer-point-500m-low-latitude",
+  "tool": "buffer",
+  "description": "A 500 m buffer around one point at low latitude (42.5511 E, 16.8892 N). The client buffers ellipsoidally on WGS84, GeoPandas buffers in EPSG:32638 and reprojects back, so the extents agree to a few metres: bbox asserted at 1e-4 degrees (about 11 m). Area is asserted per engine in tests/vector-buffer-provider.test.ts and backend tests/test_vector.py.",
+  "input": {
+    "type": "FeatureCollection",
+    "features": [
+      {
+        "type": "Feature",
+        "properties": { "name": "Site A" },
+        "geometry": { "type": "Point", "coordinates": [42.5511, 16.8892] }
+      }
+    ]
+  },
+  "parameters": { "distance": 500, "units": "meters", "side": "outside" },
+  "expect": {
+    "featureCount": 1,
+    "geometryTypes": ["Polygon"],
+    "bbox": [42.5464097, 16.8846843, 42.5557903, 16.8937157],
+    "tolerance": 1e-4
+  }
+}

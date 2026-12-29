@@ -107,7 +107,7 @@ def test_status_reports_no_version_without_geopandas(monkeypatch: pytest.MonkeyP
 
 @requires_geopandas
 def test_buffer_500m_point_area_within_tolerance() -> None:
-    """A 500 m point buffer at Jazan (16.9°N).
+    """A 500 m point buffer at a low latitude (16.9°N).
 
     GeoPandas buffers in the estimated UTM zone (EPSG:32638), so the planar
     area measured back in that zone must be within 0.1 % of pi * 500^2 (the
@@ -124,7 +124,7 @@ def test_buffer_500m_point_area_within_tolerance() -> None:
         "features": [
             {
                 "type": "Feature",
-                "properties": {"name": "Jazan"},
+                "properties": {"name": "Site A"},
                 "geometry": {"type": "Point", "coordinates": [42.5511, 16.8892]},
             }
         ],

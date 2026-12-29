@@ -16,7 +16,7 @@ const POINT = {
   features: [
     {
       type: "Feature" as const,
-      properties: { name: "Jazan" },
+      properties: { name: "Site A" },
       geometry: { type: "Point" as const, coordinates: [42.55, 16.89] },
     },
   ],

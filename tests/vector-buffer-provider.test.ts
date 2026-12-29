@@ -24,13 +24,13 @@ import {
   type VectorBufferProviderDeps,
 } from "../apps/geolibre-desktop/src/lib/processing/vector-buffer-provider";
 
-/** TEST_PLAN §3.1: one point at Jazan, buffered by 500 m. */
-const JAZAN = {
+/** One point at a low latitude (16.9°N), buffered by 500 m. */
+const SITE = {
   type: "FeatureCollection" as const,
   features: [
     {
       type: "Feature" as const,
-      properties: { name: "Jazan" },
+      properties: { name: "Site A" },
       geometry: { type: "Point" as const, coordinates: [42.5511, 16.8892] },
     },
   ],
@@ -64,14 +64,14 @@ function fakeSidecar(status: VectorStatus | Error, calls: VectorToolRequest[] = 
     runVectorTool: async (request): Promise<VectorToolResult> => {
       calls.push(request);
       // A stand-in for GeoPandas: a square around the point, with its messages.
-      const [lon, lat] = JAZAN.features[0].geometry.coordinates;
+      const [lon, lat] = SITE.features[0].geometry.coordinates;
       return {
         geojson: {
           type: "FeatureCollection",
           features: [
             {
               type: "Feature",
-              properties: { name: "Jazan" },
+              properties: { name: "Site A" },
               geometry: {
                 type: "Polygon",
                 coordinates: [
@@ -141,7 +141,7 @@ describe("vector.buffer provider", () => {
         clientEngineVersion: "geolibre test",
       }),
     );
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     const logs: string[] = [];
     const outcome = await runProviderTool({
       providerId: VECTOR_BUFFER_PROVIDER_ID,
@@ -153,7 +153,7 @@ describe("vector.buffer provider", () => {
     assert.equal(outcome.layerIds.length, 1);
     const output = useAppStore.getState().layers.find((l) => l.id === outcome.layerIds[0]);
     assert.ok(output?.geojson);
-    assert.equal(output.name, "Jazan buffer");
+    assert.equal(output.name, "Site A buffer");
     assert.equal(output.geojson.features.length, 1);
     const polygon = output.geojson.features[0].geometry as Polygon;
     assert.equal(polygon.type, "Polygon");
@@ -182,8 +182,8 @@ describe("vector.buffer provider", () => {
       units: "meters",
       engine: "client",
     });
-    assert.deepEqual(run.inputLayerNames, { [layerId]: "Jazan" });
-    assert.deepEqual(run.outputLayerNames, ["Jazan buffer"]);
+    assert.deepEqual(run.inputLayerNames, { [layerId]: "Site A" });
+    assert.deepEqual(run.outputLayerNames, ["Site A buffer"]);
     assert.deepEqual(run.outputLayerIds, outcome.layerIds);
     assert.match(run.inputHashes?.layer ?? "", /^[0-9a-f]{64}$/);
     assert.ok(typeof run.durationMs === "number");
@@ -200,7 +200,7 @@ describe("vector.buffer provider", () => {
   it("`auto` prefers the sidecar, forwards the upstream request and records engine `sidecar` with its version", async () => {
     const { deps, calls } = fakeSidecar(SIDECAR_UP);
     register(createVectorBufferProvider(deps));
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     const outcome = await runProviderTool({
       providerId: VECTOR_BUFFER_PROVIDER_ID,
       toolId: VECTOR_BUFFER_TOOL_ID,
@@ -210,7 +210,7 @@ describe("vector.buffer provider", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].tool_id, "buffer");
     assert.deepEqual(calls[0].parameters, { distance: 500, units: "meters", side: "outside" });
-    assert.deepEqual(calls[0].geojson, JAZAN);
+    assert.deepEqual(calls[0].geojson, SITE);
     const run = useAppStore.getState().processingHistory.find((r) => r.id === outcome.historyRunId);
     assert.ok(run);
     assert.equal(run.engine, "sidecar");
@@ -227,7 +227,7 @@ describe("vector.buffer provider", () => {
   it("sidecar unavailable → `auto` falls back to the client with a recorded warning", async () => {
     const { deps, calls } = fakeSidecar(new Error("Could not reach the sidecar at 127.0.0.1:8765"));
     register(createVectorBufferProvider({ ...deps, clientEngineVersion: "geolibre test" }));
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     const outcome = await runProviderTool({
       providerId: VECTOR_BUFFER_PROVIDER_ID,
       toolId: VECTOR_BUFFER_TOOL_ID,
@@ -253,7 +253,7 @@ describe("vector.buffer provider", () => {
       message: "Vector runtime (GeoPandas) is not installed.",
     });
     register(createVectorBufferProvider({ ...deps, clientEngineVersion: "geolibre test" }));
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     await assert.rejects(
       runProviderTool({
         providerId: VECTOR_BUFFER_PROVIDER_ID,
@@ -295,7 +295,7 @@ describe("vector.buffer provider", () => {
 
   it("rejects engine errors (negative distance) the way the upstream tool does, with the history marked failed", async () => {
     register(createVectorBufferProvider({ sidecarAllowed: () => false }));
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     await assert.rejects(
       runProviderTool({
         providerId: VECTOR_BUFFER_PROVIDER_ID,
@@ -311,7 +311,7 @@ describe("vector.buffer provider", () => {
 
   it("honours cancellation through the run signal", async () => {
     register(createVectorBufferProvider({ sidecarAllowed: () => false }));
-    const layerId = useAppStore.getState().addGeoJsonLayer("Jazan", JAZAN);
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(
