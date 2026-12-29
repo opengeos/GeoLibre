@@ -84,6 +84,10 @@ export const KML_TIME_FRAME_LAYER_LIMIT = 100;
 interface KmlPlacemarkEntry {
   feature: Feature;
   groupPath: string[];
+  /** Its name, or its place in the file when it has none. */
+  name: string;
+  /** Its `id` in the file, which few programs write. */
+  id: Feature["id"];
   time: KmlTimeBounds | null;
   index: number;
 }
@@ -102,6 +106,43 @@ function kmlTimeFromProperty(value: unknown): KmlTimeBounds | null {
     begin: typeof begin === "number" && Number.isFinite(begin) ? begin : null,
     end: typeof end === "number" && Number.isFinite(end) ? end : null,
   };
+}
+
+/**
+ * Give each layer of a multi-layer file a key that a reopened project can find
+ * it by: its Folder path, and its name for a placemark. Where those repeat, its
+ * `id` in the file is added. Where that is missing or repeats too, its time is
+ * added, and then a count.
+ */
+function kmlSourceEntries(
+  buckets: KmlPlacemarkBucket[],
+  perPlacemark: boolean,
+): Map<KmlPlacemarkBucket, string> {
+  const keys = new Map<KmlPlacemarkBucket, string>();
+  if (buckets.length < 2) return keys;
+  const seen = new Map<string, number>();
+  const count = (key: string) => {
+    const times = (seen.get(key) ?? 0) + 1;
+    seen.set(key, times);
+    return times;
+  };
+  const parts = buckets.map((bucket) => {
+    const placemark = perPlacemark && bucket.groupPath.length > 0 ? bucket.entries[0] : undefined;
+    const path = [...bucket.groupPath, placemark?.name ?? ""];
+    const byPath = JSON.stringify(path);
+    const byId = placemark?.id ? JSON.stringify([...path, { id: placemark.id }]) : undefined;
+    // A placemark's own time: the bucket's is only set for an animation.
+    const time = placemark ? placemark.time : bucket.time;
+    const byTime = JSON.stringify([...path, { id: placemark?.id, time }]);
+    count(byPath);
+    if (byId) count(byId);
+    return { bucket, byPath, byId, byTime };
+  });
+  for (const { bucket, byPath, byId, byTime } of parts) {
+    const unique = [byPath, byId].find((key) => key && seen.get(key) === 1);
+    keys.set(bucket, `kml:${unique ?? `${byTime}#${count(byTime)}`}`);
+  }
+  return keys;
 }
 
 /** A short UTC label for a frame start, e.g. "2024-01-01" or "2024-01-01 06:00". */
@@ -145,16 +186,20 @@ export function splitKmlFolderLayers(
   );
   if (!hasImportMetadata) return [{ data: collection, path }];
 
-  const entries: KmlPlacemarkEntry[] = collection.features.map((feature, index) => {
+  const entries: KmlPlacemarkEntry[] = collection.features.map(({ id, ...feature }, index) => {
     const properties = { ...(feature.properties ?? {}) };
     const rawPath = properties[KML_FOLDER_PATH_PROPERTY];
     const time = kmlTimeFromProperty(properties[KML_TIME_PROPERTY]);
     delete properties[KML_FOLDER_PATH_PROPERTY];
     delete properties[KML_TIME_PROPERTY];
+    const name =
+      typeof properties.name === "string" && properties.name.trim() !== ""
+        ? properties.name
+        : `Placemark ${index + 1}`;
     const groupPath = Array.isArray(rawPath)
       ? rawPath.filter((part): part is string => typeof part === "string" && part.trim() !== "")
       : [];
-    return { feature: { ...feature, properties }, groupPath, time, index };
+    return { feature: { ...feature, properties }, groupPath, name, id, time, index };
   });
 
   // Time only splits layers when the placemarks form an animation. A lone
@@ -209,7 +254,9 @@ export function splitKmlFolderLayers(
 
   const ungroupedLayers: LoadedVectorLayer[] = [];
   const folderLayers: LoadedVectorLayer[] = [];
+  const sourceEntries = kmlSourceEntries([...buckets.values()], perPlacemark);
   for (const bucket of buckets.values()) {
+    const sourceEntry = sourceEntries.get(bucket);
     const data: FeatureCollection = {
       type: "FeatureCollection",
       features: bucket.entries.map((entry) => entry.feature),
@@ -219,16 +266,25 @@ export function splitKmlFolderLayers(
     if (bucket.groupPath.length === 0) {
       // The untimed merged layer carries no name so the import falls back to
       // the file name; a time frame is named by its start.
-      ungroupedLayers.push({ data, path, ...(timeLabel ? { name: timeLabel } : {}), ...timeSpan });
+      ungroupedLayers.push({
+        data,
+        path,
+        ...(timeLabel ? { name: timeLabel } : {}),
+        ...timeSpan,
+        sourceEntry,
+      });
       continue;
     }
     if (perPlacemark) {
-      const [{ feature, index }] = bucket.entries;
-      const name =
-        typeof feature.properties?.name === "string" && feature.properties.name.trim() !== ""
-          ? feature.properties.name
-          : `Placemark ${index + 1}`;
-      folderLayers.push({ data, name, path, groupPath: bucket.groupPath, ...timeSpan });
+      const [{ name }] = bucket.entries;
+      folderLayers.push({
+        data,
+        name,
+        path,
+        groupPath: bucket.groupPath,
+        ...timeSpan,
+        sourceEntry,
+      });
       continue;
     }
     const key = folderKey(bucket.groupPath);
@@ -240,6 +296,7 @@ export function splitKmlFolderLayers(
       path,
       groupPath: standsInForFolder ? bucket.groupPath.slice(0, -1) : bucket.groupPath,
       ...timeSpan,
+      sourceEntry,
     });
   }
 

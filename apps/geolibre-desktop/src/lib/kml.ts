@@ -78,8 +78,11 @@ export function parseKmlText(text: string): FeatureCollection {
     if (!geometry) continue;
     const folders = folderPath(placemark);
     const time = parseKmlTime(placemark);
+    const id = placemark.getAttribute("id");
     features.push({
       type: "Feature",
+      // Tells placemarks of one name in a Folder apart; `splitKmlFolderLayers` drops it.
+      ...(folders.length > 0 && id ? { id } : {}),
       geometry,
       properties: {
         ...placemarkProperties(placemark, styles, styleMaps),
