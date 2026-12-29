@@ -88,6 +88,11 @@ export const BasemapPickerDialog = lazy(() =>
     import("../../panels/BasemapPickerDialog").then((m) => m.BasemapPickerDialog),
   ),
 );
+export const BrowserPanel = lazy(() =>
+  loadLazyDialog("BrowserPanel", () =>
+    import("../../panels/BrowserPanel").then((m) => m.BrowserPanel),
+  ),
+);
 export const CogoTracePanel = lazy(() =>
   loadLazyDialog("CogoTracePanel", () => import("../CogoTracePanel").then((m) => m.CogoTracePanel)),
 );
@@ -99,6 +104,11 @@ export const CollaborateDialog = lazy(() =>
 export const CommandPalette = lazy(() =>
   loadLazyDialog("CommandPalette", () =>
     import("../../command/CommandPalette").then((m) => m.CommandPalette),
+  ),
+);
+export const CommentsPanel = lazy(() =>
+  loadLazyDialog("CommentsPanel", () =>
+    import("../../comments/CommentsPanel").then((m) => m.CommentsPanel),
   ),
 );
 export const DiagnosticsDialog = lazy(() =>
