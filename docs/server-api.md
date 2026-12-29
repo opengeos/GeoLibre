@@ -566,8 +566,8 @@ duration. Password length is never below 8.
   administrator route of that organization and every direct project or group
   action relying on administrator authority (such as managing, publishing,
   transferring, or reading another member's private organization project, or
-  overriding `publicSharingPolicy: "no"` or external group sharing) from an
-  address outside it returns
+  publishing publicly under a restricted `publicSharingPolicy` or sharing with
+  external groups) from an address outside it returns
   `403 administrative access is not allowed from this network`. Multi-item
   listings (`GET /api/organizations/{id}/projects`,
   `GET /api/projects?shared_with_me=true`, `GET /api/shares`) still return

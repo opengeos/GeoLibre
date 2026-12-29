@@ -389,7 +389,7 @@ class AppContext:
             if (
                 check_public_override
                 and organization is not None
-                and organization.public_sharing_policy == "no"
+                and organization.public_sharing_policy != "yes"
                 and role == "administrator"
             ):
                 require_organization_admin(
@@ -565,6 +565,23 @@ class AppContext:
             )
         return org_roles, member_groups, allowed_admin_orgs
 
+    def _has_shared_update_group(self, session: Session, project_id: str, account_id: str) -> bool:
+        return (
+            session.scalar(
+                select(ProjectGroup.group_id)
+                .join(Group, Group.id == ProjectGroup.group_id)
+                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
+                .where(
+                    ProjectGroup.project_id == project_id,
+                    Group.shared_update.is_(True),
+                    GroupMember.account_id == account_id,
+                    GroupMember.status == "accepted",
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
     def can_edit_project(
         self,
         session: Session,
@@ -603,21 +620,7 @@ class AppContext:
                 if share.group.shared_update and share.group_id in access_cache[1]:
                     return True
             return False
-        return (
-            session.scalar(
-                select(ProjectGroup.group_id)
-                .join(Group, Group.id == ProjectGroup.group_id)
-                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
-                .where(
-                    ProjectGroup.project_id == project.id,
-                    Group.shared_update.is_(True),
-                    GroupMember.account_id == account.id,
-                    GroupMember.status == "accepted",
-                )
-                .limit(1)
-            )
-            is not None
-        )
+        return self._has_shared_update_group(session, project.id, account.id)
 
     def canonical_urls(self, project: Project) -> tuple[str, str]:
         """The project's own current raw-JSON and page URLs (raw, page)."""
@@ -788,13 +791,10 @@ class AppContext:
         """
         if project.share_expires_at is None and project.share_password_hash is None:
             return
-        if principal is not None and self.can_manage_project(session, project, principal.account):
-            if (
-                project.organization_id is None
-                or project.created_by_id == principal.account.id
-                or admin_ip_allowed(session, project.organization_id, request)
-            ):
-                return
+        if principal is not None and self.can_manage_project(
+            session, project, principal.account, request=request
+        ):
+            return
         if project.share_expires_at is not None and (
             datetime.fromisoformat(project.share_expires_at.replace("Z", "+00:00"))
             <= datetime.now(UTC)
@@ -830,14 +830,27 @@ class AppContext:
         self.link_gate(session, project, principal, password, request=request)
         return project
 
-    def can_manage_project(self, session: Session, project: Project, account: Account) -> bool:
-        """Whether the account owns, or administers, the project's namespace."""
+    def can_manage_project(
+        self,
+        session: Session,
+        project: Project,
+        account: Account,
+        *,
+        request: Request,
+    ) -> bool:
+        """Whether the account may manage the project from this network."""
         if project.organization_id is None and project.owner_id == account.id:
             return True
         if project.organization_id:
             role = organization_role(session, project.organization_id, account.id)
-            if role == "administrator" or (
-                project.created_by_id == account.id and role in {"publisher", "member"}
+            if project.created_by_id == account.id and role in {
+                "administrator",
+                "publisher",
+                "member",
+            }:
+                return True
+            if role == "administrator" and admin_ip_allowed(
+                session, project.organization_id, request
             ):
                 return True
         return False
@@ -959,22 +972,7 @@ class AppContext:
                 "member",
             }:
                 return project
-        has_shared_group = (
-            session.scalar(
-                select(ProjectGroup.group_id)
-                .join(Group, Group.id == ProjectGroup.group_id)
-                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
-                .where(
-                    ProjectGroup.project_id == project.id,
-                    Group.shared_update.is_(True),
-                    GroupMember.account_id == account.id,
-                    GroupMember.status == "accepted",
-                )
-                .limit(1)
-            )
-            is not None
-        )
-        if has_shared_group:
+        if self._has_shared_update_group(session, project.id, account.id):
             return project
         if project.organization_id is not None and org_role == "administrator":
             require_organization_admin(

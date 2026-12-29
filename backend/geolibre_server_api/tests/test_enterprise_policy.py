@@ -491,6 +491,39 @@ def test_admin_ip_allowlist_covers_admin_overrides_groups_link_gate_and_transfer
             ).status_code
             == 200
         )
+        # Under publicSharingPolicy="publishers", admin publication also enforces
+        # the admin IP allowlist while ordinary publishers remain unaffected.
+        assert (
+            allowed_client.patch(
+                f"/api/organizations/{org_id}",
+                headers=auth(alice_token),
+                json={"publicSharingPolicy": "publishers"},
+            ).status_code
+            == 200
+        )
+        add_member(allowed_client, alice_token, org_id, "erin", role="publisher")
+        erin_token = sign_in(
+            excluded_client, username="erin", scope="read:projects write:projects share:public"
+        )["access_token"]
+        pub_publishers_denied = excluded_client.patch(
+            f"/api/projects/{alice_proj['id']}",
+            headers=auth(alice_token),
+            json={"visibility": "public"},
+        )
+        assert pub_publishers_denied.status_code == 403
+        assert pub_publishers_denied.json() == excluded_err
+        erin_pub = _create_org_project(
+            excluded_client, erin_token, org_id, title="Erin Publisher Map", visibility="public"
+        )
+        assert erin_pub["visibility"] == "public"
+        assert (
+            allowed_client.patch(
+                f"/api/organizations/{org_id}",
+                headers=auth(alice_token),
+                json={"publicSharingPolicy": "no"},
+            ).status_code
+            == 200
+        )
         # Once published from an allowed IP, creator metadata-only edits on that
         # already-public project still work from outside the allowlist.
         assert (
@@ -683,3 +716,24 @@ def test_admin_reauth_covers_admin_org_project_mutations_not_reads_or_creator_ed
         ).status_code
         == 200
     )
+
+    # Under publicSharingPolicy="publishers", admin publication also requires fresh auth.
+    assert (
+        oauth_client.patch(
+            f"/api/organizations/{org_id}",
+            headers=auth(fresh),
+            json={"publicSharingPolicy": "publishers"},
+        ).status_code
+        == 200
+    )
+    alice_private = _create_org_project(
+        oauth_client, fresh, org_id, title="Alice Publishers Policy Project", visibility="private"
+    )
+    clock.advance(61)
+    stale_pub = oauth_client.patch(
+        f"/api/projects/{alice_private['id']}",
+        headers=auth(fresh),
+        json={"visibility": "public"},
+    )
+    assert stale_pub.status_code == 401
+    assert stale_pub.json() == {"error": "reauthentication_required"}

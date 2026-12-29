@@ -190,8 +190,8 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             OrganizationMember.account_id == account.id,
             OrganizationMember.role.in_(("administrator", "publisher", "member")),
         )
-        # Push can_manage_project into SQL so pagination and total are exact
-        # without per-row authorization queries.
+        # Push manageable-project visibility (creator + allowed-network admin)
+        # into SQL so pagination and total are exact without per-row queries.
         manageable = or_(
             Project.organization_id.is_(None) & (Project.owner_id == account.id),
             Project.organization_id.in_(admin_org_ids),
