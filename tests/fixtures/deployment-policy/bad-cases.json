@@ -697,5 +697,31 @@
     "parser": {
       "dropped": ["network"]
     }
+  },
+  "ai-provider-unknown": {
+    "input": {
+      "version": 1,
+      "ai": {
+        "providers": ["ollama", "skynet"]
+      }
+    },
+    "container": "ai.providers[1] must be one of: google, anthropic",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["ai"]
+    }
+  },
+  "ai-endpoint-path": {
+    "input": {
+      "version": 1,
+      "ai": {
+        "endpoints": ["http://localhost:11434/v1"]
+      }
+    },
+    "container": "ai.endpoints[0] must be an http(s) origin",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["ai"]
+    }
   }
 }

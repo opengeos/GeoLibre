@@ -124,7 +124,7 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "
 /** The IPv4 loopback block beyond 127.0.0.1 (`127.x.y.z`). */
 const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
-function isLoopbackHost(hostname: string): boolean {
+export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   // Tauri serves its custom protocols as http://<scheme>.localhost on Windows
   // and Linux, so every `*.localhost` name is the local machine by definition

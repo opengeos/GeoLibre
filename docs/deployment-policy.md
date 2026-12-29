@@ -217,10 +217,12 @@ An array of the capability names from
 
 ### `ai`
 
-| Field     | Type    | Meaning                                                    |
-| --------- | ------- | ---------------------------------------------------------- |
-| `enabled` | boolean | Expose the same-origin AI assistant route (default false). |
-| `model`   | string  | Default assistant model id.                                |
+| Field       | Type     | Meaning                                                                                                                                                                                                                                                                                                                                            |
+| ----------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`   | boolean  | Expose the same-origin AI assistant route (default false).                                                                                                                                                                                                                                                                                         |
+| `model`     | string   | Default assistant model id.                                                                                                                                                                                                                                                                                                                        |
+| `providers` | string[] | Assistant providers the deployment allows (`google`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `vercel`, `trustedrouter`, `ollama`, `webgpu`, `bedrock`, `custom`). Absent: every configured provider; empty: none. A provider not listed is never resolved, whatever keys the user has (GeoStudio, `docs/geostudio/LOCAL_MODEL_POLICY.md`). |
+| `endpoints` | string[] | Origins (`scheme://host[:port]`, no path) an `ollama` or `custom` endpoint must be served from. Absent: any; empty: no endpoint provider. Strict-offline mode uses loopback endpoints only, whatever is listed.                                                                                                                                    |
 
 ### `network`
 

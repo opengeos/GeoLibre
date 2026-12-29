@@ -1,5 +1,6 @@
 import type { JSONValue, Model } from "@strands-agents/sdk";
 import { getDeploymentPolicy, readDeploymentEnv } from "../deployment-env";
+import { applyAiProviderPolicy, registerAssistantAvailabilityProbe } from "../ai-provider-policy";
 import { isChatGptReady } from "./chatgpt";
 import { reasoningEffortParams, type ReasoningEffort } from "./reasoning-effort";
 import { WEBGPU_LOCAL_MODELS } from "./webgpu-local";
@@ -547,6 +548,16 @@ export function configForProvider(
   model?: string,
   env: RuntimeEnv = readRuntimeEnv(),
 ): AssistantProviderConfig | null {
+  // The deployment policy (ai.providers / ai.endpoints) and
+  // strict offline mode decide last; a refused provider reads as unconfigured.
+  return applyAiProviderPolicy(unpolicedConfigForProvider(provider, model, env));
+}
+
+function unpolicedConfigForProvider(
+  provider: AssistantProviderId,
+  model?: string,
+  env: RuntimeEnv = readRuntimeEnv(),
+): AssistantProviderConfig | null {
   const modelId = resolveModelId(provider, model, env);
 
   switch (provider) {
@@ -661,6 +672,9 @@ export function availableProviders(env: RuntimeEnv = readRuntimeEnv()): Assistan
     (provider) => configForProvider(provider, undefined, env) !== null,
   );
 }
+
+// Strict offline keeps the assistant on only while a (local) provider is usable.
+registerAssistantAvailabilityProbe(() => availableProviders().length > 0);
 
 /**
  * Headers the OpenAI SDK attaches to every request that carry no meaning for a

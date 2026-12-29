@@ -76,7 +76,9 @@
   },
   "ai": {
     "enabled": true,
-    "model": "gpt-5-mini"
+    "model": "gpt-5-mini",
+    "providers": ["ollama", "webgpu"],
+    "endpoints": ["http://localhost:11434"]
   },
   "network": {
     "mode": "strict-offline",

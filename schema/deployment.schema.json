@@ -267,6 +267,36 @@
         "model": {
           "$ref": "#/$defs/nonBlank",
           "description": "Default assistant model id."
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "google",
+              "anthropic",
+              "openai",
+              "chatgpt",
+              "openrouter",
+              "vercel",
+              "trustedrouter",
+              "ollama",
+              "webgpu",
+              "bedrock",
+              "custom"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Assistant providers the deployment allows Absent: every configured provider; empty: none, the assistant has nothing to run on. A provider not listed is never resolved, whatever keys the user has."
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?://[^/\\s?#@]+$"
+          },
+          "uniqueItems": true,
+          "description": "Origins (scheme://host[:port], no path) an Ollama-compatible or custom OpenAI-compatible assistant endpoint must be served from. Absent: any; empty: no such endpoint. In strict-offline mode only loopback endpoints are used whatever is listed."
         }
       }
     },

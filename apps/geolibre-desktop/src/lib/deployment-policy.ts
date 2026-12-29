@@ -102,10 +102,44 @@ export interface OsmPolicy {
   overpassUrl?: string;
 }
 
+/**
+ * Assistant provider ids a deployment may list in `ai.providers`; the same
+ * list as `ASSISTANT_PROVIDER_IDS` in `lib/assistant/provider.ts` (a test
+ * fails on drift) and the schema enum. Kept here so the policy parser does
+ * not import the assistant module.
+ */
+export const AI_PROVIDER_IDS = [
+  "google",
+  "anthropic",
+  "openai",
+  "chatgpt",
+  "openrouter",
+  "vercel",
+  "trustedrouter",
+  "ollama",
+  "webgpu",
+  "bedrock",
+  "custom",
+] as const;
+const AI_PROVIDER_PATTERN = new RegExp(`^(${AI_PROVIDER_IDS.join("|")})$`);
+
 /** AI assistant settings. */
 export interface AiPolicy {
   enabled?: boolean;
   model?: string;
+  /**
+   * Providers the assistant may use. Absent: every
+   * configured provider; an empty list: none, so the assistant has nothing to
+   * run on. Ids from {@link AI_PROVIDER_IDS}.
+   */
+  providers?: string[];
+  /**
+   * Origins (`http(s)://host[:port]`) an Ollama-compatible or custom
+   * OpenAI-compatible endpoint must be served from. Absent: any; an empty
+   * list: no such endpoint. Strict offline mode additionally requires
+   * loopback whatever is listed.
+   */
+  endpoints?: string[];
 }
 
 /**
@@ -481,11 +515,13 @@ function readOsm(v: unknown): Result<OsmPolicy> {
 }
 
 function readAi(v: unknown): Result<AiPolicy> {
-  const obj = readObject(v, ["enabled", "model"]);
+  const obj = readObject(v, ["enabled", "model", "providers", "endpoints"]);
   if ("error" in obj) return obj;
   const r = readFields(obj.value, {
     enabled: (x) => readBoolean(x, "enabled"),
     model: (x) => readNonBlank(x, "model"),
+    providers: (x) => readIdList(x, "providers", AI_PROVIDER_PATTERN),
+    endpoints: (x) => readIdList(x, "endpoints", NETWORK_ORIGIN),
   });
   return "error" in r ? r : { value: r.value as AiPolicy };
 }

@@ -138,7 +138,12 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
     "sharing": {"shareUrl": "share", "collabUrl": "collab", "embedOrigins": "origins"},
     "geolens": {"url": "geolens"},
     "osm": {"overpassUrl": "overpass"},
-    "ai": {"enabled": "bool", "model": "nonblank"},
+    "ai": {
+        "enabled": "bool",
+        "model": "nonblank",
+        "providers": "ai_providers",
+        "endpoints": "network_origins",
+    },
     "network": {
         "mode": "network_mode",
         "allowedOrigins": "network_origins",
@@ -148,6 +153,21 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
     "branding": {"appName": "appname", "welcome": "bool"},
 }
 
+# ai.providers entries: the assistant provider ids of lib/assistant/provider.ts,
+# same order as the schema enum; docker/tests checks the drift.
+AI_PROVIDER_IDS = (
+    "google",
+    "anthropic",
+    "openai",
+    "chatgpt",
+    "openrouter",
+    "vercel",
+    "trustedrouter",
+    "ollama",
+    "webgpu",
+    "bedrock",
+    "custom",
+)
 # Network egress modes (strict offline / institutional); same order as the schema enum.
 NETWORK_MODES = ("online", "strict-offline", "institutional")
 # A remote dataset host entry (network.remoteDatasetHosts): host, host:port, *.suffix or *.
@@ -591,6 +611,19 @@ def validate_deployment_policy(
             fail(path, "must list '*' alone or exact host[:port] entries, not both")
         return out
 
+    def validate_ai_providers(path: str, value: Any) -> list[str]:
+        """Assistant providers a deployment allows; empty disables the assistant."""
+        if not isinstance(value, list):
+            fail(path, "must be a list")
+        out: list[str] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str) or item not in AI_PROVIDER_IDS:
+                fail(f"{path}[{index}]", "must be one of: " + ", ".join(AI_PROVIDER_IDS))
+            if item in out:
+                fail(f"{path}[{index}]", "is a duplicate")
+            out.append(item)
+        return out
+
     def validate_file_access(path: str, value: Any) -> dict[str, list[str]]:
         if not isinstance(value, Mapping):
             fail(path, "must be an object")
@@ -641,6 +674,8 @@ def validate_deployment_policy(
             return validate_network_hosts(path, value)
         if kind == "database_hosts":
             return validate_database_hosts(path, value)
+        if kind == "ai_providers":
+            return validate_ai_providers(path, value)
         if kind == "appname":
             if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
                 fail(path, "must be a nonblank string")

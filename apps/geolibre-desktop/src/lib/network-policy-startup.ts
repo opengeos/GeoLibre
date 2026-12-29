@@ -8,6 +8,7 @@
 import { setMapRequestFilter } from "@geolibre/map";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import { getDeploymentPolicy, subscribeDeploymentPolicy } from "../deployment-env";
+import { aiProviderPolicyFromDeployment, setAiProviderPolicySource } from "./ai-provider-policy";
 import {
   bridgeNetworkPolicyToServiceWorker,
   getNetworkPolicy,
@@ -72,6 +73,12 @@ export function startNetworkPolicy(): () => void {
     return false;
   });
 
+  // The deployment's ai.providers / ai.endpoints and the network mode decide
+  // which assistant providers resolve at all.
+  setAiProviderPolicySource(() =>
+    aiProviderPolicyFromDeployment(getDeploymentPolicy(), isStrictOffline()),
+  );
+
   const unbridge = bridgeNetworkPolicyToServiceWorker(
     typeof navigator === "undefined" ? undefined : navigator.serviceWorker,
   );
@@ -81,5 +88,6 @@ export function startNetworkPolicy(): () => void {
     unsubscribeSettings();
     unbridge();
     setMapRequestFilter(null);
+    setAiProviderPolicySource(null);
   };
 }
