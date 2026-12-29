@@ -133,7 +133,7 @@ function splitPositions(positions: number[][]): RouteWithElevation {
 const MIN_CORNER_DEG = 2;
 /** Turns above this many degrees are a way back along the same line, not a corner. */
 const MAX_CORNER_DEG = 175;
-/** Heading change between two points of a rounded corner, in degrees. */
+/** Average heading change between two points of a rounded corner, in degrees. */
 const CORNER_STEP_DEG = 5;
 
 /**

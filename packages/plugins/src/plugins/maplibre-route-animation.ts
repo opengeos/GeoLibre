@@ -8,7 +8,12 @@ import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import type { Feature, LineString, Point } from "geojson";
 import type { Layer } from "@deck.gl/core";
-import { sampleMapTerrainPoint, type TerrainMapLike, useAppStore } from "@geolibre/core";
+import {
+  getActiveMeanRadiusMeters,
+  sampleMapTerrainPoint,
+  type TerrainMapLike,
+  useAppStore,
+} from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
@@ -1526,16 +1531,21 @@ let routeGeneration = 0;
 let routeElevations: number[] = [];
 let routeElevation: RouteElevationConfig = FLAT_ELEVATION;
 // The path the marker follows: the route with its corners rounded.
-let flown: (RouteWithElevation & { distance: number; path: RouteWithElevation }) | undefined;
+let flown:
+  | (RouteWithElevation & { distance: number; radius: number; path: RouteWithElevation })
+  | undefined;
 function flownRoute(): RouteWithElevation {
   const distance = settings.cornerDistance;
+  // The arcs are measured on the project's body, which can change under a route.
+  const radius = getActiveMeanRadiusMeters();
   if (
     flown?.coords !== routeCoords ||
     flown.elevations !== routeElevations ||
-    flown.distance !== distance
+    flown.distance !== distance ||
+    flown.radius !== radius
   ) {
     const route = { coords: routeCoords, elevations: routeElevations };
-    flown = { ...route, distance, path: roundCorners(route, distance) };
+    flown = { ...route, distance, radius, path: roundCorners(route, distance) };
   }
   return flown.path;
 }

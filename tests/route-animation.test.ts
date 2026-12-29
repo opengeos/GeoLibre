@@ -705,6 +705,37 @@ describe("route-animation store", () => {
     setRouteAnimationRoute([]);
   });
 
+  it("measures the arcs again when the project moves to another body", () => {
+    const setBody = (ellipsoidId: "earth" | "moon") => {
+      const { preferences, setPreferences } = useAppStore.getState();
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+    };
+    setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, speedMps: 1 });
+    setRouteAnimationRoute([
+      [0, 0],
+      [0.1, 0],
+      [0.1, 0.1],
+    ]);
+    const saved = () => {
+      setRouteAnimationSettings({ cornerDistance: 0 });
+      const sharp = getRouteAnimationDurationSeconds();
+      setRouteAnimationSettings({ cornerDistance: 1000 });
+      return sharp - getRouteAnimationDurationSeconds();
+    };
+    try {
+      saved();
+      setBody("moon");
+      const cached = getRouteAnimationDurationSeconds();
+      const shorter = saved();
+      assert.ok(Math.abs(shorter - 1000 * (2 - Math.PI / 2)) < 1, `saved ${shorter} m`);
+      assert.equal(cached, getRouteAnimationDurationSeconds());
+    } finally {
+      setBody("earth");
+      setRouteAnimationSettings({ cornerDistance: 0 });
+      setRouteAnimationRoute([]);
+    }
+  });
+
   it("wraps progress when looping and stops at the end otherwise", () => {
     resetStore();
     setRouteAnimationSettings({ loop: true, progress: 0.9, playing: true });
