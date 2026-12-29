@@ -20,13 +20,14 @@ import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
 import { unregisterMenuContributionsByOwner } from "./menu-contribution-registry";
+import { unregisterProcessingProvidersByOwner } from "./processing-provider-registry";
 import {
   addRightPanelToRail,
   getExpandedRightPanelOwner,
   unregisterRightPanelsByOwner,
 } from "./right-panel-registry";
 import { unregisterToolbarMenusByOwner } from "./toolbar-menu-registry";
-import type { MapRendererKind, ProjectPluginState } from "@geolibre/core";
+import type { MapRendererKind, ProcessingToolProvider, ProjectPluginState } from "@geolibre/core";
 import type { IControl } from "maplibre-gl";
 import type {
   GeoLibreAppAPI,
@@ -62,6 +63,7 @@ function releaseOwnedRegistrations(id: string): void {
   releaseTimelineRangeByOwner(id);
   unregisterAssistantToolsByOwner(id);
   unregisterMenuContributionsByOwner(id);
+  unregisterProcessingProvidersByOwner(id);
   unregisterFileHandlersByOwner(id);
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
@@ -1789,6 +1791,18 @@ function scopeAppToPlugin(
         ? () => {}
         : registerContributionWithOwner(contribution, pluginId, pluginName);
   }
+  if (app.registerProcessingProvider) {
+    // Owner injection as for menu contributions: the registry releases the
+    // provider on deactivate, and an inactive plugin (project restore) cannot
+    // publish tools.
+    const registerProviderWithOwner = app.registerProcessingProvider as (
+      provider: ProcessingToolProvider,
+      ownerPluginId: string,
+    ) => () => void;
+    scoped.registerProcessingProvider = (provider) =>
+      isLive?.() === false ? () => {} : registerProviderWithOwner(provider, pluginId);
+  }
+
   if (app.unregisterMenuContribution) {
     // Scoped too, so a plugin can only remove contributions it owns.
     const unregisterContribution = app.unregisterMenuContribution as (

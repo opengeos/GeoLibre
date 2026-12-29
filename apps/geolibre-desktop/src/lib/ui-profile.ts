@@ -719,6 +719,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "processing.providerTools",
+    menuId: "processing",
+    labelKey: "toolbar.item.providerTools",
+    tier: "intermediate",
+  },
+  {
     id: "processing.history",
     menuId: "processing",
     labelKey: "toolbar.item.processingHistory",

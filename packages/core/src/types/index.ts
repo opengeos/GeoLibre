@@ -7,4 +7,6 @@ export * from "./layer";
 export * from "./view";
 export * from "./storymap";
 export * from "./processing";
+export * from "./processing-parameters";
+export * from "./processing-provider";
 export * from "./project";

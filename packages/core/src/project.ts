@@ -1863,6 +1863,7 @@ const PROCESSING_RUN_KINDS = new Set<ProcessingRunKind>([
   "raster",
   "conversion",
   "algorithm",
+  "provider",
 ]);
 
 /**
@@ -1903,6 +1904,41 @@ export function normalizeObiaWorkbench(value: unknown): Record<string, unknown> 
   } catch {
     return null;
   }
+}
+
+/**
+ * Provenance fields a provider run may carry (`provider`, `engineVersion`,
+ * `inputHashes`, `outputLayerIds`, `actor`). All optional and additive, so a
+ * project written by an older build normalizes to the same record as before.
+ */
+function normalizeProcessingRunProvenance(
+  candidate: Partial<ProcessingRun>,
+): Pick<ProcessingRun, "provider" | "engineVersion" | "inputHashes" | "outputLayerIds" | "actor"> {
+  const out: Pick<
+    ProcessingRun,
+    "provider" | "engineVersion" | "inputHashes" | "outputLayerIds" | "actor"
+  > = {};
+  const provider = normalizeString(candidate.provider).trim();
+  if (provider) out.provider = provider;
+  const engineVersion = normalizeString(candidate.engineVersion).trim();
+  if (engineVersion) out.engineVersion = engineVersion;
+  const actor = normalizeString(candidate.actor).trim();
+  if (actor) out.actor = actor;
+  if (candidate.inputHashes && typeof candidate.inputHashes === "object") {
+    const hashes = Object.fromEntries(
+      Object.entries(candidate.inputHashes)
+        .filter(([, hash]) => typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash))
+        .map(([key, hash]) => [key, (hash as string).toLowerCase()]),
+    ) as Record<string, string>;
+    if (Object.keys(hashes).length > 0) out.inputHashes = hashes;
+  }
+  if (Array.isArray(candidate.outputLayerIds)) {
+    const ids = candidate.outputLayerIds.filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
+    );
+    if (ids.length > 0) out.outputLayerIds = ids;
+  }
+  return out;
 }
 
 export function normalizeProcessingHistory(value: unknown): ProcessingRun[] | null {
@@ -1969,6 +2005,7 @@ export function normalizeProcessingHistory(value: unknown): ProcessingRun[] | nu
       // presenting an indeterminate run as having succeeded.
       status: candidate.status === "success" ? "success" : "error",
       ...(normalizeString(candidate.error) ? { error: normalizeString(candidate.error) } : {}),
+      ...normalizeProcessingRunProvenance(candidate),
     });
   }
   if (runs.length === 0) return null;

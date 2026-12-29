@@ -450,6 +450,10 @@ export interface GeoLibreAppAPI {
     contribution: GeoLibreMenuContribution
   ) => () => void;
   unregisterMenuContribution?: (id: string) => void;
+  // Typed processing tools backed by any engine (see "Processing providers" below). API 1.2.0.
+  registerProcessingProvider?: (provider: ProcessingToolProvider) => () => void;
+  // Host-runtime only: call the processing sidecar with the launch token attached. API 1.2.0.
+  fetchSidecar?: (path: string, init?: RequestInit) => Promise<Response>;
   // Files dropped on the map (see "Receiving dropped files" below).
   registerFileHandler?: (handler: GeoLibreFileHandler) => () => void;
   unregisterFileHandler?: (id: string) => void;
@@ -1928,6 +1932,58 @@ The host always nests the items under a submenu named after your plugin, placed 
 
 Items use the same shape as [toolbar menus](#toolbar-menus): actions, submenus and separators, with optional icons and label getters that follow the app language. Register in `activate` and call the returned function (or `app.unregisterMenuContribution?.(id)`) in `deactivate`; re-registering the same `id` replaces the contribution. Ids are global, like toolbar menu ids, so prefix them with your plugin id; the host warns when one plugin's id replaces another's, and `unregisterMenuContribution` only removes contributions your own plugin registered. The host also drops a plugin's contributions when it is deactivated or its activation fails, so a missed disposer cannot leave stale items behind. A `menu` the host does not recognize (for example, one added in a newer GeoLibre) logs a warning and is ignored rather than failing your activation. Like toolbar menus, contributions are hidden in the read-only viewer and when a deployment does not grant `plugins:install`.
 
+## Processing providers
+
+A plugin can publish **typed processing tools** that the host runs like its own: they appear in the Processing menu under *Provider tools…*, every run passes the approval gateway, and the history records provenance (provider id, engine version, SHA-256 of each input layer, output layer ids, actor). The contract lives in `@geolibre/core` (`ProcessingToolProvider`, `ProviderToolDescriptor`, `ProviderJobHandle`, `ProvenanceRecord`) so an engine can be anything: client code, a sidecar job, or an external program behind a process boundary.
+
+```typescript
+const dispose = app.registerProcessingProvider?.({
+  id: "my-plugin-engine", // prefix with your plugin id; ids are global
+  name: "My engine",
+  version: "1.0.0",
+  engine: { id: "my-engine", version: "2.3.0" },
+  tools: [
+    {
+      id: "buffer",
+      name: "Buffer",
+      parameters: [
+        { id: "layer", label: "Input layer", type: "layer", required: true },
+        { id: "distance", label: "Distance (m)", type: "number", default: 100 },
+      ],
+      inputs: [{ id: "layer", label: "Input", kind: "vector", required: true }],
+      outputs: [{ id: "out", label: "Output", kind: "vector" }],
+      executionMode: "client",
+      permissions: ["write-project"],
+    },
+  ],
+  async run(toolId, parameters, ctx) {
+    const layer = ctx.layers.find((l) => l.id === parameters.layer);
+    const startedAt = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      onProgress: () => () => {},
+      cancel: async () => {},
+      result: Promise.resolve({
+        outputs: [{ id: "out", kind: "vector", geojson: bufferSomehow(layer!.geojson!) }],
+        diagnostics: [],
+        provenance: {
+          providerId: "my-plugin-engine",
+          toolId,
+          engine: { id: "my-engine", version: "2.3.0" },
+          parameters,
+          startedAt,
+          finishedAt: new Date().toISOString(),
+        },
+      }),
+    };
+  },
+});
+```
+
+`parameters` use the same `AlgorithmParameter` vocabulary as the built-in Vector tools, so the host renders the form; `layer`-typed parameters are resolved to layers in `ctx.layers` and hashed into the provenance. `permissions` drive the approval gateway: a `user`-initiated run of a `write-project` tool proceeds silently, an automated actor (assistant, MCP client, plugin) is asked first, and `destructive` tools are always confirmed. Register in `activate`; the host releases a plugin's providers on deactivate or failed activation, and the returned disposer only removes your own registration. Vector outputs are added as layers marked as processing outputs; `file` and `value` outputs are recorded only.
+
+Host-runtime plugins that drive the **processing sidecar** (desktop and Docker builds) use `app.fetchSidecar?.(path, init)`: the host attaches the per-launch token and rejects when the deployment denies `processing:run` or the sidecar is off, so the plugin never handles the token or the base URL. `GET /providers` lists the sidecar's external-engine adapters with typed tool catalogues (the base seam ships none; an adapter subclasses `ProviderAdapter` in `backend/geolibre_server/geolibre_server/providers/`); `POST /providers/{id}/jobs`, `GET .../jobs/{job}`, `POST .../cancel` and `GET .../outputs/{output}` follow the Whitebox job lifecycle. The host's own vector buffer provider (`apps/geolibre-desktop/src/lib/processing/vector-buffer-provider.ts`) is the reference implementation of a provider registered through `registerProcessingProvider`.
+
 ## Receiving dropped files
 
 A plugin that reads a format the core does not know can receive that format when a user drops it on the map, on web and desktop alike. Project files are still opened first; every other file is offered to the registered handlers before the built-in groups (rasters, point clouds, vector files and so on) see it:
@@ -2327,7 +2383,7 @@ Uninstalling prompts for confirmation, then unregisters the plugin at runtime (d
 
 ### API versioning and deprecation policy
 
-GeoLibre versions its plugin API contract independently from the GeoLibre application version. The host exports the canonical SemVer constant `PLUGIN_API_VERSION` (currently `"1.1.0"`) from `@geolibre/plugins` and `@geolibre/plugins/runtime`, and exposes it to plugins at runtime via `app.getPluginApiVersion?.()`.
+GeoLibre versions its plugin API contract independently from the GeoLibre application version. The host exports the canonical SemVer constant `PLUGIN_API_VERSION` (currently `"1.2.0"`; 1.2.0 added `registerProcessingProvider` and `fetchSidecar`) from `@geolibre/plugins` and `@geolibre/plugins/runtime`, and exposes it to plugins at runtime via `app.getPluginApiVersion?.()`.
 
 #### Why plugin API versioning is separate from `minGeoLibreVersion`
 

@@ -1,5 +1,20 @@
 export * from "./runtime";
 export {
+  registerProcessingProvider,
+  unregisterProcessingProvider,
+  unregisterProcessingProvidersByOwner,
+  listProcessingProviders,
+  listProviderTools,
+  getProcessingProvider,
+  getProviderTool,
+  providerToolKey,
+  subscribeProcessingProviders,
+  getProcessingProvidersSnapshot,
+  type ProcessingProviderEntry,
+  type ProcessingProvidersSnapshot,
+  type ProviderToolEntry,
+} from "./processing-provider-registry";
+export {
   setI3sBuildingNodeVisible,
   visibleI3sBuildingSublayers,
   type I3sBuildingNode,

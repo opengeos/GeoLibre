@@ -20,8 +20,12 @@ export const MAX_TRACKED_HISTORY_JOBS = 50;
 export interface ProcessingRunTracker {
   /** Id of the history entry this tracker writes. */
   id: string;
-  /** Report a layer the run added to the map. Safe to call after `finish`. */
-  addOutputLayer: (name: string) => void;
+  /**
+   * Report a layer the run added to the map. Safe to call after `finish`.
+   * Pass the layer id too when known, so provenance can point at the layer
+   * even after it is renamed.
+   */
+  addOutputLayer: (name: string, layerId?: string) => void;
   /** Record the run. Idempotent: only the first call writes the entry. */
   finish: (status: ProcessingRunStatus, error?: string) => void;
 }
@@ -69,20 +73,35 @@ export function beginProcessingRun(
     toolName: string;
     engine: string;
     parameters: Record<string, unknown>;
+    /** Provenance (provider runs): the provider id, engine version, input hashes and actor. */
+    provider?: string;
+    engineVersion?: string;
+    inputHashes?: Record<string, string>;
+    actor?: string;
   },
   paths?: { inputPath?: string; outputPath?: string },
 ): ProcessingRunTracker {
   const startedAt = Date.now();
   const id = makeRunId();
   const outputs: string[] = [];
+  const outputIds: string[] = [];
   let finished = false;
   const inputLayerNames = snapshotInputLayerNames(entry.parameters);
+  const provenance = {
+    ...(entry.provider ? { provider: entry.provider } : {}),
+    ...(entry.engineVersion ? { engineVersion: entry.engineVersion } : {}),
+    ...(entry.inputHashes && Object.keys(entry.inputHashes).length > 0
+      ? { inputHashes: { ...entry.inputHashes } }
+      : {}),
+    ...(entry.actor ? { actor: entry.actor } : {}),
+  };
 
   return {
     id,
-    addOutputLayer: (name) => {
+    addOutputLayer: (name, layerId) => {
       if (!finished) {
         outputs.push(name);
+        if (layerId) outputIds.push(layerId);
         return;
       }
       // The run is already recorded (e.g. an async job import): patch the entry.
@@ -90,6 +109,7 @@ export function beginProcessingRun(
       const run = state.processingHistory.find((item) => item.id === id);
       state.updateProcessingRun(id, {
         outputLayerNames: [...(run?.outputLayerNames ?? []), name],
+        ...(layerId ? { outputLayerIds: [...(run?.outputLayerIds ?? []), layerId] } : {}),
       });
     },
     finish: (status, error) => {
@@ -104,6 +124,8 @@ export function beginProcessingRun(
         parameters: { ...entry.parameters },
         ...(inputLayerNames ? { inputLayerNames } : {}),
         ...(outputs.length > 0 ? { outputLayerNames: [...outputs] } : {}),
+        ...(outputIds.length > 0 ? { outputLayerIds: [...outputIds] } : {}),
+        ...provenance,
         ...(paths?.inputPath ? { inputPath: paths.inputPath } : {}),
         ...(paths?.outputPath ? { outputPath: paths.outputPath } : {}),
         startedAt: new Date(startedAt).toISOString(),

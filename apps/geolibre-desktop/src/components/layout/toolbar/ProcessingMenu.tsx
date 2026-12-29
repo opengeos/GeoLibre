@@ -12,7 +12,11 @@ import {
   DropdownMenuTrigger,
 } from "@geolibre/ui";
 import { Wrench } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  getProcessingProvidersSnapshot,
+  subscribeProcessingProviders,
+} from "@geolibre/plugins/processing-provider-registry";
 import { useTranslation } from "react-i18next";
 import { EARTH_ENGINE_AVAILABLE } from "../../../lib/earth-engine-availability";
 import { isMobile } from "../../../lib/is-mobile";
@@ -101,6 +105,14 @@ export function ProcessingMenu({
   const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
   const setDashboardOpen = useAppStore((s) => s.setDashboardOpen);
   const setProcessingHistoryOpen = useAppStore((s) => s.setProcessingHistoryOpen);
+  const setProviderToolOpen = useAppStore((s) => s.setProviderToolOpen);
+  // Runtime processing providers (plugins, sidecar adapters) appear only once
+  // one is registered, so a build without any shows no empty entry.
+  const providersSnapshot = useSyncExternalStore(
+    subscribeProcessingProviders,
+    getProcessingProvidersSnapshot,
+  );
+  const hasProviderTools = providersSnapshot.entries.some((entry) => entry.provider.tools.length > 0);
   const processingCap = useAppCapability("processing:run");
   const sidecarCap = useAppCapability("processing:sidecar");
   const assistantCap = useAppCapability("assistant:use");
@@ -176,6 +188,7 @@ export function ProcessingMenu({
   const showWorkspacesOrServices =
     show("processing.modelBuilder") ||
     show("processing.obiaWorkbench") ||
+    show("processing.providerTools") ||
     show("processing.history") ||
     show("processing.sqlWorkspace") ||
     show("processing.pythonConsole") ||
@@ -925,6 +938,16 @@ export function ProcessingMenu({
         {!trimmedQuery && show("processing.dashboard") && (
           <DropdownMenuItem onSelect={() => setDashboardOpen(true)}>
             {t("toolbar.command.dashboard")}
+          </DropdownMenuItem>
+        )}
+        {!trimmedQuery && hasProviderTools && show("processing.providerTools") && (
+          <DropdownMenuItem
+            onSelect={() => setProviderToolOpen("")}
+            disabled={processingDenied}
+            title={processingDenied ? processingDeniedTitle : undefined}
+            aria-describedby={processingDeniedBy}
+          >
+            {t("toolbar.item.providerTools")}
           </DropdownMenuItem>
         )}
         {!trimmedQuery && show("processing.history") && (

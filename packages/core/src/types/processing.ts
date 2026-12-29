@@ -101,7 +101,13 @@ export interface ProcessingModelGraph {
 }
 
 /** Which registry a {@link ModelGraphNode.toolId} is resolved against. */
-export type ModelToolProvider = "vector" | "whitebox";
+/**
+ * `"vector"` and `"whitebox"` are the built-in registries; any other string is
+ * the id of a runtime-registered {@link ProcessingToolProvider}. The
+ * `string & {}` member keeps the two literals suggested by editors while
+ * accepting provider ids.
+ */
+export type ModelToolProvider = "vector" | "whitebox" | (string & {});
 
 /**
  * A reusable processing pipeline ("model" in QGIS Graphical Modeler / ArcGIS
@@ -134,7 +140,9 @@ export type ProcessingRunKind =
   | "whitebox"
   | "raster"
   | "conversion"
-  | "algorithm";
+  | "algorithm"
+  /** A tool of a runtime-registered processing provider (plugin or sidecar adapter). */
+  | "provider";
 
 export type ProcessingRunStatus = "success" | "error";
 
@@ -175,6 +183,16 @@ export interface ProcessingRun {
   status: ProcessingRunStatus;
   /** Error message when `status` is `"error"`. */
   error?: string;
+  /** Id of the processing provider that ran the tool (`kind: "provider"`). */
+  provider?: string;
+  /** Version of the engine that produced the result, when it reports one. */
+  engineVersion?: string;
+  /** SHA-256 (hex) of each input payload, keyed by parameter id. */
+  inputHashes?: Record<string, string>;
+  /** Ids of the layers the run added to the map, parallel to `outputLayerNames`. */
+  outputLayerIds?: string[];
+  /** Who initiated the run (`user`, `assistant`, `plugin`, `mcp`, `batch`, `model`). */
+  actor?: string;
 }
 
 /**

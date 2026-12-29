@@ -5,7 +5,8 @@ Each capability lives in its own router: Whitebox tools (``/whitebox``), format
 conversion (``/conversion``), raster (``/raster``) and vector (``/vector``)
 tools, PostGIS and SQL Server (``/postgis``, ``/mssql``), spatial SQL with
 Apache Sedona / SedonaDB (``/sql``), point clouds (``/pointcloud``),
-segmentation (``/ml``) and OBIA (``/obia``).
+segmentation (``/ml``), OBIA (``/obia``) and external-engine processing
+providers (``/providers``).
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from .obia import router as obia_router
 from .pointcloud import router as pointcloud_router
 from .postgis import close_postgis_pool
 from .postgis import router as postgis_router
+from .providers import router as providers_router
 from .raster import router as raster_router
 from .sql import router as sql_router
 from .tenant import (
@@ -208,6 +210,7 @@ app.include_router(sql_router)
 app.include_router(pointcloud_router)
 app.include_router(ml_router)
 app.include_router(obia_router)
+app.include_router(providers_router)
 
 
 @app.get("/health")

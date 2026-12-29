@@ -3,6 +3,7 @@ import { builtInPluginMetadata } from "@geolibre/plugins/builtin-plugin-metadata
 import { configureHostPluginModule as configureBuiltInPluginModule } from "../lib/configure-plugin-module";
 import { setOverpassEndpoint } from "@geolibre/plugins/osm-downloader-api";
 import { useAppStore } from "@geolibre/core";
+import { sidecarRequest } from "@geolibre/processing/sidecar-client";
 import { buildProjectEgressSnapshot } from "../lib/build-project-snapshot";
 import { reserveBuiltInPluginIds } from "../lib/plugin-registry";
 import { ensurePluginBlocklistLoaded, hasPluginBlocklistEntries } from "../lib/plugin-blocklist";
@@ -28,6 +29,7 @@ import {
   unregisterToolbarMenu,
   registerMenuContribution,
   unregisterMenuContribution,
+  registerProcessingProvider,
   registerFileHandler,
   unregisterFileHandler,
   registerFloatingPanel,
@@ -236,6 +238,7 @@ export function initBuiltInPluginPolicy(app?: GeoLibreAppAPI): void {
 }
 
 for (const registration of BUILT_IN_PLUGINS) manager.registerLazy(registration);
+
 reserveBuiltInPluginIds(BUILT_IN_PLUGINS.map(({ metadata }) => metadata.id));
 
 /**
@@ -1531,6 +1534,8 @@ const appApiHost: AppApiHost = {
   unregisterToolbarMenu,
   registerMenuContribution,
   unregisterMenuContribution,
+  registerProcessingProvider,
+  fetchSidecar: fetchSidecarForPlugin,
   registerFileHandler,
   unregisterFileHandler,
   registerFloatingPanel,
@@ -1555,6 +1560,24 @@ const appApiHost: AppApiHost = {
  * @param mapControllerRef - The primary map engine, if any.
  * @returns The host's plugin API object.
  */
+/**
+ * `app.fetchSidecar` for host-runtime plugins: a sidecar-relative request that
+ * attaches the per-launch token (plugins never see it) and honours the
+ * deployment gates. The sidecar privilege `processing:sidecar` and the
+ * deployment capability `processing:run` must both be granted, the same pair
+ * that gates every sidecar entry in the Processing menu.
+ */
+function fetchSidecarForPlugin(path: string, init?: RequestInit): Promise<Response> {
+  const state = useAppStore.getState();
+  if (
+    !state.deploymentCapabilities.has("processing:run") ||
+    !state.hasAppPrivilege("processing:sidecar")
+  ) {
+    return Promise.reject(new Error("The processing sidecar is disabled by deployment policy."));
+  }
+  return sidecarRequest(path, init);
+}
+
 export function createAppAPI(
   mapControllerRef?: RefObject<MapEngine | null>,
 ): ReturnType<typeof buildAppAPI> {

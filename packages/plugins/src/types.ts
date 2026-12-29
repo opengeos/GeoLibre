@@ -10,6 +10,7 @@ import type {
   LayerPopupConfig,
   LayerStyle,
   MapRendererKind,
+  ProcessingToolProvider,
   ZarrLayerSelector,
 } from "@geolibre/core";
 import type {
@@ -2047,6 +2048,28 @@ export interface GeoLibreAppAPI {
   registerMenuContribution?: (contribution: GeoLibreMenuContribution) => () => void;
   /** Remove a previously registered menu contribution. */
   unregisterMenuContribution?: (id: string) => void;
+  /**
+   * Contribute processing tools through a typed provider (plugin API 1.2.0).
+   * The host lists the provider's tools in the Processing menu's provider
+   * tools dialog, the Model Builder palette and the assistant's algorithm
+   * catalog, records provenance (engine id/version, parameters, input hashes)
+   * for every run, and releases the provider when the plugin deactivates.
+   * Returns an unregister function (call it from `deactivate`). Re-registering
+   * the same provider id replaces it. Host runtime only: the sandbox RPC does
+   * not expose it. Typed optional for forward-compatibility, so call it with
+   * optional chaining.
+   */
+  registerProcessingProvider?: (provider: ProcessingToolProvider) => () => void;
+  /**
+   * Call the local processing sidecar (plugin API 1.2.0). `path` is a
+   * sidecar-relative path such as `/providers`; the host resolves the base URL
+   * for the current build (loopback on desktop, the same-origin `/sidecar`
+   * proxy on the web) and attaches the per-launch auth token, which plugins
+   * never see. Absolute URLs and paths containing `..` are rejected. Available
+   * to host-runtime plugins only and gated by the deployment capability
+   * `processing:sidecar`; the promise rejects when the sidecar is disabled.
+   */
+  fetchSidecar?: (path: string, init?: RequestInit) => Promise<Response>;
   /**
    * Receive files dropped on the map in a format this plugin reads. Handlers
    * are consulted before the built-in file groups, and can decide by content

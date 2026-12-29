@@ -88,6 +88,20 @@ export const VectorToolsDialog = lazy(() =>
     }),
 );
 
+export const ProviderToolsDialog = lazy(() =>
+  import("../processing/ProviderToolsDialog")
+    .then((module) => ({
+      default: module.ProviderToolsDialog,
+    }))
+    .catch((error) => {
+      // Same chunk-load fallback rationale as ProcessingDialog above.
+      console.error("Failed to load ProviderToolsDialog", error);
+      const Fallback = (() =>
+        null) as unknown as typeof import("../processing/ProviderToolsDialog").ProviderToolsDialog;
+      return { default: Fallback };
+    }),
+);
+
 export const BatchToolsDialog = lazy(() =>
   import("../processing/BatchToolsDialog")
     .then((module) => ({

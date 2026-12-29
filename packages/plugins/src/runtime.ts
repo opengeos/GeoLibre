@@ -70,6 +70,21 @@ export {
   type MenuContributionEntry,
 } from "./menu-contribution-registry";
 export {
+  registerProcessingProvider,
+  unregisterProcessingProvider,
+  unregisterProcessingProvidersByOwner,
+  listProcessingProviders,
+  listProviderTools,
+  getProcessingProvider,
+  getProviderTool,
+  providerToolKey,
+  subscribeProcessingProviders,
+  getProcessingProvidersSnapshot,
+  type ProcessingProviderEntry,
+  type ProcessingProvidersSnapshot,
+  type ProviderToolEntry,
+} from "./processing-provider-registry";
+export {
   registerFileHandler,
   unregisterFileHandler,
   listFileHandlers,

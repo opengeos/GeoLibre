@@ -1724,3 +1724,150 @@ function sidecarConnectionError(baseUrl: string, error: unknown): Error {
       "Start the sidecar to run processing tools.",
   );
 }
+
+// ---------------------------------------------------------------------------
+// Processing providers (`/providers`): sidecar adapters for external engines
+// The route catalogue lists each adapter with its typed tools;
+// jobs follow the Whitebox job lifecycle (submit → poll → cancel → result).
+// ---------------------------------------------------------------------------
+
+/**
+ * Perform a sidecar request against a sidecar-relative path (`/providers`,
+ * `/vector/status`, …), attaching the per-launch auth token. This is the one
+ * transport the host hands to trusted plugins as `app.fetchSidecar`, so a
+ * plugin-contributed adapter reaches the sidecar without ever seeing the
+ * token or the base URL.
+ *
+ * @param path - Sidecar-relative path starting with `/`. Absolute URLs,
+ *   protocol-relative paths and `..` segments are rejected.
+ * @param init - Optional fetch init.
+ * @param baseUrl - The sidecar base URL.
+ */
+export function sidecarRequest(
+  path: string,
+  init?: RequestInit,
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<Response> {
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
+    return Promise.reject(new Error("Sidecar path must be relative and start with '/'."));
+  }
+  if (/(^|\/)\.\.(\/|$)/.test(path) || /[\s\\]/.test(path)) {
+    return Promise.reject(new Error("Sidecar path contains a forbidden segment."));
+  }
+  return sidecarFetch(`${baseUrl}${path}`, init);
+}
+
+/** One sidecar provider adapter as listed by `GET /providers`. */
+export interface SidecarProviderInfo {
+  id: string;
+  name: string;
+  version: string;
+  engine: { id: string; version?: string | null; platform?: string | null };
+  available: boolean;
+  message?: string | null;
+  tools: SidecarProviderToolInfo[];
+}
+
+/** Typed tool description served by a sidecar provider adapter. */
+export interface SidecarProviderToolInfo {
+  id: string;
+  name: string;
+  description?: string | null;
+  group?: string | null;
+  parameters: Array<Record<string, unknown>>;
+  inputs: Array<{ id: string; label: string; kind: string; required?: boolean }>;
+  outputs: Array<{ id: string; label: string; kind: string }>;
+  crs_policy?: string | null;
+  unit_policy?: string | null;
+  supports_cancel?: boolean;
+  permissions?: string[];
+  reference_tests?: string[];
+}
+
+export interface SidecarProviderJob {
+  id: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled" | string;
+  tool_id: string;
+  created_at: string;
+  updated_at: string;
+  messages: string[];
+  outputs: Record<string, unknown>;
+  result?: unknown;
+  error?: string | null;
+}
+
+export async function fetchSidecarProviders(
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<SidecarProviderInfo[]> {
+  const res = await sidecarFetch(`${baseUrl}/providers`);
+  if (!res.ok) {
+    throw new Error(await responseErrorMessage(res, "Could not list sidecar providers"));
+  }
+  const body = (await res.json()) as { providers?: SidecarProviderInfo[] };
+  return Array.isArray(body.providers) ? body.providers : [];
+}
+
+export async function submitSidecarProviderJob(
+  providerId: string,
+  request: {
+    tool_id: string;
+    parameters: Record<string, unknown>;
+    inputs: Record<string, FeatureCollection>;
+  },
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<SidecarProviderJob> {
+  const res = await sidecarFetch(`${baseUrl}/providers/${encodeURIComponent(providerId)}/jobs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!res.ok) {
+    throw new Error(await responseErrorMessage(res, "Could not start provider job"));
+  }
+  return (await res.json()) as SidecarProviderJob;
+}
+
+export async function fetchSidecarProviderJob(
+  providerId: string,
+  jobId: string,
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<SidecarProviderJob> {
+  const res = await sidecarFetch(
+    `${baseUrl}/providers/${encodeURIComponent(providerId)}/jobs/${encodeURIComponent(jobId)}`,
+  );
+  if (!res.ok) {
+    throw new Error(await responseErrorMessage(res, "Could not load provider job"));
+  }
+  return (await res.json()) as SidecarProviderJob;
+}
+
+export async function cancelSidecarProviderJob(
+  providerId: string,
+  jobId: string,
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<SidecarProviderJob> {
+  const res = await sidecarFetch(
+    `${baseUrl}/providers/${encodeURIComponent(providerId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
+  );
+  if (!res.ok) {
+    throw new Error(await responseErrorMessage(res, "Could not cancel provider job"));
+  }
+  return (await res.json()) as SidecarProviderJob;
+}
+
+/** Fetch one named output of a finished provider job (GeoJSON for vector outputs). */
+export async function fetchSidecarProviderJobOutput(
+  providerId: string,
+  jobId: string,
+  outputId: string,
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<unknown> {
+  const res = await sidecarFetch(
+    `${baseUrl}/providers/${encodeURIComponent(providerId)}/jobs/${encodeURIComponent(jobId)}/outputs/${encodeURIComponent(outputId)}`,
+  );
+  if (!res.ok) {
+    throw new Error(await responseErrorMessage(res, "Could not load provider job output"));
+  }
+  return res.json();
+}

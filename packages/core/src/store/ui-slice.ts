@@ -219,6 +219,11 @@ export interface UiSlice {
     styleManagerOpen: boolean;
     /** Processing History panel visibility (#1292). */
     processingHistoryOpen: boolean;
+    /**
+     * Provider tools dialog: `null` closed, `""` open on the first tool, or a
+     * `"<providerId>:<toolId>"` key to preselect a runtime-registered tool.
+     */
+    providerToolOpen: string | null;
     /** Select by Expression dialog visibility (#1314). */
     selectByExpressionOpen: boolean;
     // Layer preselected in the Select by Expression dialog when it is opened
@@ -307,6 +312,7 @@ export interface UiSlice {
   setModelBuilderOpen: (open: boolean) => void;
   setModelBuilderRequestedModelId: (id: string | null) => void;
   setProcessingHistoryOpen: (open: boolean) => void;
+  setProviderToolOpen: (toolKey: string | null) => void;
   /** Open/close Select by Expression, optionally preselecting a target layer. */
   setSelectByExpressionOpen: (open: boolean, layerId?: string | null) => void;
   /** Open/close Select by Location, optionally preselecting a target layer. */
@@ -362,6 +368,7 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
     modelBuilderRequestedModelId: null,
     styleManagerOpen: false,
     processingHistoryOpen: false,
+    providerToolOpen: null,
     selectByExpressionOpen: false,
     selectByExpressionLayerId: null,
     selectByLocationOpen: false,
@@ -525,6 +532,7 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
     set((s) => ({ ui: { ...s.ui, modelBuilderRequestedModelId: id } })),
   setProcessingHistoryOpen: (open) =>
     set((s) => ({ ui: { ...s.ui, processingHistoryOpen: open } })),
+  setProviderToolOpen: (toolKey) => set((s) => ({ ui: { ...s.ui, providerToolOpen: toolKey } })),
   setProcessingRerun: (request) => set((s) => ({ ui: { ...s.ui, processingRerun: request } })),
   setSelectByExpressionOpen: (open, layerId) =>
     set((s) => ({

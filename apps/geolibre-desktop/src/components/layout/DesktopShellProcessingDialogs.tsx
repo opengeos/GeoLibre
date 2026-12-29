@@ -20,6 +20,7 @@ import {
   SegmentationDialog,
   StatisticsToolsDialog,
   VectorToolsDialog,
+  ProviderToolsDialog,
 } from "./desktopShellLazyPanels";
 import { MountWhenOpened } from "./MountWhenOpened";
 
@@ -92,6 +93,11 @@ export function DesktopShellProcessingDialogs({
       <MountWhenOpened isOpen={(ui) => ui.vectorToolOpen}>
         <Suspense fallback={null}>
           <VectorToolsDialog mapControllerRef={mapControllerRef} />
+        </Suspense>
+      </MountWhenOpened>
+      <MountWhenOpened isOpen={(ui) => ui.providerToolOpen !== null}>
+        <Suspense fallback={null}>
+          <ProviderToolsDialog />
         </Suspense>
       </MountWhenOpened>
       <MountWhenOpened isOpen={(ui) => ui.networkToolOpen}>

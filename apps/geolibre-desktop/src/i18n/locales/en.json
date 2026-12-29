@@ -5769,6 +5769,7 @@
       "modelBuilder": "Model builder",
       "obiaWorkbench": "Object-based analysis",
       "processingHistory": "History",
+      "providerTools": "Provider tools…",
       "conversion": "Conversion",
       "vector": "Vector",
       "network": "Network",
@@ -8030,6 +8031,30 @@
       "converted": "Sent to the tool as {{degrees}}°, converted at {{latitude}}. A degree varies with latitude and direction, so this is approximate.",
       "convertedEmpty": "Values will be converted to degrees at {{latitude}}. A degree varies with latitude and direction, so this is approximate.",
       "notANumber": "Not a number, so it is passed to the tool as typed instead of converted. Use a plain decimal such as 12000 or 1.5."
+    },
+    "providerTools": {
+      "title": "Provider tools",
+      "description": "Tools contributed by processing providers: plugins and sidecar adapters for external engines. Every run records its engine, version, parameters and input hashes in the processing history.",
+      "empty": "No processing provider is registered. Enable a plugin that contributes tools, or start the sidecar with an adapter.",
+      "engine": "Engine: {{engine}} {{version}}",
+      "unknownVersion": "(version unknown)",
+      "run": "Run",
+      "cancel": "Cancel",
+      "confirmRun": "Run {{tool}}? This tool may write files or reach the network.",
+      "done": "Finished: {{count}} layer(s) added ({{engine}} {{version}}).",
+      "cancelled": "Cancelled.",
+      "failed": "Failed: {{message}}",
+      "refused": {
+        "unknown-tool": "This tool is no longer available.",
+        "declined": "Run declined."
+      },
+      "phase": {
+        "queued": "Queued",
+        "running": "Running",
+        "complete": "Complete",
+        "failed": "Failed",
+        "cancelled": "Cancelled"
+      }
     },
     "history": {
       "title": "Processing history",

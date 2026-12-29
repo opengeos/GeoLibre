@@ -171,6 +171,7 @@ export interface AppApiHost extends Pick<
   | "unregisterToolbarMenu"
   | "registerMenuContribution"
   | "unregisterMenuContribution"
+  | "registerProcessingProvider"
   | "registerFileHandler"
   | "unregisterFileHandler"
   | "registerFloatingPanel"
@@ -186,6 +187,8 @@ export interface AppApiHost extends Pick<
   | "addLidarLayerFromUrl"
   | "addLidarLayerFromBytes"
 > {
+  /** Sidecar transport for host-runtime plugins (token attached by the host). */
+  fetchSidecar: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["fetchSidecar"]>;
   /** The Time Slider calls behind the plugin API's timeline methods. */
   getTimelineState: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["getTimelineState"]>;
   /** Takes the owner plugin id as a trailing argument, which the plugin manager's scope injects. */
@@ -1257,6 +1260,8 @@ export function createAppAPI(
     unregisterToolbarMenu: host.unregisterToolbarMenu,
     registerMenuContribution: host.registerMenuContribution,
     unregisterMenuContribution: host.unregisterMenuContribution,
+    registerProcessingProvider: host.registerProcessingProvider,
+    fetchSidecar: host.fetchSidecar,
     registerFileHandler: host.registerFileHandler,
     unregisterFileHandler: host.unregisterFileHandler,
     registerFloatingPanel: host.registerFloatingPanel,

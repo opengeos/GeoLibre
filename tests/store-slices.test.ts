@@ -45,6 +45,7 @@ function uiSetterCalls(layerId: string): Array<[string, () => void]> {
     ["setNetworkToolOpen", () => store().setNetworkToolOpen("isochrone")],
     ["setStatisticsToolOpen", () => store().setStatisticsToolOpen("global-morans-i")],
     ["setRasterToolOpen", () => store().setRasterToolOpen("hillshade")],
+    ["setProviderToolOpen", () => store().setProviderToolOpen("geolibre-vector:vector.buffer")],
     ["setChangeDetectionOpen", () => store().setChangeDetectionOpen(true)],
     ["setEmbeddingAnalyticsOpen", () => store().setEmbeddingAnalyticsOpen(true)],
     ["setSegmentationOpen", () => store().setSegmentationOpen(true)],

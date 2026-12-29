@@ -220,6 +220,8 @@ function fakeHost(overrides: Partial<AppApiHost> = {}): { host: AppApiHost; call
     unregisterToolbarMenu,
     registerMenuContribution,
     unregisterMenuContribution,
+    registerProcessingProvider: () => () => {},
+    fetchSidecar: unused("fetchSidecar"),
     registerFileHandler,
     unregisterFileHandler,
     registerFloatingPanel,

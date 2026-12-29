@@ -493,6 +493,15 @@ export {
   type WhiteboxStatus,
   type WhiteboxTool,
   type WhiteboxToolParameter,
+  sidecarRequest,
+  fetchSidecarProviders,
+  submitSidecarProviderJob,
+  fetchSidecarProviderJob,
+  cancelSidecarProviderJob,
+  fetchSidecarProviderJobOutput,
+  type SidecarProviderInfo,
+  type SidecarProviderToolInfo,
+  type SidecarProviderJob,
 } from "./sidecar-client";
 export {
   childrenOf,
