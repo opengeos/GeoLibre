@@ -25,7 +25,7 @@ workflow and [Projects](user-guide/projects.md) for saving and reopening data.
 | IndoorGML | `.gml`, `.xml`, IndoorGML URL | IndoorGML Layer | OGC IndoorGML 1.0 cells extruded to their real heights plus the navigation network, linked to the floor picker; give the CRS when the file names none, or place a local model at the map centre. |
 | LandXML | `.xml`, `.landxml`, LandXML URL | LandXML Layer | Imports TIN surfaces, horizontal alignments, vertical profile metadata, and survey points; projected data requires a source CRS. |
 | Delimited text | CSV, TSV, and custom-delimited text | Delimited Text Layer | Map coordinate columns, specify their CRS, or geocode address columns. CSV without coordinates can also be loaded as a table. |
-| Excel | Excel workbooks | Delimited Text Layer | Select a worksheet and coordinate columns to create point features. |
+| Excel | Excel workbooks | Delimited Text Layer | Select a worksheet and coordinate columns to create point features. Dates come in as ISO dates such as `2024-03-05`, whatever their format in Excel. |
 | Google Sheets | Link to a sheet shared with "Anyone with the link", or published to the web | Delimited Text Layer | Reads the tab the link points to; a refresh brings in later edits. See [Google Sheets](user-guide/adding-data.md#google-sheets). |
 | AutoCAD | `.dxf`, `.dwg` | CAD (DXF/DWG) Layer | Select drawing layers and the source CRS. Coordinate Z values are kept and rendered in 3D unless you turn that off. |
 | Esri File Geodatabase | `.gdb` folder | File Geodatabase (GDB) | Desktop folder access; select a feature class. |
