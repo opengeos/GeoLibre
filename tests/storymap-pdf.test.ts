@@ -417,6 +417,27 @@ describe("handout text outside Windows-1252", () => {
     assert.equal(x("Open daily"), x("Cairo"));
   });
 
+  it("takes the direction from the first letter, not from an Arabic digit", () => {
+    const titles = ["١ Museum quarter", "١ القاهرة"];
+    for (const title of titles) {
+      buildStoryMapHandoutPdf([chapter({ title, description: "" })], opts());
+    }
+    assert.deepEqual(
+      drawn.map((line) => line.direction),
+      ["ltr", "rtl"],
+    );
+  });
+
+  it("does not leave an opening bracket before the ellipsis", () => {
+    const description = `x\nx\nx\n${"Ж".repeat(152)}「北京\n${"x\n".repeat(200)}`;
+    for (let extra = 0; extra < 6; extra++) {
+      const text = description.replace("Ж", "Ж".repeat(1 + extra));
+      buildStoryMapHandoutPdf([chapter({ title: "", description: text })], opts());
+    }
+    assert.ok(drawn.length > 0);
+    assert.ok(drawn.every((line) => !/[「]…$/.test(line.text)));
+  });
+
   it("shortens a last line that is one long word instead of dropping it", () => {
     buildStoryMapHandoutPdf([chapter({ title: "", description: "Ж".repeat(20000) })], opts());
     assert.match(drawn[drawn.length - 1].text, /^Ж+…$/);
@@ -445,6 +466,12 @@ describe("wrapText", () => {
 
   it("cuts a word that is wider than a line", () => {
     assert.deepEqual(wrap("да ЖЖЖЖЖЖЖ", 4), ["да Ж", "ЖЖЖЖ", "ЖЖ"]);
+  });
+
+  it("breaks at a full-width space and keeps one that indents a paragraph", () => {
+    assert.deepEqual(wrap("abc\u3000defgh", 6), ["abc", "defgh"]);
+    assert.deepEqual(wrap("да abc\u3000defgh", 10), ["да abc", "defgh"]);
+    assert.deepEqual(wrap("\u3000\u3000故宫每周", 4), ["\u3000\u3000故宫", "每周"]);
   });
 
   it("breaks Thai, which has no spaces, between words", () => {

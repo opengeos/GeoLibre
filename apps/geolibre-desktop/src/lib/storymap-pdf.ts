@@ -113,13 +113,14 @@ function lineHeightMm(fontSizePt: number): number {
  */
 const NOT_HELVETICA = /(?![ŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™])[\u0100-\uffff]/;
 /** Text whose first letter is Hebrew or Arabic, so it runs from right to left. */
-const RTL_TEXT = /^\P{L}*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
+const RTL_TEXT = /^\P{L}*(?=\p{L})[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
 /**
  * Text up to where a line may end: after a space or a Chinese or Japanese letter,
- * and before the brackets that open in front of such a letter.
+ * and before the brackets that open in front of such a letter. U+3000 is the
+ * full-width space; spaces that indent a paragraph are a unit of their own.
  */
 const LINE_UNIT =
-  /(?:[\p{Ps}\p{Pi}]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}][ー\p{M}\p{Pe}\p{Pf}\p{Po}]*|(?:(?![\p{Ps}\p{Pi}]{1,4}[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])[^ \p{sc=Han}\p{sc=Hira}\p{sc=Kana}])+) */gu;
+  /(?:[\p{Ps}\p{Pi}]*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}][ー\p{M}\p{Pe}\p{Pf}\p{Po}]*|(?:(?![\p{Ps}\p{Pi}]{1,4}[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])[^ \u3000\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])+|(?=[ \u3000]))[ \u3000]*/gu;
 /** Resolution of the lines drawn on a canvas, sharp in print. */
 const TEXT_DPI = 300;
 const TEXT_PX_TO_MM = 25.4 / TEXT_DPI;
@@ -177,14 +178,17 @@ function drawText(
 
 /**
  * Split text without spaces into words, so that Thai, Lao, Khmer and Burmese do
- * not break inside one. Punctuation and spaces stay with the word before them.
+ * not break inside one. Punctuation and spaces stay with the word before them, or
+ * with the first word when they lead.
  */
 function splitWords(text: string): string[] {
   if (typeof Intl.Segmenter !== "function") return graphemes(text);
   const words: string[] = [];
+  let hasWord = false;
   for (const part of new Intl.Segmenter(undefined, { granularity: "word" }).segment(text)) {
-    if (part.isWordLike || words.length === 0) words.push(part.segment);
+    if (words.length === 0 || (part.isWordLike && hasWord)) words.push(part.segment);
     else words[words.length - 1] += part.segment;
+    hasWord ||= part.isWordLike === true;
   }
   return words;
 }
