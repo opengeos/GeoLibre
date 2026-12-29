@@ -127,7 +127,7 @@
     "texture-compressor": {
       "image-size": "^2.0.4"
     },
-    "three": "^0.187.0",
+    "three": "^0.188.0",
     "uuid": "^14.0.0",
     "workbox-build": {
       "glob": "^14.0.4"
