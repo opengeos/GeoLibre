@@ -50,6 +50,8 @@ for (const bookType of ["xls", "xlsx"] as const) {
     const cells: [value: number, format: string, text: string][] = [
       [evening, "m/d/yy", "2024-03-05"],
       [evening, "dd.mm.yyyy", "2024-03-05"],
+      // Just before midnight is still the same day.
+      [45356.999999999, "yyyy-mm-dd", "2024-03-05"],
       [evening, "dd\\.mm\\.yyyy;@", "2024-03-05"],
       [evening, "mmm-yy", "2024-03-05"],
       [evening, "[$-409]mmmm\\ d\\,\\ yyyy;@", "2024-03-05"],
@@ -77,6 +79,7 @@ for (const bookType of ["xls", "xlsx"] as const) {
       [1.5, 'd"d" h"h"', "1d 12h"],
       [3, 'd\\ "days"', "3 days"],
       [1.5, "[h].mm", "36:00:00"],
+      [1.5, "[m].ss", "36:00:00"],
       // Only the first part of a format is for positive numbers.
       [1.75, "h:mm;yyyy-mm-dd", "18:00"],
       [12.5, "0.0;yyyy-mm-dd", "12.5"],

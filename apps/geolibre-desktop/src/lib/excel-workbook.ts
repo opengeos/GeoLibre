@@ -70,15 +70,17 @@ function dateCellText(
   if (!date && shown) return shown;
   // A small number that shows no more than its day is a duration: `1d 12h`.
   if (dayOnly && serial < 32 && shown) return shown;
-  if (!date && /\[h+\]/i.test(format)) {
-    // Hours past 24, in a format that SheetJS can't use (`[h].mm`).
+  if (!date && /\[(?:h+|m+|s+)\]/i.test(format)) {
+    // A duration in a format that SheetJS can't use (`[h].mm`), past 24 hours too.
     const seconds = Math.round(serial * 86_400);
     const pad = (value: number) => String(value).padStart(2, "0");
     return `${Math.floor(seconds / 3600)}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
   }
   // Excel counts a 29 February 1900, so the days before it start one day later.
   const start = Date.UTC(1899, 11, days < 60 ? 31 : 30);
-  const iso = new Date(start + Math.round(days * DAY_MS)).toISOString();
+  const iso = new Date(
+    start + (time ? Math.round(days * DAY_MS) : Math.floor(days) * DAY_MS),
+  ).toISOString();
   const day = iso.slice(0, 10);
   const clock = iso.slice(11, iso.endsWith(".000Z") ? 19 : 23);
   if (!date) return clock;
