@@ -107,7 +107,6 @@
       "minimatch": "^11.0.5"
     },
     "brace-expansion": "^5.0.9",
-    "domutils": "^4.1.2",
     "eslint": {
       "minimatch": "^11.0.5"
     },
@@ -118,6 +117,11 @@
     "filelist": {
       ".": "^2.0.2",
       "minimatch": "^11.0.5"
+    },
+    "linkedom": {
+      "htmlparser2": {
+        "domutils": "^4.1.2"
+      }
     },
     "maplibre-gl": "6.23.1",
     "miniflare": {
