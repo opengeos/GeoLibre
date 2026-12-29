@@ -367,8 +367,9 @@ class AppContext:
         organization_id: str | None,
         group_ids: list[str],
         *,
-        principal: AuthPrincipal | None = None,
-        request: Request | None = None,
+        principal: AuthPrincipal,
+        request: Request,
+        check_public_override: bool = True,
     ) -> Organization | None:
         organization = session.get(Organization, organization_id) if organization_id else None
         if organization_id and organization is None:
@@ -386,11 +387,10 @@ class AppContext:
             if not self.can_publish_public(session, organization, account):
                 raise HTTPException(403, "your organization does not allow public sharing")
             if (
-                organization is not None
+                check_public_override
+                and organization is not None
                 and organization.public_sharing_policy == "no"
                 and role == "administrator"
-                and principal is not None
-                and request is not None
             ):
                 require_organization_admin(
                     session, organization.id, principal, request, mutation=True
@@ -411,10 +411,9 @@ class AppContext:
                         403,
                         "organization projects can only be shared with the organization's groups",
                     )
-                if principal is not None and request is not None:
-                    require_organization_admin(
-                        session, organization.id, principal, request, mutation=True
-                    )
+                require_organization_admin(
+                    session, organization.id, principal, request, mutation=True
+                )
         return organization
 
     def organization_json(self, organization: Organization, role: str | None = None) -> dict:
@@ -520,8 +519,8 @@ class AppContext:
         account: Account | None,
         projects: list[Project],
         *,
-        request: Request | None = None,
-    ) -> tuple[dict[str, str], set[str], set[str] | None] | None:
+        request: Request,
+    ) -> tuple[dict[str, str], set[str], set[str]] | None:
         """Batch-load the caller's org roles and accepted shared-update groups for a page.
 
         Avoids 1-3 per-project queries inside ``can_edit_project`` when serializing
@@ -533,7 +532,7 @@ class AppContext:
             project.organization_id for project in projects if project.organization_id is not None
         }
         org_roles: dict[str, str] = {}
-        allowed_admin_orgs: set[str] | None = set() if request is not None else None
+        allowed_admin_orgs: set[str] = set()
         if org_ids:
             rows = session.execute(
                 select(OrganizationMember.organization_id, OrganizationMember.role).where(
@@ -542,13 +541,11 @@ class AppContext:
                 )
             ).all()
             org_roles = {org_id: role for org_id, role in rows}
-            if request is not None:
-                assert allowed_admin_orgs is not None
-                allowed_admin_orgs = {
-                    org_id
-                    for org_id, role in org_roles.items()
-                    if role == "administrator" and admin_ip_allowed(session, org_id, request)
-                }
+            allowed_admin_orgs = {
+                org_id
+                for org_id, role in org_roles.items()
+                if role == "administrator" and admin_ip_allowed(session, org_id, request)
+            }
         shared_group_ids = {
             share.group_id
             for project in projects
@@ -574,7 +571,7 @@ class AppContext:
         project: Project,
         account: Account | None,
         *,
-        access_cache: tuple[dict[str, str], set[str], set[str] | None] | None = None,
+        access_cache: tuple[dict[str, str], set[str], set[str]] | None = None,
         request: Request | None = None,
     ) -> bool:
         if account is None:
@@ -594,13 +591,12 @@ class AppContext:
             }:
                 return True
             if role == "administrator":
-                if access_cache is not None and access_cache[2] is not None:
+                if access_cache is not None:
                     if project.organization_id in access_cache[2]:
                         return True
-                elif request is not None:
-                    if admin_ip_allowed(session, project.organization_id, request):
-                        return True
-                else:
+                elif request is not None and admin_ip_allowed(
+                    session, project.organization_id, request
+                ):
                     return True
         if access_cache is not None:
             for share in project.group_shares:
@@ -644,7 +640,7 @@ class AppContext:
         principal: AuthPrincipal | None,
         *,
         page: bool,
-        request: Request | None = None,
+        request: Request,
     ) -> RedirectResponse | None:
         """Follow a transfer redirect with a permanent 301, or return None.
 
@@ -671,7 +667,7 @@ class AppContext:
         session: Session | None = None,
         account: Account | None = None,
         *,
-        access_cache: tuple[dict[str, str], set[str], set[str] | None] | None = None,
+        access_cache: tuple[dict[str, str], set[str], set[str]] | None = None,
         request: Request | None = None,
     ) -> dict:
         raw, page = self.canonical_urls(project)
@@ -726,7 +722,7 @@ class AppContext:
         session: Session,
         project: Project | None,
         principal: AuthPrincipal | None,
-        request: Request | None = None,
+        request: Request,
     ) -> Project:
         """Return the project or 404 when the caller may not see it."""
         if project is None:
@@ -765,11 +761,15 @@ class AppContext:
             is not None
         ):
             return project
-        if account is not None and project.organization_id and org_role == "administrator":
-            if request is not None and principal is not None:
-                require_organization_admin(
-                    session, project.organization_id, principal, request, mutation=False
-                )
+        if (
+            principal is not None
+            and account is not None
+            and project.organization_id
+            and org_role == "administrator"
+        ):
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=False
+            )
             return project
         raise HTTPException(404, "project not found")
 
@@ -779,7 +779,7 @@ class AppContext:
         project: Project,
         principal: AuthPrincipal | None,
         password: str | None,
-        request: Request | None = None,
+        request: Request,
     ) -> None:
         """Enforce a share link's expiry and password against a non-manager reader.
 
@@ -792,7 +792,6 @@ class AppContext:
             if (
                 project.organization_id is None
                 or project.created_by_id == principal.account.id
-                or request is None
                 or admin_ip_allowed(session, project.organization_id, request)
             ):
                 return
@@ -812,7 +811,8 @@ class AppContext:
         project: Project | None,
         principal: AuthPrincipal | None,
         password: str | None = None,
-        request: Request | None = None,
+        *,
+        request: Request,
     ) -> Project:
         """visible() plus the read:projects scope for any non-public read.
 
@@ -906,7 +906,7 @@ class AppContext:
         session: Session,
         project: Project | None,
         principal: AuthPrincipal,
-        request: Request | None = None,
+        request: Request,
         *,
         mutation: bool = True,
     ) -> Project:
@@ -931,10 +931,9 @@ class AppContext:
         }:
             return project
         if role == "administrator":
-            if request is not None:
-                require_organization_admin(
-                    session, project.organization_id, principal, request, mutation=mutation
-                )
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=mutation
+            )
             return project
         raise HTTPException(403, "project ownership required")
 
@@ -943,7 +942,7 @@ class AppContext:
         project: Project | None,
         principal: AuthPrincipal,
         session: Session,
-        request: Request | None = None,
+        request: Request,
     ) -> Project:
         """Return the project or 403/404 when the caller cannot save content to it."""
         if project is None:
@@ -978,10 +977,9 @@ class AppContext:
         if has_shared_group:
             return project
         if project.organization_id is not None and org_role == "administrator":
-            if request is not None:
-                require_organization_admin(
-                    session, project.organization_id, principal, request, mutation=True
-                )
+            require_organization_admin(
+                session, project.organization_id, principal, request, mutation=True
+            )
             return project
         raise HTTPException(403, "project edit permission required")
 
@@ -1121,8 +1119,8 @@ class AppContext:
         share_password: str | None = None,
         *,
         commit: bool = True,
-        principal: AuthPrincipal | None = None,
-        request: Request | None = None,
+        principal: AuthPrincipal,
+        request: Request,
     ) -> Project:
         group_ids = group_ids or []
         self.validate_access_targets(

@@ -563,16 +563,21 @@ duration. Password length is never below 8.
   max_age="<seconds>"` (RFC 9470). Sign in again to continue. Reads and
   ordinary member/creator edits are not affected.
 - **Administrator IP allowlist:** when `adminIpAllowlist` is non-empty, every
-  administrator route of that organization and every project or group action
-  relying on administrator authority (such as managing, publishing,
+  administrator route of that organization and every direct project or group
+  action relying on administrator authority (such as managing, publishing,
   transferring, or reading another member's private organization project, or
   overriding `publicSharingPolicy: "no"` or external group sharing) from an
   address outside it returns
-  `403 administrative access is not allowed from this network`. Ordinary
-  member and creator access is preserved. The client address is the direct
-  peer unless the peer is listed in `GEOLIBRE_TRUSTED_PROXIES`
-  (comma-separated IPs or CIDRs); then the rightmost untrusted
-  `X-Forwarded-For` entry is used.
+  `403 administrative access is not allowed from this network`. Multi-item
+  listings (`GET /api/organizations/{id}/projects`,
+  `GET /api/projects?shared_with_me=true`, `GET /api/shares`) still return
+  `200` with administrator-only items omitted so ordinary member and creator
+  access is preserved, and on a password-protected or expired share link of
+  another member's project an excluded administrator does not receive the
+  manager bypass (receiving `401` or `410` like a non-manager). The client
+  address is the direct peer unless the peer is listed in
+  `GEOLIBRE_TRUSTED_PROXIES` (comma-separated IPs or CIDRs); then the rightmost
+  untrusted `X-Forwarded-For` entry is used.
 
 ### `POST /api/account/password`
 

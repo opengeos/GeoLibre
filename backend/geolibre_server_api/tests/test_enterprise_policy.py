@@ -491,6 +491,32 @@ def test_admin_ip_allowlist_covers_admin_overrides_groups_link_gate_and_transfer
             ).status_code
             == 200
         )
+        # Once published from an allowed IP, creator metadata-only edits on that
+        # already-public project still work from outside the allowlist.
+        assert (
+            allowed_client.patch(
+                f"/api/projects/{alice_proj['id']}",
+                headers=auth(alice_token),
+                json={"visibility": "public"},
+            ).status_code
+            == 200
+        )
+        assert (
+            excluded_client.patch(
+                f"/api/projects/{alice_proj['id']}",
+                headers=auth(alice_token),
+                json={"title": "Alice Already Public Edit"},
+            ).status_code
+            == 200
+        )
+        assert (
+            excluded_client.patch(
+                f"/api/projects/{alice_proj['id']}",
+                headers=auth(alice_token),
+                json={"visibility": "organization"},
+            ).status_code
+            == 200
+        )
 
         # Sharing an org project with an external personal group requires admin IP allowlist.
         ext_group = excluded_client.post(
@@ -580,6 +606,14 @@ def test_admin_reauth_covers_admin_org_project_mutations_not_reads_or_creator_ed
 ):
     alice_token = _full_admin_token(oauth_client, username="alice")
     org_id = create_org(oauth_client, alice_token, slug="reauth-org", name="Reauth Org")
+    assert (
+        oauth_client.patch(
+            f"/api/organizations/{org_id}",
+            headers=auth(alice_token),
+            json={"publicSharingPolicy": "no"},
+        ).status_code
+        == 200
+    )
     assert set_policy(oauth_client, alice_token, org_id, adminReauthSeconds=60).status_code == 200
     add_member(oauth_client, alice_token, org_id, "bob", role="member")
     ensure_account(oauth_client, username="carol")
@@ -589,12 +623,13 @@ def test_admin_reauth_covers_admin_org_project_mutations_not_reads_or_creator_ed
 
     bob_proj = _create_org_project(oauth_client, bob_token, org_id, title="Bob Reauth Project")
     alice_proj = _create_org_project(
-        oauth_client, alice_token, org_id, title="Alice Reauth Project"
+        oauth_client, alice_token, org_id, title="Alice Reauth Project", visibility="public"
     )
 
     clock.advance(61)
 
-    # Reads and ordinary creator edits continue to work with a stale admin token.
+    # Reads and ordinary creator edits (including title edits on an already-public
+    # project under publicSharingPolicy="no") continue to work with a stale admin token.
     assert (
         oauth_client.get(f"/api/projects/{bob_proj['id']}", headers=auth(alice_token)).status_code
         == 200

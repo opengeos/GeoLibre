@@ -250,6 +250,7 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/transfers/{transfer_id}/accept")
     def accept_project_transfer(
         transfer_id: str,
+        request: Request,
         # Optional so the body may be omitted: accepting with the proposed slug
         # is the common call. Same idiom as fork_project.
         body: ProjectTransferAccept | None = None,
@@ -319,7 +320,7 @@ def build_transfers_router(ctx: AppContext) -> APIRouter:
         session.refresh(project)
         session.refresh(transfer)
         return {
-            "project": ctx.project_json(project, session, account),
+            "project": ctx.project_json(project, session, account, request=request),
             "transfer": ctx.transfer_json(transfer),
         }
 

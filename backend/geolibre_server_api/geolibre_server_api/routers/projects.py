@@ -75,6 +75,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/users/{username}/projects", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def get_user_projects(
         username: str,
+        request: Request,
         response: Response,
         limit: Annotated[int, Query(ge=1, le=100)] = 24,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -103,12 +104,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             .offset(offset)
             .limit(limit)
         ).all()
-        access_cache = ctx.preload_project_access(session, account, list(projects))
+        access_cache = ctx.preload_project_access(session, account, list(projects), request=request)
         if account is not None:
             response.headers["Cache-Control"] = "private, no-store"
         return {
             "projects": [
-                ctx.project_json(project, session, account, access_cache=access_cache)
+                ctx.project_json(
+                    project, session, account, access_cache=access_cache, request=request
+                )
                 for project in projects
             ]
         }
@@ -474,6 +477,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             group_ids_to_validate or [],
             principal=principal,
             request=request,
+            check_public_override=old_visibility != "public" or organization_changes,
         )
         if organization_changes or "organization_id" in updates:
             # The organization owns its projects: only its administrator may move
@@ -549,6 +553,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                     or [],
                     principal=principal,
                     request=request,
+                    check_public_override=old_visibility != "public" or organization_changes,
                 )
                 if organization_changes:
                     ctx.require_project_move_authority(session, project, principal, request)
