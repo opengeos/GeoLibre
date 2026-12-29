@@ -186,14 +186,17 @@ function formatNumber(value: number, format: PopupFieldFormat, locale?: string):
  * parser. Anything that does not parse comes back as `null` so the caller can
  * fall back to the raw text rather than printing "Invalid Date".
  */
-function toDate(value: unknown): Date | null {
+function toDate(value: unknown, dateFormat: PopupDateFormat): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof value === "number" && Number.isFinite(value)) {
     const fromEpoch = new Date(value);
     return Number.isNaN(fromEpoch.getTime()) ? null : fromEpoch;
   }
   if (typeof value === "string" && value.trim() !== "") {
-    const parsed = new Date(value);
+    // `new Date("2024-02-29")` is midnight UTC, which is the day before west of
+    // Greenwich. Every format but `iso` reads local time, so read the day there.
+    const isDay = dateFormat !== "iso" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+    const parsed = new Date(isDay ? `${value}T00:00` : value);
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
   return null;
@@ -294,10 +297,9 @@ export function formatPopupValue(
     body =
       numeric !== null ? formatNumber(numeric, format, options.locale) : stringifyPopupValue(value);
   } else if (kind === "date") {
-    const date = toDate(value);
-    body = date
-      ? formatDate(date, format.dateFormat ?? "date", options.locale)
-      : stringifyPopupValue(value);
+    const dateFormat = format.dateFormat ?? "date";
+    const date = toDate(value, dateFormat);
+    body = date ? formatDate(date, dateFormat, options.locale) : stringifyPopupValue(value);
   } else {
     body = stringifyPopupValue(value);
   }

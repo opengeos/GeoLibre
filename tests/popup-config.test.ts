@@ -159,6 +159,25 @@ describe("value formatting", () => {
     );
   });
 
+  it("shows a plain day as that day west of Greenwich", () => {
+    const originalTimeZone = process.env.TZ;
+    process.env.TZ = "Pacific/Honolulu";
+    try {
+      const format = (dateFormat: "date" | "year" | "iso") =>
+        formatPopupValue(
+          "2024-01-01",
+          { kind: "date", format: { dateFormat } },
+          { locale: "en-US" },
+        );
+      assert.equal(format("date"), "1/1/2024");
+      assert.equal(format("year"), "2024");
+      assert.equal(format("iso"), "2024-01-01T00:00:00.000Z");
+    } finally {
+      if (originalTimeZone === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTimeZone;
+    }
+  });
+
   it("falls back to the raw text when a date field does not parse", () => {
     assert.equal(
       formatPopupValue("not a date", {
