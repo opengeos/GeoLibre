@@ -3,7 +3,7 @@
  * paths. This reads the model; its images are read where they are drawn.
  */
 import { listZipEntryPaths, type ReadRange } from "@geolibre/core";
-import { unzipSync } from "fflate";
+import { ZipLimitError, unzipBoundedSync } from "./bounded-unzip";
 import {
   CITYJSON_SNIFF_BYTES,
   CityJsonError,
@@ -59,11 +59,16 @@ function unzip(
   wanted: (name: string, size: number, compression: number) => boolean,
 ) {
   try {
-    return unzipSync(bytes, {
+    // The probe budgets below pick what is read; the bounded reader caps the
+    // entry count and re-checks every inflated entry.
+    return unzipBoundedSync(bytes, {
       filter: (file) => wanted(file.name, file.originalSize, file.compression),
     });
   } catch (error) {
     if (error instanceof CityJsonError) throw error;
+    if (error instanceof ZipLimitError) {
+      throw new CityJsonError("zip", `The ZIP archive is over the limits: ${error.message}`);
+    }
     throw new CityJsonError("zip", "The ZIP archive can't be read.");
   }
 }

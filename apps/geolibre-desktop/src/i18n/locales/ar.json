@@ -910,7 +910,8 @@
         "unreadable": "تعذّرت قراءة أرشيف IMDF هذا: {{reason}}",
         "invalidJson": "{{file}} ليس ملف JSON صالحًا ({{detail}})",
         "entryTooLarge": "حجم {{file}} أكبر من 256 ميغابايت",
-        "tooLarge": "يتجاوز مجموع ملفات GeoJSON فيه 512 ميغابايت"
+        "tooLarge": "يتجاوز مجموع ملفات GeoJSON فيه 512 ميغابايت",
+        "tooManyEntries": "يحتوي على أكثر من {{limit}} مدخلًا"
       },
       "layer": {
         "venue": "الموقع",

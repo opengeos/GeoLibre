@@ -49,6 +49,9 @@ pub const UV_RELEASE_SHA256: &[(&str, &str)] = &[
 
 const UV_DOWNLOAD_BASE_URL: &str = "https://github.com/astral-sh/uv/releases/download";
 const UV_MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest single executable copied out of the archive; mirrors
+/// `UV_MAX_BINARY_BYTES` in the Python sidecar's `runtime.py`.
+const UV_MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 // Sidecar and Jupyter have separate startup locks but share this installation.
 // The one-time first install holds this lock through the bounded download so
 // concurrent startup paths reuse one verified archive rather than downloading
@@ -144,8 +147,14 @@ pub fn extract_uv_binaries(
                 continue;
             };
             let mut data = Vec::new();
-            file.read_to_end(&mut data)
+            file.take(UV_MAX_BINARY_BYTES + 1)
+                .read_to_end(&mut data)
                 .map_err(|error| format!("Could not read the uv archive: {error}"))?;
+            if data.len() as u64 > UV_MAX_BINARY_BYTES {
+                return Err(format!(
+                    "uv archive member {binary} exceeds {UV_MAX_BINARY_BYTES} bytes; refusing to install it"
+                ));
+            }
             found.push((binary, data));
         }
     } else {
@@ -168,8 +177,15 @@ pub fn extract_uv_binaries(
             };
             let mut data = Vec::new();
             entry
+                .by_ref()
+                .take(UV_MAX_BINARY_BYTES + 1)
                 .read_to_end(&mut data)
                 .map_err(|error| format!("Could not read the uv archive: {error}"))?;
+            if data.len() as u64 > UV_MAX_BINARY_BYTES {
+                return Err(format!(
+                    "uv archive member {binary} exceeds {UV_MAX_BINARY_BYTES} bytes; refusing to install it"
+                ));
+            }
             found.push((binary, data));
         }
     }

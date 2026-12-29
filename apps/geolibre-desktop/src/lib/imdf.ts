@@ -18,7 +18,8 @@
  */
 import { isImdfArchiveEntries, isMacOsZipMetadata } from "@geolibre/core";
 import i18next from "i18next";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8 } from "fflate";
+import { DEFAULT_MAX_ZIP_ENTRIES, ZipLimitError, unzipBoundedSync } from "./bounded-unzip";
 
 /** A GeoJSON feature as read from the archive. */
 interface ImdfFeature {
@@ -322,9 +323,10 @@ const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
  * entries together, larger than the read limits is reported by name rather
  * than dropped, so a venue never loads with a floor silently missing. The
  * sizes come from the archive's own directory and can be understated, so the
- * filter is only a first cut. The checks after inflating bound the bytes kept,
- * not the peak memory: `unzipSync` inflates each selected entry in full first.
- * A hard memory bound would need a streaming reader.
+ * filter is only a first cut; the bounded reader re-checks every inflated
+ * entry against the same limits and caps the entry count. It
+ * inflates each selected entry in full, so the caps bound the bytes kept, not
+ * the peak memory; a hard memory bound would need a streaming reader.
  *
  * @param bytes - The zip file's bytes.
  * @returns The parsed archive, or `null` when the zip is not IMDF.
@@ -340,18 +342,42 @@ export function readImdfZip(bytes: Uint8Array): ImdfImport | null {
   const names: string[] = [];
   const oversized: string[] = [];
   let total = 0;
-  const entries = unzipSync(bytes, {
-    filter: (file) => {
-      names.push(file.name);
-      if (!isEntry(file.name)) return false;
-      if (file.originalSize > MAX_ENTRY_BYTES) {
-        oversized.push(file.name);
-        return false;
-      }
-      total += file.originalSize;
-      return total <= MAX_TOTAL_BYTES;
-    },
-  });
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipBoundedSync(bytes, {
+      maxEntryBytes: MAX_ENTRY_BYTES,
+      maxTotalBytes: MAX_TOTAL_BYTES,
+      filter: (file) => {
+        names.push(file.name);
+        if (!isEntry(file.name)) return false;
+        if (file.originalSize > MAX_ENTRY_BYTES) {
+          oversized.push(file.name);
+          return false;
+        }
+        total += file.originalSize;
+        return total <= MAX_TOTAL_BYTES;
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof ZipLimitError)) throw error;
+    if (error.reason === "entries") {
+      throw new ImdfArchiveError(
+        translate("addData.imdf.error.tooManyEntries", "it has more than {{limit}} entries", {
+          limit: String(DEFAULT_MAX_ZIP_ENTRIES),
+        }),
+      );
+    }
+    if (error.reason === "entry-size") {
+      throw new ImdfArchiveError(
+        translate("addData.imdf.error.entryTooLarge", "{{file}} is larger than 256 MB", {
+          file: /'(.+)' exceeds/.exec(error.message)?.[1] ?? "an entry",
+        }),
+      );
+    }
+    throw new ImdfArchiveError(
+      translate("addData.imdf.error.tooLarge", "its GeoJSON files add up to more than 512 MB", {}),
+    );
+  }
   if (!isImdfArchiveEntries(names)) return null;
   if (oversized.length > 0) {
     throw new ImdfArchiveError(
@@ -365,23 +391,8 @@ export function readImdfZip(bytes: Uint8Array): ImdfImport | null {
       translate("addData.imdf.error.tooLarge", "its GeoJSON files add up to more than 512 MB", {}),
     );
   }
-  // The sizes above are the archive's own claims; check what was inflated too.
-  let inflated = 0;
-  for (const [name, data] of Object.entries(entries)) {
-    if (data.byteLength > MAX_ENTRY_BYTES) {
-      throw new ImdfArchiveError(
-        translate("addData.imdf.error.entryTooLarge", "{{file}} is larger than 256 MB", {
-          file: name,
-        }),
-      );
-    }
-    inflated += data.byteLength;
-  }
-  if (inflated > MAX_TOTAL_BYTES) {
-    throw new ImdfArchiveError(
-      translate("addData.imdf.error.tooLarge", "its GeoJSON files add up to more than 512 MB", {}),
-    );
-  }
+  // The sizes above are the archive's own claims; the bounded reader has
+  // already checked what was inflated against the same limits.
   const files = new Map<string, string>();
   for (const name of Object.keys(entries)) files.set(name, strFromU8(entries[name]));
   return parseImdfArchive(files);

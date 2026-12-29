@@ -303,3 +303,23 @@ def test_drip_fed_download_observes_overall_deadline(monkeypatch, tmp_path):
             tmp_path / "archive",
         )
     assert now[0] == 40
+
+
+def test_oversized_archive_member_is_refused_before_it_is_kept(tmp_path, monkeypatch):
+    """A member that inflates past the cap is refused, zip or tar."""
+    monkeypatch.setattr(runtime, "UV_MAX_BINARY_BYTES", 1024)
+    big = b"\0" * 2048
+    for suffix, build in ((".zip", _zip), (".tar.gz", _tar_gz)):
+        archive = tmp_path / f"uv{suffix}"
+        archive.write_bytes(build({f"uv-1.0/{runtime._uv_binary_names()[0]}": big}))
+        install_dir = tmp_path / f"install{suffix}"
+        install_dir.mkdir()
+        with pytest.raises(runtime.RuntimeBootstrapError, match="exceeds 1024 bytes"):
+            runtime._extract_uv_binaries(archive, install_dir)
+        assert not list(install_dir.iterdir()), "nothing is staged for a refused member"
+    small = tmp_path / "ok.zip"
+    small.write_bytes(_zip({runtime._uv_binary_names()[0]: b"x" * 1024}))
+    ok_dir = tmp_path / "ok"
+    ok_dir.mkdir()
+    runtime._extract_uv_binaries(small, ok_dir)
+    assert (ok_dir / runtime._uv_binary_names()[0]).read_bytes() == b"x" * 1024

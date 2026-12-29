@@ -65,6 +65,23 @@ impl LoadedPluginBundles {
 }
 
 pub(crate) const MAX_PLUGIN_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
+/// Most entries a plugin archive may hold; mirrors `MAX_PLUGIN_ARCHIVE_ENTRIES`
+/// in `plugin-archive-unpack.ts` so a zip is judged the same way in the browser
+/// and on the desktop. Entries are read one at a time and
+/// each is capped by `MAX_PLUGIN_ENTRY_BYTES`, so this also bounds the total.
+pub(crate) const MAX_PLUGIN_ARCHIVE_ENTRIES: usize = 512;
+
+fn ensure_plugin_archive_entry_count<R: Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+) -> Result<(), String> {
+    if archive.len() > MAX_PLUGIN_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "Plugin archive has {} entries, over the {MAX_PLUGIN_ARCHIVE_ENTRIES}-entry limit",
+            archive.len()
+        ));
+    }
+    Ok(())
+}
 
 fn deserialize_optional_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -262,6 +279,7 @@ fn read_external_plugin_archive_manifest_checked(
         File::open(&canonical_source).map_err(|error| format!("Could not open zip: {error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
+    ensure_plugin_archive_entry_count(&archive)?;
     let manifest_path = find_zip_manifest_path(&archive)
         .ok_or_else(|| "Plugin archive is missing a plugin.json".to_string())?;
     let manifest_text = read_zip_text_entry(&mut archive, &manifest_path, "plugin manifest")?;
@@ -1111,6 +1129,7 @@ fn read_zip_plugin_asset_bytes(
         File::open(archive_path).map_err(|error| format!("Could not open plugin zip: {error}"))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| format!("Could not read plugin zip: {error}"))?;
+    ensure_plugin_archive_entry_count(&archive)?;
     // Assets resolve against the manifest's own directory, mirroring how the
     // entry/style paths resolve at load time (a wrapping folder is tolerated).
     let manifest_path = find_zip_manifest_path(&archive)
@@ -1362,6 +1381,7 @@ fn load_external_plugin_archive(
     let file = File::open(path).map_err(|error| format!("Could not open zip: {error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
+    ensure_plugin_archive_entry_count(&archive)?;
     // Tolerate a wrapping folder (`my-plugin/plugin.json`) as produced by zipping
     // a plugin directory, not just a root `plugin.json`. The entry/style paths
     // then resolve against the manifest's own directory.

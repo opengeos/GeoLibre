@@ -23,7 +23,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
-from typing import Any, Callable, Sequence
+from typing import IO, Any, Callable, Sequence
 
 from pydantic import BaseModel
 
@@ -82,6 +82,9 @@ def _uv_download_base_url() -> str:
 
 UV_DOWNLOAD_BASE_URL = _uv_download_base_url()
 UV_MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+# Largest single executable copied out of the uv archive (the real binary is
+# ~40 MB); bounds decompression even of a verified archive.
+UV_MAX_BINARY_BYTES = 128 * 1024 * 1024
 
 # The Whitebox and conversion routers each guard their own runtime setup with
 # their own lock, but both call _install_managed_uv; this shared lock prevents
@@ -281,6 +284,20 @@ def _uv_binary_names() -> tuple[str, ...]:
     return ("uv", "uvx")
 
 
+def _read_bounded(stream: IO[bytes], name: str) -> bytes:
+    """Read one archive member, refusing past ``UV_MAX_BINARY_BYTES``.
+
+    The archive header's declared size is not trusted: the bytes actually
+    inflated are counted, so a crafted member cannot expand unboundedly.
+    """
+    data = stream.read(UV_MAX_BINARY_BYTES + 1)
+    if len(data) > UV_MAX_BINARY_BYTES:
+        raise RuntimeBootstrapError(
+            f"uv archive member {name} exceeds {UV_MAX_BINARY_BYTES} bytes; refusing to install it"
+        )
+    return data
+
+
 def _extract_uv_binaries(archive: Path, install_dir: Path) -> None:
     """Copy uv's executables out of a verified release archive.
 
@@ -302,7 +319,8 @@ def _extract_uv_binaries(archive: Path, install_dir: Path) -> None:
                 for info in bundle.infolist():
                     name = Path(info.filename).name
                     if not info.is_dir() and name in wanted:
-                        found[name] = bundle.read(info)
+                        with bundle.open(info) as member_file:
+                            found[name] = _read_bounded(member_file, name)
         else:
             with tarfile.open(archive, "r:gz") as bundle:
                 for member in bundle.getmembers():
@@ -310,7 +328,7 @@ def _extract_uv_binaries(archive: Path, install_dir: Path) -> None:
                     if member.isfile() and name in wanted:
                         extracted = bundle.extractfile(member)
                         if extracted is not None:
-                            found[name] = extracted.read()
+                            found[name] = _read_bounded(extracted, name)
     except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         raise RuntimeBootstrapError(f"Could not read the uv archive: {exc}") from exc
     primary = _uv_binary_names()[0]

@@ -1,5 +1,11 @@
 import { parseProject, type GeoLibreProject } from "@geolibre/core";
-import { gzipSync, gunzipSync, strFromU8, strToU8 } from "fflate";
+import { gzipSync, strFromU8, strToU8 } from "fflate";
+import { gunzipBounded } from "./bounded-gunzip";
+
+/** Longest base64url payload read from a URL fragment (1 MiB; browsers cap URLs well below that). */
+export const MAX_INLINE_FRAGMENT_ENCODED_BYTES = 1024 * 1024;
+/** Largest project JSON an inline fragment may inflate to (16 MiB). */
+export const MAX_INLINE_PROJECT_BYTES = 16 * 1024 * 1024;
 
 export const INLINE_PROJECT_FRAGMENT_KEY = "geolibreProject";
 export const INLINE_VIEWER_FRAGMENT_KEY = "geolibreViewerFragment";
@@ -31,7 +37,16 @@ export function parseInlineProjectFragment(hash: string): GeoLibreProject | null
   const params = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
   const encoded = params.get(INLINE_PROJECT_FRAGMENT_KEY);
   if (!encoded) return null;
-  return parseProject(strFromU8(gunzipSync(base64UrlToBytes(encoded))));
+  // The fragment comes from whoever made the link: bound what it may cost
+  // before decoding, and bound what the gzip stream may inflate to.
+  if (encoded.length > MAX_INLINE_FRAGMENT_ENCODED_BYTES) {
+    throw new Error(
+      `Inline project payload exceeds the ${MAX_INLINE_FRAGMENT_ENCODED_BYTES}-byte limit.`,
+    );
+  }
+  return parseProject(
+    strFromU8(gunzipBounded(base64UrlToBytes(encoded), MAX_INLINE_PROJECT_BYTES)),
+  );
 }
 
 /** Consume an inline payload and restore any viewer hash route it displaced. */

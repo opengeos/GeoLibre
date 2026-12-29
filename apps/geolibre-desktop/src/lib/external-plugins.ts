@@ -66,6 +66,9 @@ import {
   type PluginSource,
 } from "./plugin-policy";
 
+/** Largest `plugin.json` fetched from a manifest URL (256 KiB; real manifests are a few KB). */
+export const MAX_PLUGIN_MANIFEST_BYTES = 256 * 1024;
+
 export class PluginPolicyError extends Error implements ExternalPluginLoadIssue {
   public readonly policyDenial: PluginPolicyDenial;
 
@@ -608,7 +611,13 @@ async function loadPluginUrlBundle(
     throw new Error(`Could not fetch plugin manifest: HTTP ${manifestResponse.status}`);
   }
 
-  const manifest = (await manifestResponse.json()) as unknown;
+  // A manifest is a few KB; cap the body so a hostile URL cannot stream an
+  // unbounded response into `JSON.parse`.
+  const manifest = JSON.parse(
+    new TextDecoder().decode(
+      await readBodyBytesWithCap(manifestResponse, MAX_PLUGIN_MANIFEST_BYTES, "plugin manifest"),
+    ),
+  ) as unknown;
   if (!isExternalPluginManifest(manifest)) {
     throw new Error("Plugin manifest is invalid.");
   }
