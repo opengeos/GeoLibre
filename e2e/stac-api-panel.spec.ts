@@ -611,6 +611,48 @@ test("COPC results load as one tile set layer, or save as a .vpc", async ({ page
   ).toBeVisible();
 });
 
+test("Export script saves the search the panel describes", async ({ page }) => {
+  // Without the save picker the app downloads the file, which the test can read.
+  await page.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
+  const searches: string[] = [];
+  await serveApi(page, searches);
+  await waitForMap(page);
+  await connect(page, API);
+
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("checkbox", { name: /Max cloud/ }).check();
+  const menu = page.getByLabel("Export script…");
+  // The menu is in the results' bar: a search is exported once it has been seen to work.
+  await expect(menu).toBeHidden();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(menu).toBeVisible();
+  const python = page.waitForEvent("download");
+  await menu.selectOption("python");
+  const script = await python;
+  expect(script.suggestedFilename()).toBe("stac-search.py");
+  const scriptPath = await script.path();
+  expect(scriptPath).toBeTruthy();
+  const text = await readFile(scriptPath as string, "utf8");
+  expect(text).toContain("import urllib.request");
+  expect(text).toContain("api.stac.test");
+  expect(text).toContain("ThreadPoolExecutor");
+  expect(text).toContain("cql2-json");
+  await expect(page.getByText("Saved the search as stac-search.py.")).toBeVisible();
+
+  // A control changed after the search does not change what is exported: the results on screen
+  // came from the search as it was.
+  await page.getByRole("checkbox", { name: /Max cloud/ }).uncheck();
+  const bash = page.waitForEvent("download");
+  await menu.selectOption("bash");
+  const shell = await bash;
+  expect(shell.suggestedFilename()).toBe("stac-search.sh");
+  const shellPath = await shell.path();
+  expect(shellPath).toBeTruthy();
+  expect(await readFile(shellPath as string, "utf8")).toContain("cql2-json");
+});
+
 test("the buffer and cloud cover limits are checkboxes that unlock a number", async ({ page }) => {
   const searches: string[] = [];
   await serveApi(page, searches);

@@ -54,6 +54,7 @@ import {
   type StacIndexCatalog,
   type StacItem,
   type StacNextPage,
+  type StacSearchOptions,
   type StacSearchResult,
   type StacSearchCursor,
   type ZarrTargetCheck,
@@ -98,6 +99,12 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
+import {
+  buildStacScript,
+  isStacScriptKind,
+  STAC_SCRIPT_KINDS,
+  type StacScriptKind,
+} from "./stac-script";
 import { buildVpc, hasCredential } from "./vpc-file";
 import { mapWithLimit, TILE_SIGNING_CONCURRENCY } from "./lidar-tiles";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
@@ -310,6 +317,14 @@ export interface StacLabels {
   pointCloudsVpcHint: string;
   pointCloudsVpcSaved: (count: number) => string;
   pointCloudsVpcLeftOut: (count: number) => string;
+  exportScript: string;
+  exportScriptHint: string;
+  exportScriptPython: string;
+  exportScriptNotebook: string;
+  exportScriptR: string;
+  exportScriptRust: string;
+  exportScriptBash: string;
+  exportScriptSaved: (fileName: string) => string;
   selectAll: string;
   selectResult: (title: string) => string;
   selectedCount: (count: number) => string;
@@ -494,6 +509,15 @@ let labels: StacLabels = {
     "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
   pointCloudsVpcSaved: (count) =>
     `Saved a virtual point cloud of ${count} ${count === 1 ? "tile" : "tiles"}.`,
+  exportScript: "Export script…",
+  exportScriptHint:
+    "Save this search as a script that makes the same request to the catalog without GeoLibre",
+  exportScriptPython: "Python",
+  exportScriptNotebook: "Jupyter notebook",
+  exportScriptR: "R (httr2)",
+  exportScriptRust: "Rust (ureq)",
+  exportScriptBash: "Bash (curl)",
+  exportScriptSaved: (fileName) => `Saved the search as ${fileName}.`,
   pointCloudsVpcLeftOut: (count) =>
     count === 1
       ? "1 result could not be listed: it is not a COPC or EPT file, or has no footprint or shareable web address."
@@ -1955,6 +1979,27 @@ function buildPanel(container: HTMLElement): () => void {
   // disabled look before it would be wiped out.
   clearResultsButton.style.cssText = `${style.button}flex:1 1 0;`;
   setDisabled(clearResultsButton, true);
+  // Export: one menu in the results' bar, so a search is exported once it has been seen to work.
+  const exportSelect = el("select");
+  exportSelect.title = labels.exportScriptHint;
+  exportSelect.setAttribute("aria-label", labels.exportScript);
+  exportSelect.hidden = true;
+  // Typed by kind, so a new kind in STAC_SCRIPT_KINDS fails to compile until it has a label.
+  const scriptKindLabels: Record<StacScriptKind, string> = {
+    python: labels.exportScriptPython,
+    notebook: labels.exportScriptNotebook,
+    r: labels.exportScriptR,
+    rust: labels.exportScriptRust,
+    bash: labels.exportScriptBash,
+  };
+  const exportPlaceholder = el("option", labels.exportScript);
+  exportPlaceholder.value = "";
+  exportSelect.append(exportPlaceholder);
+  for (const kind of STAC_SCRIPT_KINDS) {
+    const option = el("option", scriptKindLabels[kind]);
+    option.value = kind;
+    exportSelect.append(option);
+  }
   searchActions.append(searchButton, clearResultsButton);
   // Mosaic: one menu over the whole result list, shown once there are results to combine.
   const mosaicSelect = el("select");
@@ -2169,6 +2214,13 @@ function buildPanel(container: HTMLElement): () => void {
   let disposed = false;
   /** Every result loaded, in the order the server gave them; `allItems` is this, sorted. */
   let fetchedItems: StacItem[] = [];
+  /**
+   * The search that produced the results on screen, and the body the server answered. An export
+   * writes this rather than the controls, which may have changed since.
+   */
+  let lastSearch:
+    | { options: StacSearchOptions; request?: Record<string, unknown>; viaGet: boolean }
+    | undefined;
   /** What a search was run with, kept for its later pages so the list never mixes criteria. */
   let pageCriteria: {
     maxCloudCover?: number;
@@ -2245,17 +2297,16 @@ function buildPanel(container: HTMLElement): () => void {
   const selectedText = el("span");
   selectedText.style.cssText = `${style.label}margin-inline-start:auto;`;
   selectAllRow.append(selectAll, el("span", labels.selectAll), selectedText);
-  const addRow = el("div");
-  addRow.style.cssText = style.row;
+  // The menus over the results share rows: two or more across, as the pane is wide.
+  const pickRow = el("div");
+  pickRow.style.cssText = `${style.row}flex-wrap:wrap;`;
+  const pickStyle = `${style.input}flex:1 1 140px;min-width:0;width:auto;`;
   const bulkAddSelect = el("select");
-  bulkAddSelect.style.cssText = `${style.input}flex:1 1 0;min-width:0;width:auto;`;
   bulkAddSelect.title = labels.bulkAddHint;
   bulkAddSelect.setAttribute("aria-label", labels.bulkAddHint);
-  addRow.append(bulkAddSelect);
   const downloadRow = el("div");
   downloadRow.style.cssText = `${style.row}flex-wrap:wrap;align-items:center;`;
   const bulkDownloadSelect = el("select");
-  bulkDownloadSelect.style.cssText = `${style.input}flex:1 1 100%;min-width:0;`;
   bulkDownloadSelect.setAttribute("aria-label", labels.downloadAsset);
   const parallelWrap = el("label");
   parallelWrap.style.cssText = "display:flex;gap:4px;align-items:center;margin-inline-end:auto;";
@@ -2271,7 +2322,7 @@ function buildPanel(container: HTMLElement): () => void {
   const bulkDownloadButton = el("button", labels.downloadToFolder);
   bulkDownloadButton.type = "button";
   bulkDownloadButton.style.cssText = style.button;
-  downloadRow.append(bulkDownloadSelect, parallelWrap, bulkDownloadButton);
+  downloadRow.append(parallelWrap, bulkDownloadButton);
   const progressRow = el("div");
   progressRow.style.cssText = `${style.row}align-items:center;display:none;`;
   const progressText = el("span");
@@ -2284,9 +2335,15 @@ function buildPanel(container: HTMLElement): () => void {
   progressRow.append(progressText, cancelDownloadButton);
   const combineRow = el("div");
   combineRow.style.cssText = `${style.row}flex-wrap:wrap;`;
-  mosaicSelect.style.cssText += "flex:1 1 0;min-width:0;width:auto;";
-  combineRow.append(mosaicSelect, pointCloudButton, vpcButton);
-  selectionBar.append(selectAllRow, addRow, combineRow, downloadRow, progressRow);
+  combineRow.append(pointCloudButton, vpcButton);
+  const pickMenus = [exportSelect, bulkAddSelect, mosaicSelect, bulkDownloadSelect];
+  for (const select of pickMenus) select.style.cssText = pickStyle;
+  pickRow.append(...pickMenus);
+  // The row has nothing to show, and takes no space, while every menu in it is hidden.
+  const syncPickRow = (): void => {
+    pickRow.style.display = pickMenus.every((menu) => menu.hidden) ? "none" : "flex";
+  };
+  selectionBar.append(selectAllRow, pickRow, combineRow, downloadRow, progressRow);
 
   /** The ticked results, in the order the list shows them. */
   const checkedItems = (): StacItem[] => allItems.filter((item) => checked.has(resultKey(item)));
@@ -2328,7 +2385,10 @@ function buildPanel(container: HTMLElement): () => void {
     selectAll.checked = items.length > 0 && items.length === allItems.length;
     selectAll.indeterminate = items.length > 0 && items.length < allItems.length;
     selectedText.textContent = items.length ? labels.selectedCount(items.length) : "";
-    addRow.style.display = items.length ? "flex" : "none";
+    // A select's inline style has no display, so the hidden attribute does hide it.
+    bulkAddSelect.hidden = !items.length;
+    bulkDownloadSelect.hidden = !items.length;
+    syncPickRow();
     downloadRow.style.display = items.length ? "flex" : "none";
     progressRow.style.display = downloadAbort ? "flex" : "none";
     fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
@@ -2471,6 +2531,9 @@ function buildPanel(container: HTMLElement): () => void {
     searchGeneration += 1;
     allItems = [];
     fetchedItems = [];
+    lastSearch = undefined;
+    exportSelect.hidden = true;
+    syncPickRow();
     nextPage = undefined;
     searchCursor = undefined;
     results.innerHTML = "";
@@ -2552,8 +2615,8 @@ function buildPanel(container: HTMLElement): () => void {
     }
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
-    combineRow.style.display =
-      mosaicSelect.hidden && pointCloudButton.hidden && vpcButton.hidden ? "none" : "flex";
+    combineRow.style.display = pointCloudButton.hidden && vpcButton.hidden ? "none" : "flex";
+    syncPickRow();
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -2879,6 +2942,43 @@ function buildPanel(container: HTMLElement): () => void {
   }
 
   /**
+   * The search the controls describe, which is also what an exported script holds. Load more
+   * carries on the search it continues, whatever the controls say by now.
+   */
+  function controlSearch(append: boolean, extent?: [number, number, number, number]) {
+    const selectedCollections = Array.from(collectionSelect.selectedOptions)
+      .map((option) => option.value)
+      .filter(Boolean);
+    const start = startField.input.value;
+    const end = endField.input.value;
+    const datetime = stacDateInterval(start, end);
+    // Load more keeps the cloud limit, sort and page size of the search it continues; the dates,
+    // collections, area and extra parameters are still read from the controls.
+    const criteria = append
+      ? pageCriteria
+      : {
+          maxCloudCover: cloud.check.checked ? cloud.value() : undefined,
+          sortDirection: sortDirectionOf(),
+          limit: pageSizeOf(),
+        };
+    const { maxCloudCover, sortDirection, limit } = criteria;
+    const options = {
+      bbox: searchArea ? undefined : (extent ?? parseBbox()),
+      intersects: searchArea,
+      sortby: sortDirection,
+      maxCloudCover,
+      datetime,
+      collections: selectedCollections,
+      entries: connection?.isApi ? [] : tree.selection(),
+      additional: parseAdditionalParams(),
+      limit,
+      next: append ? nextPage : undefined,
+      cursor: append ? searchCursor : undefined,
+    };
+    return { criteria, options };
+  }
+
+  /**
    * `generation` says which search this is, so a late answer can tell whether it is still wanted.
    * The caller may take it first, when it has its own late answer to check; taking it here would
    * mean it moves on a call that does nothing.
@@ -2889,43 +2989,43 @@ function buildPanel(container: HTMLElement): () => void {
     extent?: [number, number, number, number],
   ): Promise<void> {
     if (!connection) return;
+    // Read the controls first: a search that cannot be built (extra parameters that are not JSON)
+    // must not move on the one that is running.
+    let built: ReturnType<typeof controlSearch>;
+    try {
+      built = controlSearch(append, extent);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : labels.searchFailed, true);
+      // A caller that passed a generation has already superseded the running search, whose finally
+      // then leaves the buttons alone; nothing else would enable them again.
+      if (generation !== undefined) {
+        setDisabled(searchButton, false);
+        setDisabled(loadMore, false);
+      }
+      return;
+    }
     const search = generation ?? ++searchGeneration;
 
     setDisabled(searchButton, true);
     setDisabled(loadMore, true);
     setStatus(append ? labels.loadingMore : labels.searching);
     try {
-      const selectedCollections = Array.from(collectionSelect.selectedOptions)
-        .map((option) => option.value)
-        .filter(Boolean);
-      const start = startField.input.value;
-      const end = endField.input.value;
-      const datetime = stacDateInterval(start, end);
-      // Load more carries on the search it continues, whatever the controls say by now.
-      const criteria = append
-        ? pageCriteria
-        : {
-            maxCloudCover: cloud.check.checked ? cloud.value() : undefined,
-            sortDirection: sortDirectionOf(),
-            limit: pageSizeOf(),
-          };
-      const { maxCloudCover, sortDirection, limit } = criteria;
+      const { criteria, options: searchOptions } = built;
+      const { maxCloudCover, sortDirection } = criteria;
       walking?.abort();
       walking = new AbortController();
       const reading = AbortSignal.any([walking.signal, controller.signal]);
+      let request: Record<string, unknown> | undefined;
+      let viaGet = false;
       const options = {
-        bbox: searchArea ? undefined : (extent ?? parseBbox()),
-        intersects: searchArea,
-        sortby: sortDirection,
-        maxCloudCover,
-        datetime,
-        collections: selectedCollections,
-        entries: connection.isApi ? [] : tree.selection(),
-        additional: parseAdditionalParams(),
-        limit,
-        next: append ? nextPage : undefined,
-        cursor: append ? searchCursor : undefined,
+        ...searchOptions,
         signal: reading,
+        onRequest: (body: Record<string, unknown>) => {
+          request = body;
+        },
+        onGetFallback: () => {
+          viaGet = true;
+        },
       };
       const response = connection.isApi
         ? await searchStacApi(connection, options)
@@ -2933,8 +3033,18 @@ function buildPanel(container: HTMLElement): () => void {
       if (search !== searchGeneration) return;
       // Checked here as well as asked of the server: some accept a cloud filter and ignore it.
       const arrived = withinCloudCover(response.items, maxCloudCover);
-      if (!append) pageCriteria = criteria;
+      if (!append) {
+        pageCriteria = criteria;
+        lastSearch = { options: searchOptions, request, viaGet };
+      }
       fetchedItems = append ? [...fetchedItems, ...arrived] : arrived;
+      // An API's search can be written down once it has answered, but not one only a GET request
+      // answered. Offered with results to look at: the results bar shows they are real. Judged on
+      // every page, as Load more can bring the first results after an empty first page.
+      if (lastSearch) {
+        exportSelect.hidden = !connection.isApi || lastSearch.viaGet || !fetchedItems.length;
+        syncPickRow();
+      }
       // Sorted across every page loaded, so Load more slots new items in rather than appending, and
       // a server that ignored the sort still gives the order asked for.
       allItems = sortDirection ? sortStacItems(fetchedItems, sortDirection) : fetchedItems;
@@ -2976,6 +3086,8 @@ function buildPanel(container: HTMLElement): () => void {
   const connectCatalog = async (): Promise<StacConnection | undefined> => {
     const url = urlField.input.value.trim();
     setDisabled(connectButton, true);
+    // A pending save must not write its status over this connection's.
+    searchGeneration += 1;
     setStatus(labels.connecting);
     try {
       connection = await connectStac(url, fetch, controller.signal);
@@ -3053,6 +3165,36 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     } finally {
       setDisabled(pointCloudButton, false);
+    }
+  });
+  exportSelect.addEventListener("change", async () => {
+    const kind = exportSelect.value;
+    exportSelect.value = "";
+    const last = lastSearch;
+    if (!connection || !last || !isStacScriptKind(kind)) return;
+    // A search or a new catalog while the file is being saved owns the status line by then.
+    const generation = searchGeneration;
+    const catalog = connection;
+    const current = () => generation === searchGeneration && catalog === connection;
+    try {
+      const script = buildStacScript(connection, last.options, kind, {
+        request: last.request,
+        viaGet: last.viaGet,
+        workers: clampParallelDownloads(Number(parallelInput.value)),
+      });
+      const saved = await saveBinaryFileWithHost(
+        appRef,
+        script.fileName,
+        new Blob([script.text], { type: script.mimeType }),
+        {
+          description: "STAC search script",
+          extensions: [script.extension],
+          mimeType: script.mimeType,
+        },
+      );
+      if (saved && current()) setStatus(labels.exportScriptSaved(script.fileName));
+    } catch (error) {
+      if (current()) setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     }
   });
   vpcButton.addEventListener("click", async () => {
