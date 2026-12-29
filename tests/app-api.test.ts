@@ -2536,4 +2536,34 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
       useAppStore.getState().setLayerLibrary([]);
     }
   });
+
+  it("adds a WFS layer, unless another project opens while its code loads", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [11, 41] } },
+          ],
+        }),
+      )) as typeof fetch;
+    try {
+      const api = createAppAPI(engineRef(), fakeHost().host);
+      const options = { url: "https://8.8.8.8/wfs", typeName: "ns:roads" };
+      // The project changes in the same tick, before the WFS code has loaded.
+      const stale = api.addWfsLayer("Stale", options);
+      useAppStore.getState().newProject({ name: "Replacement project" });
+      await assert.rejects(stale, /project changed while the layer was loading/);
+      assert.equal(useAppStore.getState().layers.length, 0);
+
+      const id = await api.addWfsLayer("Roads", options);
+      const [layer] = useAppStore.getState().layers;
+      assert.equal(layer.id, id);
+      assert.equal(layer.name, "Roads");
+      assert.equal(layer.metadata.sourceKind, "wfs-getfeature");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
