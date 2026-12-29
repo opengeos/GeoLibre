@@ -1722,13 +1722,14 @@ export function setRouteAnimationSettings(next: Partial<RouteAnimationSettings>)
   if (settingsEqual(normalized, settings)) return false;
   const cornersChanged = normalized.cornerDistance !== settings.cornerDistance;
   settings = normalized;
-  if (cornersChanged) setEngineRoute();
+  if (cornersChanged) refreshRouteAnimationPath();
   engine?.applySettings(settings);
   notifyState();
   return true;
 }
 
-function setEngineRoute(): void {
+/** Hand the engine the path to fly again, also after the project moved to another body. */
+export function refreshRouteAnimationPath(): void {
   const { coords, elevations } = flownRoute();
   engine?.setRoute(coords, elevations);
 }
@@ -1781,7 +1782,7 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
   routeLayerId = settings.layerId;
   routeGeneration = useAppStore.getState().projectGeneration;
   if (unchanged) return;
-  setEngineRoute();
+  refreshRouteAnimationPath();
   // If the route can no longer be animated (e.g. the selected layer was deleted),
   // clear `playing` so the panel doesn't keep showing a disabled Pause button.
   // Sync the engine too, otherwise its stale `this.settings.playing === true`
@@ -1880,7 +1881,7 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
     engine?.setRoute([]);
     engine?.applyElevation(FLAT_ELEVATION);
   } else if (cornersChanged) {
-    setEngineRoute();
+    refreshRouteAnimationPath();
   }
   engine?.applySettings(settings);
   return changed || panelVisible !== wasVisible;

@@ -25,6 +25,7 @@ import {
   reattachRouteAnimation,
   RouteVideoUnsupportedError,
   recordRouteAnimation,
+  refreshRouteAnimationPath,
   subscribeRouteAnimation,
   restoreRouteAnimation,
   setRouteAnimationElevation,
@@ -983,6 +984,35 @@ describe("camera views", () => {
     restoreRouteAnimation(app, { ...getRouteAnimationSettings(), cornerDistance: 500, open: true });
     assert.equal(fromCorner(), onArc);
     resetStore();
+  });
+
+  it("moves the marker onto the arc of the new body", () => {
+    const { jumps } = start();
+    const setBody = (ellipsoidId: "earth" | "moon") => {
+      const { preferences, setPreferences } = useAppStore.getState();
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+    };
+    setRouteAnimationSettings({ progress: 0.5, cornerDistance: 1000 });
+    setRouteAnimationRoute([
+      [0, 0],
+      [0.1, 0],
+      [0.1, 0.1],
+    ]);
+    const fromCorner = () => {
+      const [lng, lat] = jumps.at(-1)?.center as LngLat;
+      return Math.hypot(lng - 0.1, lat);
+    };
+    try {
+      const onEarth = fromCorner();
+      setBody("moon");
+      refreshRouteAnimationPath();
+      // The same metres are more degrees on a smaller body.
+      const ratio = fromCorner() / onEarth;
+      assert.ok(Math.abs(ratio - 6371 / 1737.4) < 0.01, `${ratio} times as far`);
+    } finally {
+      setBody("earth");
+      resetStore();
+    }
   });
 
   it("loads settings saved before camera views, and junk, as chase", () => {

@@ -31,6 +31,7 @@ import {
   isRouteVideoSupported,
   pickRouteVideoMimeType,
   recordRouteAnimation,
+  refreshRouteAnimationPath,
   setRouteAnimationElevation,
   setRouteAnimationProgress,
   setRouteAnimationRoute,
@@ -433,6 +434,14 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       offset: Number.isFinite(rawOffset) ? rawOffset : 0,
     });
   }, [layerId, elevation3dKey, routeZ]);
+
+  // Distances along the route depend on the project's body.
+  const bodyRadius = useAppStore((s) =>
+    meanRadiusMeters(getEllipsoid(s.preferences.map.ellipsoidId)),
+  );
+  useEffect(() => {
+    refreshRouteAnimationPath();
+  }, [bodyRadius]);
 
   const handleDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button,input,select")) return;
