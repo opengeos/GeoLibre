@@ -2922,6 +2922,9 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   unreviewed `assistant` or `activeByDefault` declarations and matches any
   pinned plugin ID; otherwise the bundle is held back as `"changed"` for
   explicit reload approval. A registry install that pins an announced `v1`
-  hash, for a URL with no `v2` pin, is the exception: its first load accepts
-  an `assistant` declaration, which that hash does not cover, when the hash
-  and the plugin ID match. `activeByDefault: true` is still held back.
+  hash, for a URL with no `v2` pin, is the exception: its first load in the
+  same page session accepts an `assistant` declaration, which that hash does
+  not cover, when the hash and the plugin ID match. `activeByDefault: true`,
+  `runtime` and `permissions` are still checked. The acceptance is not stored:
+  if the plugin could not be loaded before a restart, it is held back until the
+  user installs it again.
