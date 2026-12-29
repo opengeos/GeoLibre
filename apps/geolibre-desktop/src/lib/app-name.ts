@@ -6,6 +6,7 @@
 // name. Carries no React dependency so it stays unit-testable.
 
 import { readDeploymentEnvValue, type EnvRecord } from "./deployment-env";
+import { graphemes } from "./graphemes";
 
 /** The `VITE_*` key the deployment and build envs carry the name under. */
 export const APP_NAME_ENV_KEY = "VITE_GEOLIBRE_APP_NAME";
@@ -35,20 +36,6 @@ export function readConfiguredAppName(
   const name = raw?.replace(/\s+/g, " ").trim();
   if (!name) return undefined;
   return graphemes(name).slice(0, APP_NAME_MAX_LENGTH).join("").trim();
-}
-
-/**
- * Split text into user-perceived characters, so a length cap never cuts a ZWJ
- * emoji sequence, a flag, or a base letter from its combining marks. Falls back
- * to code points (which still keeps surrogate pairs whole) without Segmenter.
- *
- * @param text - The text to split.
- * @returns The grapheme clusters of `text`, in order.
- */
-function graphemes(text: string): string[] {
-  if (typeof Intl.Segmenter !== "function") return Array.from(text);
-  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  return Array.from(segmenter.segment(text), (part) => part.segment);
 }
 
 /**
