@@ -102,34 +102,6 @@ export const BatchToolsDialog = lazy(() =>
     }),
 );
 
-export const BrowserPanel = lazy(() =>
-  import("../panels/BrowserPanel")
-    .then((module) => ({
-      default: module.BrowserPanel,
-    }))
-    .catch((error) => {
-      // Same chunk-load fallback rationale as ProcessingDialog above.
-      console.error("Failed to load BrowserPanel", error);
-      const Fallback = (() =>
-        null) as unknown as typeof import("../panels/BrowserPanel").BrowserPanel;
-      return { default: Fallback };
-    }),
-);
-
-export const CommentsPanel = lazy(() =>
-  import("../comments/CommentsPanel")
-    .then((module) => ({
-      default: module.CommentsPanel,
-    }))
-    .catch((error) => {
-      // Same chunk-load fallback rationale as ProcessingDialog above.
-      console.error("Failed to load CommentsPanel", error);
-      const Fallback = (() =>
-        null) as unknown as typeof import("../comments/CommentsPanel").CommentsPanel;
-      return { default: Fallback };
-    }),
-);
-
 export const ObiaWorkbenchPanel = lazy(() =>
   import("../processing/obia/ObiaWorkbenchPanel")
     .then((module) => ({

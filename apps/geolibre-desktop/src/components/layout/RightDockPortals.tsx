@@ -7,7 +7,8 @@ import type { LayoutOptions } from "../../hooks/useLayoutOptions";
 import { OBIA_PANEL_ID } from "../../lib/obia/obia-panel";
 import type { CommentsPanel as CommentsPanelComponent } from "../comments/CommentsPanel";
 import type { BrowserPanel as BrowserPanelComponent } from "../panels/BrowserPanel";
-import { BrowserPanel, CommentsPanel, ObiaWorkbenchPanel } from "./desktopShellLazyPanels";
+import { ObiaWorkbenchPanel } from "./desktopShellLazyPanels";
+import { BrowserPanel, CommentsPanel } from "./toolbar/LazyDialogs";
 
 type BrowserPanelProps = ComponentProps<typeof BrowserPanelComponent>;
 type CommentsPanelProps = ComponentProps<typeof CommentsPanelComponent>;
