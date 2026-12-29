@@ -14,8 +14,9 @@ const SHOWN_BLOCKED = 20;
 
 /**
  * Settings ▸ Network: the strict offline toggle (read-only when the deployment
- * decides), the origins the deployment still allows, and the requests the
- * policy refused in this session so a blank map has an explanation.
+ * decides), the institutional-mode notice, the origins and remote
+ * dataset hosts the deployment still allows, and the requests the policy
+ * refused in this session so a blank map has an explanation.
  */
 export function NetworkSection() {
   const { t } = useTranslation();
@@ -27,8 +28,10 @@ export function NetworkSection() {
     getBlockedRequests,
   );
   const forced = policy.source === "deployment";
+  const institutional = policy.mode === "institutional";
   const draftStrict = draftDesktopSettings.network.strictOffline;
   const recent = blocked.slice(-SHOWN_BLOCKED).reverse();
+  const remoteDatasetHosts = policy.remoteDatasetHosts ?? [];
 
   return (
     <div className="space-y-5">
@@ -67,12 +70,29 @@ export function NetworkSection() {
       {policy.mode === "strict-offline" && !forced && !draftStrict ? (
         <p className="text-xs text-muted-foreground">{t("settings.network.reloadHint")}</p>
       ) : null}
+      {institutional ? (
+        <p className="text-xs text-muted-foreground">{t("settings.network.institutionalHint")}</p>
+      ) : null}
       {policy.allowedOrigins.length > 0 ? (
         <div className="space-y-1.5">
-          <p className="text-xs font-medium">{t("settings.network.allowedOrigins")}</p>
+          <p className="text-xs font-medium">
+            {institutional
+              ? t("settings.network.allowedOriginsInstitutional")
+              : t("settings.network.allowedOrigins")}
+          </p>
           <ul className="list-disc ps-5 text-xs font-mono" dir="ltr">
             {policy.allowedOrigins.map((origin) => (
               <li key={origin}>{origin}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {remoteDatasetHosts.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium">{t("settings.network.remoteDatasetHosts")}</p>
+          <ul className="list-disc ps-5 text-xs font-mono" dir="ltr">
+            {remoteDatasetHosts.map((host) => (
+              <li key={host}>{host}</li>
             ))}
           </ul>
         </div>

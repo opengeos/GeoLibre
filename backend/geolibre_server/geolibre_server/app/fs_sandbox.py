@@ -106,8 +106,9 @@ def validate_input_path(
     """
     if not input_path.strip():
         raise HTTPException(status_code=400, detail="input_path is required")
-    # Strict offline mode: a remote dataset path would make GDAL open a
-    # socket, so it is refused before any reader sees it.
+    # Network policy: a remote dataset path would make GDAL open
+    # a socket, so it is refused before any reader sees it unless its host is in
+    # the operator's remote dataset allowlist.
     try:
         check_local_path(input_path)
     except EgressBlockedError as exc:

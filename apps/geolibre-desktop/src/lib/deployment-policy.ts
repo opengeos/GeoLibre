@@ -109,17 +109,25 @@ export interface AiPolicy {
 }
 
 /**
- * Network egress policy (strict offline mode). `mode` set
+ * Network egress policy (strict offline and institutional modes). `mode` set
  * here is authoritative: the user's Settings toggle cannot override it.
  */
 export interface NetworkDeploymentPolicy {
   mode?: NetworkDeploymentMode;
-  /** Origins (`https://host[:port]`) still reachable in strict-offline mode. */
+  /**
+   * Origins (`https://host[:port]`) still reachable in strict-offline mode,
+   * and local-network origins still reachable in institutional mode.
+   */
   allowedOrigins?: string[];
+  /**
+   * Hosts (`host[:port]`, `*.suffix` or `*`) the processing sidecar may read
+   * remote datasets (`/vsicurl/`, `s3://` …) from. Absent or empty: none.
+   */
+  remoteDatasetHosts?: string[];
 }
 
 export type NetworkDeploymentMode = (typeof NETWORK_DEPLOYMENT_MODES)[number];
-export const NETWORK_DEPLOYMENT_MODES = ["online", "strict-offline"] as const;
+export const NETWORK_DEPLOYMENT_MODES = ["online", "strict-offline", "institutional"] as const;
 
 /** Application branding. */
 export interface BrandingPolicy {
@@ -167,6 +175,13 @@ export const OVERPASS_URL_PATTERN = new RegExp(
 const APP_NAME_MAX = 60;
 /** A bare http(s) origin: scheme, host, optional port; no path, query or credentials. */
 const NETWORK_ORIGIN = /^https?:\/\/[^/\s?#@]+$/;
+/**
+ * A remote dataset host entry: `host`, `host:port`, `*.suffix` or `*`. Same
+ * source as the JSON Schema and the Python validators; tests fail on drift.
+ */
+export const REMOTE_DATASET_HOST_PATTERN = new RegExp(
+  "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$",
+);
 
 const TOP_LEVEL_KEYS = new Set([
   "$schema",
@@ -460,7 +475,7 @@ function readAi(v: unknown): Result<AiPolicy> {
 }
 
 function readNetwork(v: unknown): Result<NetworkDeploymentPolicy> {
-  const obj = readObject(v, ["mode", "allowedOrigins"]);
+  const obj = readObject(v, ["mode", "allowedOrigins", "remoteDatasetHosts"]);
   if ("error" in obj) return obj;
   const r = readFields(obj.value, {
     mode: (x) =>
@@ -468,6 +483,7 @@ function readNetwork(v: unknown): Result<NetworkDeploymentPolicy> {
         ? { value: x }
         : err(`'mode' must be one of: ${NETWORK_DEPLOYMENT_MODES.join(", ")}`),
     allowedOrigins: (x) => readIdList(x, "allowedOrigins", NETWORK_ORIGIN),
+    remoteDatasetHosts: (x) => readIdList(x, "remoteDatasetHosts", REMOTE_DATASET_HOST_PATTERN),
   });
   return "error" in r ? r : { value: r.value as NetworkDeploymentPolicy };
 }

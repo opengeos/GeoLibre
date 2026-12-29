@@ -69,6 +69,9 @@ def test_python_constants_match_schema():
     assert tuple(entry["properties"]["kind"]["enum"]) == dp.SERVICE_KINDS
     assert props["branding"]["properties"]["appName"]["maxLength"] == dp.APP_NAME_MAX
     assert props["osm"]["properties"]["overpassUrl"]["pattern"] == dp.OVERPASS_URL_PATTERN
+    network = props["network"]["properties"]
+    assert tuple(network["mode"]["enum"]) == dp.NETWORK_MODES
+    assert network["remoteDatasetHosts"]["items"]["pattern"] == dp.REMOTE_DATASET_HOST_PATTERN
 
 
 @pytest.mark.parametrize("whitespace", [" ", "\t", "\ufeff", "\u00a0", "\u3000"])

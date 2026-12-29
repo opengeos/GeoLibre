@@ -137,7 +137,7 @@
       "version": 1,
       "capabilities": ["data:add"],
       "plugins": {
-        "openPanel": "\ufeff"
+        "openPanel": "﻿"
       }
     },
     "container": "plugins.openPanel must be a nonblank string",
@@ -151,7 +151,7 @@
       "version": 1,
       "capabilities": ["data:add"],
       "plugins": {
-        "openPanel": "\u00a0"
+        "openPanel": " "
       }
     },
     "container": "plugins.openPanel must be a nonblank string",
@@ -165,7 +165,7 @@
       "version": 1,
       "capabilities": ["data:add"],
       "ai": {
-        "model": "\u00a0"
+        "model": " "
       }
     },
     "container": "ai.model must be a nonblank string",
@@ -602,9 +602,11 @@
     "input": {
       "version": 1,
       "capabilities": ["data:add"],
-      "network": { "mode": "airplane" }
+      "network": {
+        "mode": "airplane"
+      }
     },
-    "container": "network.mode must be one of: online, strict-offline",
+    "container": "network.mode must be one of: online, strict-offline, institutional",
     "schema": "reject",
     "parser": {
       "dropped": ["network"]
@@ -614,7 +616,10 @@
     "input": {
       "version": 1,
       "capabilities": ["data:add"],
-      "network": { "mode": "strict-offline", "allowedOrigins": ["*"] }
+      "network": {
+        "mode": "strict-offline",
+        "allowedOrigins": ["*"]
+      }
     },
     "container": "network.allowedOrigins[0] must be an http(s) origin",
     "schema": "reject",
@@ -626,9 +631,40 @@
     "input": {
       "version": 1,
       "capabilities": ["data:add"],
-      "network": { "allowedOrigins": ["https://tiles.example.com/path"] }
+      "network": {
+        "allowedOrigins": ["https://tiles.example.com/path"]
+      }
     },
     "container": "network.allowedOrigins[0] must be an http(s) origin",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-remote-host-url": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "mode": "institutional",
+        "remoteDatasetHosts": ["https://data.example.com"]
+      }
+    },
+    "container": "network.remoteDatasetHosts[0] must be a host name",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-remote-host-duplicate": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "remoteDatasetHosts": ["data.example.com", "data.example.com"]
+      }
+    },
+    "container": "network.remoteDatasetHosts[1] is a duplicate",
     "schema": "reject",
     "parser": {
       "dropped": ["network"]

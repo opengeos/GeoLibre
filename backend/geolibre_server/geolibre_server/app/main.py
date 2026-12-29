@@ -39,7 +39,7 @@ from .mssql import (
 from .mssql import (
     router as mssql_router,
 )
-from .network_policy import apply_gdal_environment, network_mode
+from .network_policy import apply_gdal_environment, network_mode, remote_dataset_policy
 from .obia import router as obia_router
 from .pointcloud import router as pointcloud_router
 from .postgis import close_postgis_pool
@@ -217,7 +217,11 @@ app.include_router(obia_router)
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "networkMode": network_mode()}
+    return {
+        "status": "ok",
+        "networkMode": network_mode(),
+        "remoteDatasets": remote_dataset_policy(),
+    }
 
 
 @app.post("/shutdown")

@@ -1,11 +1,22 @@
 /**
- * Strict offline mode.
+ * Network egress policy: strict offline and institutional modes.
  *
  * One policy decides whether the app may talk to anything that is not the
  * page itself, the loopback sidecar or a local custom protocol. It comes
  * from `deployment.json` (`network.mode`, which an operator sets and the user
  * cannot override) or, when the deployment leaves it open, from the user's
- * Settings ▸ Network toggle. It is enforced, not merely displayed:
+ * Settings ▸ Network toggle. Three modes:
+ *
+ * - `online`: anything, as upstream GeoLibre behaves;
+ * - `institutional`: the public internet only. Hosts on the user's own
+ *   network (private, link-local, carrier-grade NAT and cloud-metadata
+ *   ranges, `*.local`/`*.internal` names, single-label names) are refused
+ *   unless the deployment lists their origin in `allowedOrigins`, so a URL
+ *   taken from a project, a plugin or the assistant cannot pivot into the
+ *   LAN (SSRF). Loopback stays open for the sidecar and Tauri's protocols;
+ * - `strict-offline`: nothing but the page, loopback and `allowedOrigins`.
+ *
+ * It is enforced, not merely displayed:
  *
  * - webview: `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` and
  *   `navigator.sendBeacon` are wrapped here (MapLibre, deck.gl, loaders.gl
@@ -23,12 +34,19 @@
  * the diagnostics, so "why is this blank" has an answer.
  */
 
-export type NetworkMode = "online" | "strict-offline";
+import { isPrivateHostname } from "@geolibre/core";
+
+export type NetworkMode = "online" | "strict-offline" | "institutional";
 
 export interface NetworkPolicySection {
   mode?: NetworkMode;
-  /** Extra origins (`https://host[:port]`) still reachable in strict mode. */
+  /**
+   * Extra origins (`https://host[:port]`) still reachable in strict mode, and
+   * local-network origins still reachable in institutional mode.
+   */
   allowedOrigins?: string[];
+  /** Hosts the processing sidecar may read remote datasets from. */
+  remoteDatasetHosts?: string[];
 }
 
 export interface NetworkPolicy {
@@ -36,6 +54,12 @@ export interface NetworkPolicy {
   allowedOrigins: readonly string[];
   /** Where the mode came from: the deployment wins over the user setting. */
   source: "deployment" | "settings" | "default";
+  /**
+   * Hosts (`host[:port]`, `*.suffix` or `*`) the sidecar may read remote
+   * datasets (`/vsicurl/`, `s3://` …) from; handed to it at launch as
+   * `GEOLIBRE_REMOTE_DATASET_HOSTS`. Empty means no remote dataset at all.
+   */
+  remoteDatasetHosts?: readonly string[];
 }
 
 export type BlockedRequestKind =
@@ -58,9 +82,10 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = {
   mode: "online",
   allowedOrigins: [],
   source: "default",
+  remoteDatasetHosts: [],
 };
 
-export const NETWORK_MODES: readonly NetworkMode[] = ["online", "strict-offline"];
+export const NETWORK_MODES: readonly NetworkMode[] = ["online", "strict-offline", "institutional"];
 
 export function isNetworkMode(value: unknown): value is NetworkMode {
   return typeof value === "string" && (NETWORK_MODES as readonly string[]).includes(value);
@@ -100,13 +125,17 @@ function isLoopbackHost(hostname: string): boolean {
 /**
  * Whether a request may go out under `policy`. Relative URLs resolve against
  * `base` (the page), so same-origin asset and API paths are always allowed.
+ * In institutional mode a host is judged by its name only (the webview cannot
+ * resolve DNS): a public name that points at a private address is caught by
+ * the sidecar's resolver check and, for link-local/metadata ranges, by the
+ * desktop's Rust guard.
  */
 export function isRequestAllowed(
   url: string | URL,
   policy: NetworkPolicy,
   base: string = typeof location === "undefined" ? "http://localhost/" : location.href,
 ): boolean {
-  if (policy.mode !== "strict-offline") return true;
+  if (policy.mode === "online") return true;
   let parsed: URL;
   try {
     parsed = url instanceof URL ? url : new URL(url, base);
@@ -129,7 +158,9 @@ export function isRequestAllowed(
       pageOrigin = null;
     }
     if (pageOrigin && pageOrigin !== "null" && parsed.origin === pageOrigin) return true;
-    return policy.allowedOrigins.some((origin) => sameOrigin(origin, parsed));
+    if (policy.allowedOrigins.some((origin) => sameOrigin(origin, parsed))) return true;
+    if (policy.mode === "strict-offline") return false;
+    return !isPrivateHostname(parsed.hostname);
   }
   // Unknown schemes (e.g. a plugin's own protocol) are left to the handler.
   return true;
@@ -147,22 +178,27 @@ function sameOrigin(allowed: string, url: URL): boolean {
   }
 }
 
-/** Thrown (or rejected with) when strict offline mode refuses a request. */
+/** Thrown (or rejected with) when the network policy refuses a request. */
 export class NetworkBlockedError extends Error {
   readonly url: string;
-  readonly code = "strict-offline" as const;
+  /** Which policy refused it: `strict-offline` or `institutional`. */
+  readonly code: "strict-offline" | "institutional";
 
-  constructor(url: string, kind: BlockedRequestKind) {
-    super(`Blocked by strict offline mode (${kind}): ${redactForLog(url)}`);
+  constructor(url: string, kind: BlockedRequestKind, mode: NetworkMode = "strict-offline") {
+    const code = mode === "institutional" ? "institutional" : "strict-offline";
+    super(
+      `Blocked by ${code === "institutional" ? "institutional network policy" : "strict offline mode"} (${kind}): ${redactForLog(url)}`,
+    );
     this.name = "NetworkBlockedError";
     this.url = url;
+    this.code = code;
   }
 }
 
 export function isNetworkBlockedError(error: unknown): error is NetworkBlockedError {
-  return (
-    error instanceof NetworkBlockedError || (error as { code?: unknown })?.code === "strict-offline"
-  );
+  if (error instanceof NetworkBlockedError) return true;
+  const code = (error as { code?: unknown })?.code;
+  return code === "strict-offline" || code === "institutional";
 }
 
 function redactForLog(url: string): string {
@@ -195,6 +231,10 @@ export function isStrictOffline(): boolean {
   return currentPolicy.mode === "strict-offline";
 }
 
+export function isInstitutional(): boolean {
+  return currentPolicy.mode === "institutional";
+}
+
 export function subscribeNetworkPolicy(listener: () => void): () => void {
   policyListeners.add(listener);
   return () => {
@@ -207,12 +247,16 @@ export function setNetworkPolicy(next: NetworkPolicy): void {
   if (
     next.mode === currentPolicy.mode &&
     next.source === currentPolicy.source &&
-    next.allowedOrigins.length === currentPolicy.allowedOrigins.length &&
-    next.allowedOrigins.every((origin, index) => origin === currentPolicy.allowedOrigins[index])
+    sameList(next.allowedOrigins, currentPolicy.allowedOrigins) &&
+    sameList(next.remoteDatasetHosts ?? [], currentPolicy.remoteDatasetHosts ?? [])
   ) {
     return;
   }
-  currentPolicy = { ...next, allowedOrigins: [...next.allowedOrigins] };
+  currentPolicy = {
+    ...next,
+    allowedOrigins: [...next.allowedOrigins],
+    remoteDatasetHosts: [...(next.remoteDatasetHosts ?? [])],
+  };
   for (const listener of policyListeners) {
     try {
       listener();
@@ -236,9 +280,13 @@ export function setNetworkPolicyPending(promise: Promise<unknown> | null): void 
     : null;
 }
 
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
 /**
  * Combine the sources: a deployment `network.mode` is authoritative; without
- * one, the user's Settings toggle decides; the allowlist only ever comes from
+ * one, the user's Settings toggle decides; the allowlists only ever come from
  * the deployment.
  */
 export function resolveNetworkPolicy(inputs: {
@@ -246,13 +294,29 @@ export function resolveNetworkPolicy(inputs: {
   settingsStrictOffline?: boolean;
 }): NetworkPolicy {
   const allowedOrigins = normalizeOrigins(inputs.deployment?.allowedOrigins);
+  const remoteDatasetHosts = normalizeHosts(inputs.deployment?.remoteDatasetHosts);
   if (inputs.deployment?.mode) {
-    return { mode: inputs.deployment.mode, allowedOrigins, source: "deployment" };
+    return {
+      mode: inputs.deployment.mode,
+      allowedOrigins,
+      source: "deployment",
+      remoteDatasetHosts,
+    };
   }
   if (inputs.settingsStrictOffline) {
-    return { mode: "strict-offline", allowedOrigins, source: "settings" };
+    return { mode: "strict-offline", allowedOrigins, source: "settings", remoteDatasetHosts };
   }
-  return { mode: "online", allowedOrigins, source: "default" };
+  return { mode: "online", allowedOrigins, source: "default", remoteDatasetHosts };
+}
+
+/** Lower-cased, trimmed, deduplicated host entries; blanks dropped. */
+export function normalizeHosts(values: readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  for (const value of values ?? []) {
+    const host = value.trim().toLowerCase();
+    if (host && !out.includes(host)) out.push(host);
+  }
+  return out;
 }
 
 /** Keep well-formed `scheme://host[:port]` origins only, deduplicated. */
@@ -309,7 +373,7 @@ export function assertNetworkAllowed(url: string | URL, kind: BlockedRequestKind
   if (isRequestAllowed(url, currentPolicy)) return;
   const href = url instanceof URL ? url.href : url;
   recordBlockedRequest(href, kind);
-  throw new NetworkBlockedError(href, kind);
+  throw new NetworkBlockedError(href, kind, currentPolicy.mode);
 }
 
 /** Wrap a fetch-like native transport so it consults the policy first. */
@@ -365,7 +429,7 @@ export function installNetworkPolicyInterceptors(win: InterceptableWindow): () =
       if (isRequestAllowed(href, currentPolicy, base()))
         return originalFetch.call(win, input, init);
       recordBlockedRequest(href, "fetch");
-      return Promise.reject(new NetworkBlockedError(href, "fetch"));
+      return Promise.reject(new NetworkBlockedError(href, "fetch", currentPolicy.mode));
     };
     // A cross-origin request issued before deployment.json has answered waits
     // for it rather than slipping out under the provisional policy.
@@ -392,7 +456,7 @@ export function installNetworkPolicyInterceptors(win: InterceptableWindow): () =
       const href = String(args[1] ?? "");
       if (!isRequestAllowed(href, currentPolicy, base())) {
         recordBlockedRequest(href, "xhr");
-        throw new NetworkBlockedError(href, "xhr");
+        throw new NetworkBlockedError(href, "xhr", currentPolicy.mode);
       }
       return (originalOpen as unknown as (...a: unknown[]) => void).apply(this, args);
     } as typeof Xhr.prototype.open;
@@ -411,7 +475,7 @@ export function installNetworkPolicyInterceptors(win: InterceptableWindow): () =
       const href = url instanceof URL ? url.href : String(url);
       if (!isRequestAllowed(href, currentPolicy, base())) {
         recordBlockedRequest(href, "websocket");
-        throw new NetworkBlockedError(href, "websocket");
+        throw new NetworkBlockedError(href, "websocket", currentPolicy.mode);
       }
       return protocols === undefined ? new Ws(url) : new Ws(url, protocols);
     } as unknown as typeof WebSocket;
@@ -431,7 +495,7 @@ export function installNetworkPolicyInterceptors(win: InterceptableWindow): () =
       const href = url instanceof URL ? url.href : String(url);
       if (!isRequestAllowed(href, currentPolicy, base())) {
         recordBlockedRequest(href, "eventsource");
-        throw new NetworkBlockedError(href, "eventsource");
+        throw new NetworkBlockedError(href, "eventsource", currentPolicy.mode);
       }
       return new Es(url, init);
     } as unknown as typeof EventSource;

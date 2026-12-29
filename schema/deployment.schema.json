@@ -13,7 +13,10 @@
     },
     "idList": {
       "type": "array",
-      "items": { "type": "string", "pattern": "\\S" },
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      },
       "uniqueItems": true
     }
   },
@@ -244,7 +247,9 @@
         "overpassUrl": {
           "type": "string",
           "pattern": "^(?:https://(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)*(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]))(?::(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[0-9]{1,4}))?(?:/[^\\s?#]*)?$",
-          "not": { "pattern": "\\s" },
+          "not": {
+            "pattern": "\\s"
+          },
           "description": "Overpass API interpreter URL the OSM downloader queries instead of the public GeoLibre relay: https:// (plain http:// only on loopback), no credentials, query, or fragment."
         }
       }
@@ -267,13 +272,13 @@
     },
     "network": {
       "type": "object",
-      "description": "Network egress policy (strict offline mode). A mode set here is enforced in the webview, the desktop's native HTTP commands, the service worker and the processing sidecar, and the user cannot override it.",
+      "description": "Network egress policy (strict offline and institutional modes). A mode set here is enforced in the webview, the desktop's native HTTP commands, the service worker and the processing sidecar, and the user cannot override it.",
       "additionalProperties": false,
       "properties": {
         "mode": {
           "type": "string",
-          "enum": ["online", "strict-offline"],
-          "description": "\"strict-offline\" refuses every request that is not same-origin, loopback (localhost, 127.0.0.1, [::1], *.localhost) or in allowedOrigins. Unset leaves the choice to the user's Settings."
+          "enum": ["online", "strict-offline", "institutional"],
+          "description": "\"strict-offline\" refuses every request that is not same-origin, loopback (localhost, 127.0.0.1, [::1], *.localhost) or in allowedOrigins. \"institutional\" allows the public internet only: private, link-local, carrier-grade NAT and cloud-metadata addresses, *.local/*.internal names and single-label names are refused unless their origin is in allowedOrigins, and the sidecar refuses any host that resolves to a non-public address. Unset leaves the choice to the user's Settings."
         },
         "allowedOrigins": {
           "type": "array",
@@ -282,7 +287,16 @@
             "pattern": "^https?://[^/\\s?#@]+$"
           },
           "uniqueItems": true,
-          "description": "Origins (scheme://host[:port], no path) still reachable in strict-offline mode, such as an institutional tile server. No wildcard."
+          "description": "Origins (scheme://host[:port], no path) still reachable in strict-offline mode, and local-network origins still reachable in institutional mode, such as an institutional tile server. No wildcard."
+        },
+        "remoteDatasetHosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$"
+          },
+          "uniqueItems": true,
+          "description": "Hosts the processing sidecar may read remote datasets (/vsicurl/, /vsis3/, https://, s3:// …) from: host, host:port, *.suffix (subdomains only) or * for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path (/vsis3/bucket, s3://bucket) the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled."
         }
       }
     },

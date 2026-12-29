@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import vm from "node:vm";
 import {
   DEFAULT_NETWORK_POLICY,
+  NETWORK_MODES,
   NetworkBlockedError,
   assertNetworkAllowed,
   bridgeNetworkPolicyToServiceWorker,
@@ -9,7 +12,9 @@ import {
   getNetworkPolicy,
   guardNativeFetch,
   installNetworkPolicyInterceptors,
+  isNetworkBlockedError,
   isRequestAllowed,
+  normalizeHosts,
   normalizeOrigins,
   resetNetworkPolicyForTests,
   resolveNetworkPolicy,
@@ -17,6 +22,7 @@ import {
   setNetworkPolicy,
   setNetworkPolicyPending,
   strictOfflineCspContent,
+  subscribeNetworkPolicy,
   type NetworkPolicy,
 } from "../apps/geolibre-desktop/src/lib/network-policy";
 import {
@@ -102,7 +108,12 @@ describe("network policy: resolution", () => {
       deployment: { mode: "online" },
       settingsStrictOffline: true,
     });
-    assert.deepEqual(policy, { mode: "online", allowedOrigins: [], source: "deployment" });
+    assert.deepEqual(policy, {
+      mode: "online",
+      allowedOrigins: [],
+      source: "deployment",
+      remoteDatasetHosts: [],
+    });
   });
 
   it("without a deployment mode the setting decides", () => {
@@ -347,5 +358,224 @@ describe("network policy: enforcement", () => {
       assert.ok(part.includes("https://tiles.example.com"), part);
       assert.ok(part.includes("http://*.localhost"), part);
     }
+  });
+});
+
+// --- institutional mode ------------------------------------------------------------
+
+const INSTITUTIONAL: NetworkPolicy = {
+  mode: "institutional",
+  allowedOrigins: ["http://gis.lan.example.com:8080", "http://192.168.1.10:8080"],
+  source: "deployment",
+  remoteDatasetHosts: ["data.example.com", "*.s3.amazonaws.com"],
+};
+
+describe("network policy: institutional mode", () => {
+  beforeEach(() => resetNetworkPolicyForTests());
+  afterEach(() => resetNetworkPolicyForTests());
+
+  it("allows the public internet, the page, loopback, local schemes and listed origins", () => {
+    for (const url of [
+      "https://tile.openstreetmap.org/1/1/1.png",
+      "https://example.com/wfs?service=WFS",
+      "wss://relay.example.com/socket",
+      "http://127.0.0.1:8765/health",
+      "http://127.0.0.2:9000/x",
+      "http://[::1]:8765/health",
+      "http://mbtiles.localhost/1/2/3",
+      "/deployment.json",
+      `${PAGE}?x=1`,
+      "http://gis.lan.example.com:8080/wms",
+      "ws://gis.lan.example.com:8080/live",
+      "http://192.168.1.10:8080/arcgis/rest", // a listed LAN origin
+      "blob:https://app.example.test/abc",
+      "data:text/plain,hi",
+      "mbtiles://layer/1/2/3",
+    ]) {
+      assert.equal(isRequestAllowed(url, INSTITUTIONAL, PAGE), true, url);
+    }
+  });
+
+  it("refuses private, link-local, metadata, CGNAT, local-name and single-label hosts", () => {
+    for (const url of [
+      "http://10.0.0.5/x",
+      "http://192.168.1.10/arcgis/rest", // the listed origin is :8080; this is another origin
+      "https://192.168.1.10:8080/arcgis/rest",
+      "http://172.16.0.1/x",
+      "http://172.31.255.254/x",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://100.64.0.1/x",
+      "http://0.0.0.0:8765/x",
+      "http://[fe80::1]/x",
+      "http://[fd00::1]/x",
+      "http://[::ffff:10.0.0.1]/x",
+      "http://[2002:0a00:0001::1]/x",
+      "http://printer.local/x",
+      "http://wiki.internal/x",
+      "http://nas.home.arpa/x",
+      "http://gis-server/x",
+      "http://10.0.0.5.nip.io/x",
+      "wss://relay.lan/x",
+    ]) {
+      assert.equal(isRequestAllowed(url, INSTITUTIONAL, PAGE), false, url);
+    }
+    // Strict offline refuses the public internet too; online refuses nothing.
+    assert.equal(isRequestAllowed("http://10.0.0.5/x", STRICT, PAGE), false);
+    assert.equal(isRequestAllowed("https://example.com/x", STRICT, PAGE), false);
+    assert.equal(isRequestAllowed("http://10.0.0.5/x", DEFAULT_NETWORK_POLICY, PAGE), true);
+  });
+
+  it("only the deployment can select institutional mode; dataset hosts are normalised", () => {
+    const policy = resolveNetworkPolicy({
+      deployment: {
+        mode: "institutional",
+        remoteDatasetHosts: [" Data.Example.com ", "*.s3.amazonaws.com", "data.example.com", " "],
+      },
+      settingsStrictOffline: true,
+    });
+    assert.deepEqual(policy, {
+      mode: "institutional",
+      allowedOrigins: [],
+      source: "deployment",
+      remoteDatasetHosts: ["data.example.com", "*.s3.amazonaws.com"],
+    });
+    assert.equal(resolveNetworkPolicy({ settingsStrictOffline: true }).mode, "strict-offline");
+    assert.deepEqual(normalizeHosts(undefined), []);
+    assert.ok(NETWORK_MODES.includes("institutional"));
+  });
+
+  it("a change of dataset hosts alone is a policy change", () => {
+    let changes = 0;
+    const unsubscribe = subscribeNetworkPolicy(() => {
+      changes += 1;
+    });
+    setNetworkPolicy(INSTITUTIONAL);
+    setNetworkPolicy({
+      ...INSTITUTIONAL,
+      remoteDatasetHosts: [...INSTITUTIONAL.remoteDatasetHosts!],
+    });
+    setNetworkPolicy({ ...INSTITUTIONAL, remoteDatasetHosts: ["other.example.com"] });
+    unsubscribe();
+    assert.equal(changes, 2);
+    assert.deepEqual(getNetworkPolicy().remoteDatasetHosts, ["other.example.com"]);
+  });
+
+  it("refusals carry the institutional code and message", async () => {
+    setNetworkPolicy(INSTITUTIONAL);
+    assert.throws(
+      () => assertNetworkAllowed("http://192.168.1.10/arcgis/rest?token=secret", "native"),
+      (error: unknown) =>
+        error instanceof NetworkBlockedError &&
+        error.code === "institutional" &&
+        error.message.includes("institutional network policy") &&
+        !error.message.includes("secret"),
+    );
+    assertNetworkAllowed("https://example.com/x");
+    assertNetworkAllowed("http://gis.lan.example.com:8080/wms");
+    assert.equal(getBlockedRequests().length, 1);
+    assert.equal(getBlockedRequests()[0].host, "192.168.1.10");
+    assert.equal(isNetworkBlockedError({ code: "institutional" }), true);
+    assert.equal(isNetworkBlockedError({ code: "strict-offline" }), true);
+    assert.equal(isNetworkBlockedError(new Error("x")), false);
+
+    const seen: string[] = [];
+    const win = {
+      fetch: async (input: RequestInfo | URL) => {
+        seen.push(String(input));
+        return new Response("ok");
+      },
+      location: { href: PAGE },
+    };
+    const uninstall = installNetworkPolicyInterceptors(win);
+    await assert.rejects(
+      win.fetch("http://169.254.169.254/latest/meta-data/"),
+      (error: unknown) => isNetworkBlockedError(error) && error.code === "institutional",
+    );
+    assert.equal((await win.fetch("https://tile.openstreetmap.org/1/1/1.png")).ok, true);
+    assert.deepEqual(seen, ["https://tile.openstreetmap.org/1/1/1.png"]);
+    uninstall();
+
+    assert.deepEqual(serviceWorkerPolicyMessage(INSTITUTIONAL), {
+      type: "geolibre:network-policy",
+      mode: "institutional",
+      allowedOrigins: ["http://gis.lan.example.com:8080", "http://192.168.1.10:8080"],
+    });
+  });
+
+  it("the service worker script enforces institutional mode for element loads", async () => {
+    const code = readFileSync(
+      new URL("../apps/geolibre-desktop/public/sw-network-policy.js", import.meta.url),
+      "utf8",
+    );
+    const listeners = new Map<string, (event: unknown) => void>();
+    const sandbox = {
+      self: {
+        location: { origin: "https://app.example.test" },
+        addEventListener: (type: string, listener: (event: unknown) => void) =>
+          listeners.set(type, listener),
+      },
+      caches: {
+        open: async () => ({ match: async () => undefined, put: async () => undefined }),
+      },
+      Response,
+      URL,
+      fetch: async () => new Response("network"),
+      console,
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const send = async (mode: string, allowedOrigins: string[]) => {
+      let waited: Promise<unknown> | undefined;
+      listeners.get("message")?.({
+        data: { type: "geolibre:network-policy", mode, allowedOrigins },
+        waitUntil: (promise: Promise<unknown>) => {
+          waited = promise;
+        },
+      });
+      await waited;
+    };
+    const decide = (url: string): Promise<Response> | undefined => {
+      let out: Promise<Response> | undefined;
+      listeners.get("fetch")?.({
+        request: { url },
+        respondWith: (response: Response | Promise<Response>) => {
+          out = Promise.resolve(response);
+        },
+      });
+      return out;
+    };
+
+    await send("institutional", ["http://gis.lan.example.com:8080"]);
+    for (const url of [
+      "https://tile.openstreetmap.org/1/1/1.png",
+      "https://app.example.test/assets/app.js",
+      "http://127.0.0.1:8765/health",
+      "http://gis.lan.example.com:8080/wms",
+      "blob:https://app.example.test/abc",
+    ]) {
+      assert.equal(decide(url), undefined, url);
+    }
+    for (const url of [
+      "http://192.168.1.10/x.png",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://[fe80::1]/x",
+      "http://printer.local/x",
+      "http://gis-server/x",
+      "http://100.64.0.1/x",
+    ]) {
+      const response = await decide(url);
+      assert.ok(response, url);
+      assert.equal(response.status, 503, url);
+      assert.equal(response.headers.get("x-geolibre-network-policy"), "institutional", url);
+    }
+
+    await send("strict-offline", []);
+    const strict = await decide("https://tile.openstreetmap.org/1/1/1.png");
+    assert.equal(strict?.status, 503);
+    assert.equal(strict?.headers.get("x-geolibre-network-policy"), "strict-offline");
+    await send("online", []);
+    assert.equal(decide("http://192.168.1.10/x.png"), undefined);
   });
 });

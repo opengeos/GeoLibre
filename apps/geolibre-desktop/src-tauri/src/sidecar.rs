@@ -56,6 +56,8 @@ const POSTGIS_HOSTS_ENV: &str = "GEOLIBRE_POSTGIS_HOSTS";
 const MSSQL_HOSTS_ENV: &str = "GEOLIBRE_MSSQL_HOSTS";
 /// Sidecar egress policy, read by `geolibre_server.app.network_policy`.
 const NETWORK_MODE_ENV: &str = "GEOLIBRE_NETWORK_MODE";
+/// Hosts the sidecar may read remote datasets from, same module.
+const REMOTE_DATASET_HOSTS_ENV: &str = "GEOLIBRE_REMOTE_DATASET_HOSTS";
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_DESKTOP_DEFAULT: &str = "*";
 // Desktop starts its loopback sidecar for one user, so the default is unrestricted.
@@ -122,6 +124,7 @@ pub(crate) struct SidecarServerInfo {
 pub(crate) async fn start_geolibre_sidecar(
     _app: tauri::AppHandle,
     _network_mode: Option<String>,
+    _remote_dataset_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
 }
@@ -137,26 +140,43 @@ pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), 
 pub(crate) async fn start_geolibre_sidecar(
     app: tauri::AppHandle,
     network_mode: Option<String>,
+    remote_dataset_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
-    // Strict offline mode: the webview's policy travels to
-    // the sidecar as GEOLIBRE_NETWORK_MODE; anything but "strict-offline" is
-    // online. A value already in the environment wins (operator override).
+    // Network policy: the webview's mode travels to
+    // the sidecar as GEOLIBRE_NETWORK_MODE; anything but "strict-offline" or
+    // "institutional" is online. A value already in the environment wins
+    // (operator override).
     let network_mode = env::var(NETWORK_MODE_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| match network_mode.as_deref() {
             Some("strict-offline") => "strict-offline".to_string(),
+            Some("institutional") => "institutional".to_string(),
             _ => "online".to_string(),
+        });
+    // The deployment's remote dataset allowlist, comma-joined for the sidecar;
+    // an empty value means no remote dataset path is accepted.
+    let remote_dataset_hosts = env::var(REMOTE_DATASET_HOSTS_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            remote_dataset_hosts
+                .unwrap_or_default()
+                .iter()
+                .map(|host| host.trim())
+                .filter(|host| !host.is_empty())
+                .collect::<Vec<_>>()
+                .join(",")
         });
     let start_gen = app
         .state::<SidecarServerState>()
         .generation
         .load(std::sync::atomic::Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
-        start_geolibre_sidecar_blocking(app, start_gen, network_mode)
+        start_geolibre_sidecar_blocking(app, start_gen, network_mode, remote_dataset_hosts)
     })
-        .await
-        .map_err(|error| format!("Could not join sidecar startup task: {error}"))?
+    .await
+    .map_err(|error| format!("Could not join sidecar startup task: {error}"))?
 }
 
 // Interpreter for the uv project environments behind the sidecar and Jupyter.
@@ -190,6 +210,7 @@ fn start_geolibre_sidecar_blocking(
     app: tauri::AppHandle,
     start_gen: u64,
     network_mode: String,
+    remote_dataset_hosts: String,
 ) -> Result<SidecarServerInfo, String> {
     let base_url = sidecar_base_url();
     let state = app.state::<SidecarServerState>();
@@ -296,6 +317,7 @@ fn start_geolibre_sidecar_blocking(
         .env(POSTGIS_HOSTS_ENV, &postgis_hosts)
         .env(MSSQL_HOSTS_ENV, &mssql_hosts)
         .env(NETWORK_MODE_ENV, &network_mode)
+        .env(REMOTE_DATASET_HOSTS_ENV, &remote_dataset_hosts)
         .env("GEOLIBRE_MSSQL_DESKTOP_AUTH", "1")
         .env("UV_CACHE_DIR", runtime_dir.join("uv-cache"))
         .env("UV_PYTHON_INSTALL_DIR", runtime_dir.join("uv-python"))

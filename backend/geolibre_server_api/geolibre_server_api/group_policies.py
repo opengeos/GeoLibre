@@ -139,12 +139,23 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
     "geolens": {"url": "geolens"},
     "osm": {"overpassUrl": "overpass"},
     "ai": {"enabled": "bool", "model": "nonblank"},
-    "network": {"mode": "network_mode", "allowedOrigins": "network_origins"},
+    "network": {
+        "mode": "network_mode",
+        "allowedOrigins": "network_origins",
+        "remoteDatasetHosts": "network_hosts",
+    },
     "branding": {"appName": "appname", "welcome": "bool"},
 }
 
-# Network egress modes (strict offline mode); same order as the schema enum.
-NETWORK_MODES = ("online", "strict-offline")
+# Network egress modes (strict offline / institutional); same order as the schema enum.
+NETWORK_MODES = ("online", "strict-offline", "institutional")
+# A remote dataset host entry (network.remoteDatasetHosts): host, host:port, *.suffix or *.
+# Same source as the JSON Schema and deployment-policy.ts; docker/tests checks the drift.
+REMOTE_DATASET_HOST_PATTERN_STR = (
+    r"^(\*|(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$"
+)
+REMOTE_DATASET_HOST_PATTERN = re.compile(REMOTE_DATASET_HOST_PATTERN_STR)
 
 # Section -> {field: value kind} for group deployment policies (server-assigned).
 FIELD_KINDS: dict[str, dict[str, str]] = {
@@ -537,6 +548,22 @@ def validate_deployment_policy(
             out.append(item)
         return out
 
+    def validate_network_hosts(path: str, value: Any) -> list[str]:
+        """Remote dataset hosts: host, host:port, *.suffix or *."""
+        if not isinstance(value, list):
+            fail(path, "must be a list")
+        out: list[str] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str) or not REMOTE_DATASET_HOST_PATTERN.fullmatch(item):
+                fail(
+                    f"{path}[{index}]",
+                    "must be a host name such as data.example.com, *.example.com or *",
+                )
+            if item in out:
+                fail(f"{path}[{index}]", "is a duplicate")
+            out.append(item)
+        return out
+
     def validate_file_access(path: str, value: Any) -> dict[str, list[str]]:
         if not isinstance(value, Mapping):
             fail(path, "must be an object")
@@ -583,6 +610,8 @@ def validate_deployment_policy(
             return value
         if kind == "network_origins":
             return validate_network_origins(path, value)
+        if kind == "network_hosts":
+            return validate_network_hosts(path, value)
         if kind == "appname":
             if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
                 fail(path, "must be a nonblank string")

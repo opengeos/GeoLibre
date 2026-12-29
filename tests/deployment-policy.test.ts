@@ -16,6 +16,7 @@ import {
   loadDeploymentPolicy,
   parseDeploymentPolicy,
   OVERPASS_URL_PATTERN as POLICY_OVERPASS_URL_PATTERN,
+  REMOTE_DATASET_HOST_PATTERN,
   resolveDeploymentPolicy,
 } from "../apps/geolibre-desktop/src/lib/deployment-policy";
 import { OVERPASS_URL_PATTERN } from "../packages/plugins/src/plugins/osm-downloader-api";
