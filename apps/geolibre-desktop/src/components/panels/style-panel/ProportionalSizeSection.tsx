@@ -1,4 +1,10 @@
-import { DEFAULT_LAYER_STYLE, styleValue, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  getLayerFeatureCount,
+  styleValue,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { Label, Select } from "@geolibre/ui";
 import { useTranslation } from "react-i18next";
 import { proportionalSizeBounds } from "../../../lib/vector-style-classification";
@@ -58,7 +64,7 @@ export function ProportionalSizeSection({
 
   /** True when a sample can prove the field lacks a usable numeric range (non-empty). */
   const hasDecisivePropertySample = (property: string): boolean => {
-    if (layer.geojson?.features?.length) return true;
+    if (getLayerFeatureCount(layer) > 0) return true;
     const sample = matchingPropertyValues(property);
     // Empty tile samples are inconclusive — sparse/null viewport values must not
     // disable a field that is numeric elsewhere in the dataset.

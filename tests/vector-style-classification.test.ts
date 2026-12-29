@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { VALUE_ARROW_MAX_VALUE } from "@geolibre/core";
+import { featureCollectionToGeoArrow, VALUE_ARROW_MAX_VALUE } from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
 import {
   createCategorizedStops,
   createGraduatedStops,
   countCategorizedValues,
+  getPropertyValues,
+  isCategoricalProperty,
   MAX_MANUAL_CATEGORIZED_VALUES,
   proportionalSizeBounds,
   valueArrowMaxValue,
@@ -14,12 +17,29 @@ import {
   graduatedSchemeLabelKey,
   MANUAL_CLASSIFICATION_SCHEME,
   normalizeClassificationScheme,
+  normalizeVectorStyleStops,
   regeneratingClassificationScheme,
 } from "../apps/geolibre-desktop/src/components/panels/style-panel/classification-helpers";
 
 const tiledLayer = {};
 
 describe("vector style classification", () => {
+  it("does not count a blank as a category when offering a column", () => {
+    const zones = (values: unknown[]) => ({
+      geojson: { features: values.map((zone) => ({ properties: { zone } })) },
+    });
+    assert.equal(isCategoricalProperty(zones(["A", "  ", ""]), "zone"), false);
+    assert.equal(isCategoricalProperty(zones(["A", "B", " "]), "zone"), true);
+  });
+
+  it("applies one stop per label when a category was typed twice", () => {
+    const stops = ["A", " A", 1, "1", " "].map((value) => ({ value, color: "#2563eb" }));
+    assert.deepEqual(
+      normalizeVectorStyleStops("categorized", stops).map((stop) => stop.value),
+      ["A", 1],
+    );
+  });
+
   it("classifies separately loaded values for a tiled layer", () => {
     const stops = createCategorizedStops(tiledLayer, "Cluster Name", 3, "viridis", "top-values", [
       "South",
@@ -34,6 +54,34 @@ describe("vector style classification", () => {
       stops.map((stop) => stop.value),
       ["Central", "South", "North"],
     );
+  });
+
+  for (const columnar of [true, false]) {
+    it(`reads a GeoArrow batch held in ${columnar ? "columns" : "rows"}`, () => {
+      const wells: FeatureCollection = {
+        type: "FeatureCollection",
+        features: [{ depth: 12 }, { depth: null }, {}, { depth: 80 }].map((properties, index) => ({
+          type: "Feature",
+          properties,
+          geometry: { type: "Point", coordinates: [index, 0] },
+        })),
+      };
+      const geoarrow = featureCollectionToGeoArrow(wells, { columnar });
+      assert.ok(geoarrow);
+      assert.equal(Boolean(geoarrow.columns), columnar);
+      assert.deepEqual(getPropertyValues({ geoarrow }, "depth"), [12, 80]);
+      assert.deepEqual(getPropertyValues({ geoarrow }, "no such field"), []);
+      assert.deepEqual(proportionalSizeBounds({ geoarrow }, "depth"), { min: 12, max: 80 });
+    });
+  }
+
+  it("keeps the top categories of a column with more values than classes", () => {
+    const values = ["b", "a", "c", "c", "A", "d", "b", "e"];
+    const top = (scheme: string) =>
+      createCategorizedStops({}, "zone", 4, "viridis", scheme, values).map(({ value }) => value);
+    assert.deepEqual(top("top-values"), ["b", "c", "a", "A"]);
+    assert.deepEqual(top("alphabetical"), ["a", "A", "b", "c"]);
+    assert.deepEqual(top("first-values"), ["b", "a", "c", "A"]);
   });
 
   it("handles more values than function argument limits allow", () => {
@@ -92,8 +140,17 @@ describe("vector style classification", () => {
     );
   });
 
-  it("counts distinct categorized values by scalar type", () => {
-    assert.equal(countCategorizedValues(["1", 1, "1", null, Number.NaN, {}]), 2);
+  it("counts categorized values by the label they render with", () => {
+    assert.equal(countCategorizedValues(["1", 1, " 1", "2", " ", null, Number.NaN, {}]), 2);
+  });
+
+  it("does not spend a class on a blank or on a value that reads the same", () => {
+    const values = ["A", " A", " ", "B", "C", "D", "E"];
+    const stops = createCategorizedStops({}, "zone", 5, "viridis", "first-values", values);
+    assert.deepEqual(
+      stops.map((stop) => stop.value),
+      ["A", "B", "C", "D", "E"],
+    );
   });
 
   it("creates more than twelve categorized stops when all values are requested", () => {

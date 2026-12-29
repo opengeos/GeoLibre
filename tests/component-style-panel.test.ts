@@ -492,6 +492,77 @@ describe("StylePanel", () => {
     assert.ok(hintId && !/\s/.test(hintId), `expected one id, got ${hintId}`);
   });
 
+  // Each case lists what the same towns give when their features are in the store.
+  const classifiedTowns: { mode: string; property: string; stops: unknown[] }[] = [
+    { mode: "graduated", property: "Total residents", stops: [100, 135, 170, 205, 240] },
+    { mode: "categorized", property: "district", stops: ["North", "South", "East"] },
+  ];
+  for (const { mode, property, stops } of classifiedTowns) {
+    for (const kept of ["in the store", "out of the store"]) {
+      it(`applies ${mode} classes to a layer that keeps its features ${kept}`, () => {
+        const collection = towns(27);
+        const districts = ["North", "South", "East"];
+        collection.features.forEach((feature, index) => {
+          feature.properties = { ...feature.properties, district: districts[index % 3] };
+        });
+        // One blank in each column: it belongs to no class.
+        collection.features[26].properties = { name: "Unknown" };
+        if (kept === "in the store") {
+          useAppStore.setState({
+            layers: [geojsonLayer({ id: "towns", name: "Towns", geojson: collection })],
+            selectedLayerId: "towns",
+          });
+        } else {
+          selectOutOfStoreLayer(collection);
+        }
+        renderStylePanel();
+
+        fireEvent.change(screen.getByLabelText("Style type"), { target: { value: mode } });
+        fireEvent.change(screen.getByLabelText("Attribute"), { target: { value: property } });
+        fireEvent.click(screen.getByRole("button", { name: "Apply style type" }));
+
+        const applied = style("towns");
+        assert.equal(applied.vectorStyleMode, mode);
+        assert.equal(applied.vectorStyleProperty, property);
+        assert.deepEqual(
+          applied.vectorStyleStops.map((stop) => stop.value),
+          stops,
+        );
+      });
+    }
+  }
+
+  it("gives one category to values that read the same", () => {
+    // MapLibre rejects a color expression that lists a label twice.
+    const collection = towns(4);
+    ["A", "B", " A", "A"].forEach((zone, index) => {
+      collection.features[index].properties = { zone };
+    });
+    selectOutOfStoreLayer(collection);
+    renderStylePanel();
+
+    fireEvent.change(screen.getByLabelText("Style type"), { target: { value: "categorized" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply style type" }));
+    assert.deepEqual(
+      style("towns").vectorStyleStops.map((stop) => stop.value),
+      ["A", "B"],
+    );
+  });
+
+  it("sizes points by a value on a layer that keeps its features out of the store", () => {
+    selectOutOfStoreLayer();
+    renderStylePanel();
+
+    fireEvent.click(screen.getByLabelText("Size by value"));
+    fireEvent.change(screen.getByLabelText("Size field"), { target: { value: "Total residents" } });
+    assert.equal(style("towns").proportionalSizeMinValue, 100);
+    assert.equal(style("towns").proportionalSizeMaxValue, 114);
+
+    // The names are all there to read, so the panel can say they are no numbers.
+    fireEvent.change(screen.getByLabelText("Size field"), { target: { value: "name" } });
+    assert.equal(style("towns").proportionalSizeProperty, "");
+  });
+
   it("offers a row-oriented batch's fields to the popup designer", () => {
     // A batch carried on the layer itself, its attributes still row objects.
     const batch = featureCollectionToGeoArrow(towns());
