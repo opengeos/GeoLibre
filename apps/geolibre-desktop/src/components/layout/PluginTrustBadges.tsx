@@ -23,8 +23,7 @@ const TRUST_KEY: Record<PluginTrustLevel, "firstParty" | "registryReviewed" | "l
 };
 
 /**
- * Trust level and runtime badges for one external plugin (GeoStudio GS-013,
- * SEC-01): where the code came from and what vouches for it, and whether it
+ * Trust level and runtime badges for one external plugin: where the code came from and what vouches for it, and whether it
  * runs in the host or inside the capability sandbox, with the capabilities it
  * was granted in the tooltip.
  */

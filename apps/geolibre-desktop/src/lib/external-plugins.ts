@@ -139,8 +139,7 @@ export interface ExternalPluginLoadResult {
 // plugins until the app restarts.
 const externallyLoadedPluginSources = new Map<string, string>();
 
-// Trust level and runtime of every loaded external plugin, by id (GeoStudio
-// GS-013, SEC-01). Replaced as a whole on each change so React external-store
+// Trust level and runtime of every loaded external plugin, by id. Replaced as a whole on each change so React external-store
 // subscribers see a new snapshot.
 let externalPluginTrustRecords: ReadonlyMap<string, PluginTrustRecord> = new Map();
 const externalPluginTrustListeners = new Set<() => void>();
@@ -763,7 +762,7 @@ async function importExternalPlugin(
   // Plugins call `importLayerStyle` synchronously, so its readers load before their code runs.
   await loadPluginStyleReader();
   // Class the bundle by what vouches for it and let deployment policy force an
-  // untrusted host-runtime manifest into the sandbox (GS-013, SEC-01). The
+  // untrusted host-runtime manifest into the sandbox. The
   // record is what Manage Plugins shows as trust and runtime badges.
   const trustRecord = buildPluginTrustRecord(bundle.manifest, trust, trust.policy);
   const runtimeMode = trustRecord.runtime;
@@ -1376,7 +1375,7 @@ export function reloadExternalUrlPlugin(
     expectedVersion?: string;
     /** Registry-announced bundle hash; a download that differs is refused. */
     expectedHash?: string;
-    /** The registry entry carries `trustedHost: true` (GS-013). */
+    /** The registry entry carries `trustedHost: true`. */
     trustedHost?: boolean;
   } = {},
 ): Promise<GeoLibrePlugin> {
@@ -1417,7 +1416,7 @@ async function reloadExternalUrlPluginUncoalesced(
     expectedVersion?: string;
     /** Registry-announced bundle hash; a download that differs is refused. */
     expectedHash?: string;
-    /** The registry entry carries `trustedHost: true` (GS-013). */
+    /** The registry entry carries `trustedHost: true`. */
     trustedHost?: boolean;
   },
 ): Promise<GeoLibrePlugin> {

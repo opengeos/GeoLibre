@@ -1,4 +1,4 @@
-// GS-013 / SEC-01: plugin trust levels and the sandbox policy they imply.
+// Plugin trust levels and the sandbox policy they imply.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {

@@ -68,7 +68,7 @@ export interface PluginsPolicy {
    * Force external plugins that nothing vouches for (zip, directory, hand-typed
    * manifest URL, registry entries without `trustedHost`) into the capability
    * sandbox with no capabilities, whatever runtime their manifest asks for
-   * (GeoStudio SEC-01). Default false; bundled drop-ins are never affected.
+   * Default false; bundled drop-ins are never affected.
    */
   requireSandboxForUntrusted?: boolean;
 }

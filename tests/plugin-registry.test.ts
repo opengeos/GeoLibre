@@ -116,7 +116,7 @@ describe("fetchPluginRegistryShared", () => {
     assert.match(warnings[0], /"uppercase"/);
   });
 
-  it("keeps trustedHost only when it is exactly true (GS-013)", async () => {
+  it("keeps trustedHost only when it is exactly true", async () => {
     const entry = (id: string, trustedHost: unknown) => ({
       id,
       name: id,

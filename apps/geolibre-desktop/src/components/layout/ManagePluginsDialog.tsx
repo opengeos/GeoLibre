@@ -252,7 +252,7 @@ export function ManagePluginsDialog({
     getExternalPluginHeldBack,
   );
 
-  // Trust level and runtime of each loaded external plugin (GS-013, SEC-01).
+  // Trust level and runtime of each loaded external plugin.
   const trustRecords = useSyncExternalStore(
     subscribeToExternalPluginTrust,
     getExternalPluginTrustRecords,

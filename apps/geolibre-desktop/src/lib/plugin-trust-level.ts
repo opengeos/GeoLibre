@@ -1,4 +1,4 @@
-// Plugin trust levels and the sandbox policy they imply (GeoStudio GS-013, SEC-01).
+// Plugin trust levels and the sandbox policy they imply.
 //
 // Every external plugin that loads is classed by where its code came from and
 // what vouches for it, and the class decides whether the deployment may force
@@ -45,8 +45,8 @@ export interface PluginSandboxDecisionInput extends PluginTrustInput {
 /**
  * Whether deployment policy forces this plugin into the sandbox whatever its
  * manifest asks for. `plugins.requireSandboxForUntrusted` is off unless set:
- * upstream plugins written for the host runtime keep working by default, and a
- * GeoStudio deployment turns the default-deny on (`PLUGIN_ARCHITECTURE.md` §5).
+ * plugins written for the host runtime keep working by default, and a
+ * locked-down deployment turns the default-deny on.
  */
 export function sandboxForcedByPolicy(
   input: PluginSandboxDecisionInput,

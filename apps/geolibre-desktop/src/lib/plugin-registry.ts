@@ -66,7 +66,7 @@ export interface PluginRegistryEntry {
   publisherSignature: "verified" | "invalid" | "unknown-key" | "unsupported" | "none";
   /**
    * The registry vouches for this plugin running in the host runtime even when
-   * `plugins.requireSandboxForUntrusted` is on (GeoStudio SEC-01). Only `true`
+   * `plugins.requireSandboxForUntrusted` is on. Only `true`
    * is kept; it has no effect on a plugin whose manifest asks for a sandbox.
    */
   trustedHost?: true;

@@ -1147,7 +1147,7 @@ const NO_REGISTRY_URLS: RegistryUrlClassification = { registry: [], reviewed: []
  * no-sideload policy, reclassify them against the current registry rather than
  * treating a past user trust decision as deployment approval; under
  * `requireSandboxForUntrusted` the same lookup tells registry-reviewed plugins
- * from hand-typed URLs (GS-013). Bundled URLs need no registry lookup; a failed
+ * from hand-typed URLs. Bundled URLs need no registry lookup; a failed
  * lookup leaves all other URLs unapproved (and, under the sandbox policy,
  * sandboxed).
  */

@@ -1,4 +1,4 @@
-// GS-013 / SEC-01 (TC-M1-12): the external plugin loader classes every plugin
+// The external plugin loader classes every plugin
 // it imports, applies `plugins.requireSandboxForUntrusted`, and keeps the
 // trust/runtime record Manage Plugins shows as badges.
 import assert from "node:assert/strict";
@@ -84,7 +84,7 @@ function installBrowserShims(): void {
 
 const ENFORCED = { version: 1 as const, plugins: { requireSandboxForUntrusted: true } };
 
-describe("external plugin trust records (GS-013)", () => {
+describe("external plugin trust records", () => {
   let externalPlugins: ExternalPlugins;
   let PluginManagerCtor: typeof PluginManager;
   let manager: PluginManager;
@@ -189,7 +189,7 @@ describe("external plugin trust records (GS-013)", () => {
     assert.equal(record?.sandboxForced, true);
   });
 
-  it("records a self-sandboxing manifest with its requested capabilities (TC-M1-12)", async () => {
+  it("records a self-sandboxing manifest with its requested capabilities", async () => {
     served = hostBundle({ runtime: "worker", permissions: { capabilities: ["mapRead", "ui"] } });
     const result = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
       policy: null,

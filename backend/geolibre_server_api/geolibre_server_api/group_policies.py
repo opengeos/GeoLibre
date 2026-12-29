@@ -135,6 +135,7 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
         "publisherKeys": "signing_keys",
         "requireBundleHash": "bool",
         "requirePublisherSignature": "bool",
+        "requireSandboxForUntrusted": "bool",
     },
     "services": {"builtins": "bool", "catalog": "catalog"},
     "layerLibrary": {"url": "nonblank"},

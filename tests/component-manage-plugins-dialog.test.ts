@@ -230,7 +230,7 @@ describe("ManagePluginsDialog", () => {
     assert.deepEqual(manifestUrls(), ["https://plugins.example.com/pinned/plugin.json"]);
   });
 
-  it("shows trust and runtime badges for a loaded plugin and the predicted trust level before install (TC-M1-12)", async () => {
+  it("shows trust and runtime badges for a loaded plugin and the predicted trust level before install", async () => {
     const { recordExternalPluginTrust, forgetExternalPluginTrust } =
       await import("../apps/geolibre-desktop/src/lib/external-plugins");
     const state = useDesktopSettingsStore.getState();
