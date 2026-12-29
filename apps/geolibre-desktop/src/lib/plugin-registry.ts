@@ -7,7 +7,12 @@
 import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geolibre/core";
 import { MAX_PLUGIN_API_VERSION_LENGTH } from "@geolibre/plugins/runtime";
 import { getDeploymentPolicy } from "./deployment-env";
-import { isValidPluginBundleHash, pinPluginBundle } from "./plugin-integrity";
+import {
+  getPluginBundlePin,
+  isLegacyPluginBundleHash,
+  isValidPluginBundleHash,
+  pinPluginBundle,
+} from "./plugin-integrity";
 import { readBodyBytesWithCap } from "./capped-body";
 
 /** A single curated plugin in the marketplace registry. */
@@ -276,7 +281,11 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  */
 export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
   if (entry.bundleSha256) {
-    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, true);
+    // A URL that still has a v2 pin was reviewed whole, manifest included: its
+    // next load is no first load, and keeps the check on what v1 leaves out.
+    const pinned = getPluginBundlePin(entry.manifestUrl);
+    const firstLoad = pinned === null || isLegacyPluginBundleHash(pinned);
+    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, firstLoad);
   }
 }
 

@@ -147,8 +147,9 @@ interface PinRecord {
   /** Optional plugin id recorded with the pin (for example from a registry install). */
   pluginId?: string;
   /**
-   * Set on a pin written by a registry install and dropped once its bundle has
-   * loaded: the user has just accepted this entry, so nothing it declares is new.
+   * Set on the pin a registry install writes for a URL with no reviewed v2 pin,
+   * and dropped once its bundle has loaded. The user accepted this entry, and
+   * there is no earlier manifest declaration it could differ from.
    */
   awaitingFirstLoad?: true;
 }
@@ -312,8 +313,13 @@ export async function verifyPluginBundleIntegrity(
     // registry install pins the entry's announced version before the manifest
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
-    if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
+    if (pin.awaitingFirstLoad || (version !== undefined && pin.version !== version)) {
+      pinPluginBundle(
+        url,
+        currentHash,
+        version ?? pin.version,
+        bundle.manifest?.id ?? pin.pluginId,
+      );
     }
     return { status: "unchanged" };
   }
