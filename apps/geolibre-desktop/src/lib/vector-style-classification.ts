@@ -72,25 +72,31 @@ export function clampClassCount(value: number, min: number, max = 12): number {
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-/** Return the stable identity of a scalar that can be used as a categorized stop. */
-function categorizedValueKey(value: unknown): string | null {
-  if (typeof value === "string") return `string:${value}`;
-  if (typeof value === "number" && Number.isFinite(value)) return `number:${String(value)}`;
-  return null;
+/**
+ * The label a scalar gets as a categorized stop, or null when it cannot be one.
+ * The renderer matches categories by trimmed label (see vectorColorExpression in
+ * packages/core/src/vector-color.ts) and MapLibre rejects a repeated label, so
+ * `"A"` and `" A"`, or `1` and `"1"`, are one category.
+ */
+function categorizedValueLabel(value: unknown): string | null {
+  if (typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) {
+    return null;
+  }
+  return String(value).trim() || null;
 }
 
 /**
- * Count distinct scalar values that can be used as categorized stops, stopping
- * once there are more than `limit`.
+ * Count the categories {@link createCategorizedStops} can build from the values,
+ * stopping once there are more than `limit`.
  */
 export function countCategorizedValues(values: unknown[], limit = Infinity): number {
-  const keys = new Set<string>();
+  const labels = new Set<string>();
   for (const value of values) {
-    const key = categorizedValueKey(value);
-    if (key !== null) keys.add(key);
-    if (keys.size > limit) break;
+    const label = categorizedValueLabel(value);
+    if (label !== null) labels.add(label);
+    if (labels.size > limit) break;
   }
-  return keys.size;
+  return labels.size;
 }
 
 /** Convert a scalar numeric property value without coercing blanks or non-scalars. */
@@ -192,13 +198,13 @@ export function createCategorizedStops(
     }
   >();
   for (const value of propertyValues ?? getPropertyValues(layer, property)) {
-    const key = categorizedValueKey(value);
-    if (key === null) continue;
-    const category = categories.get(key);
+    const label = categorizedValueLabel(value);
+    if (label === null) continue;
+    const category = categories.get(label);
     if (category) {
       category.count += 1;
     } else {
-      categories.set(key, {
+      categories.set(label, {
         value: value as string | number,
         count: 1,
         firstSeen: categories.size,
@@ -335,17 +341,15 @@ export const MAX_CATEGORICAL_VALUES = 12;
  * distinct values — enough to distinguish, few enough to read as a legend.
  */
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
-  // Count the stops createCategorizedStops would build (strings and finite
-  // numbers, typed), and the labels the renderer's `match` expression gives
-  // them (trimmed strings: see vectorColorExpression in
-  // packages/core/src/vector-color.ts). When two stops share a label (`1` and `"1"`, or
-  // `"A"` and `" A"`), the expression would carry a duplicate label, which
-  // MapLibre rejects, so such a column is not categorical.
-  const values = getPropertyValues(layer, property).filter(
-    (value) => typeof value === "string" || Number.isFinite(value),
-  );
-  const stopCount = countCategorizedValues(values, MAX_CATEGORICAL_VALUES);
-  if (stopCount < 2 || stopCount > MAX_CATEGORICAL_VALUES) return false;
-  const labelCount = new Set(values.map((value) => String(value).trim())).size;
-  return stopCount === labelCount;
+  // Compare the distinct values (typed) with the labels the renderer gives them.
+  // Where two values share a label (`1` and `"1"`, or `"A"` and `" A"`), the
+  // stops cannot color every row, so such a column is not offered.
+  const distinct = new Set<unknown>();
+  for (const value of getPropertyValues(layer, property)) {
+    if (typeof value !== "string" && !Number.isFinite(value)) continue;
+    distinct.add(value);
+    if (distinct.size > MAX_CATEGORICAL_VALUES) return false;
+  }
+  if (distinct.size < 2) return false;
+  return new Set(Array.from(distinct, (value) => String(value).trim())).size === distinct.size;
 }

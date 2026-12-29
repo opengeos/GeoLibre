@@ -122,8 +122,17 @@ describe("vector style classification", () => {
     );
   });
 
-  it("counts distinct categorized values by scalar type", () => {
-    assert.equal(countCategorizedValues(["1", 1, "1", null, Number.NaN, {}]), 2);
+  it("counts categorized values by the label they render with", () => {
+    assert.equal(countCategorizedValues(["1", 1, " 1", "2", " ", null, Number.NaN, {}]), 2);
+  });
+
+  it("does not spend a class on a blank or on a value that reads the same", () => {
+    const values = ["A", " A", " ", "B", "C", "D", "E"];
+    const stops = createCategorizedStops({}, "zone", 5, "viridis", "first-values", values);
+    assert.deepEqual(
+      stops.map((stop) => stop.value),
+      ["A", "B", "C", "D", "E"],
+    );
   });
 
   it("creates more than twelve categorized stops when all values are requested", () => {
