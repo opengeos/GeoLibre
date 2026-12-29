@@ -5,12 +5,13 @@ import { BROWSER_PANEL_ID } from "../../hooks/useRegisterBrowserPanel";
 import { COMMENTS_PANEL_ID } from "../../hooks/useRegisterCommentsPanel";
 import type { LayoutOptions } from "../../hooks/useLayoutOptions";
 import { OBIA_PANEL_ID } from "../../lib/obia/obia-panel";
-import { CommentsPanel } from "../comments/CommentsPanel";
-import { BrowserPanel } from "../panels/BrowserPanel";
+import type { CommentsPanel as CommentsPanelComponent } from "../comments/CommentsPanel";
+import type { BrowserPanel as BrowserPanelComponent } from "../panels/BrowserPanel";
 import { ObiaWorkbenchPanel } from "./desktopShellLazyPanels";
+import { BrowserPanel, CommentsPanel } from "./toolbar/LazyDialogs";
 
-type BrowserPanelProps = ComponentProps<typeof BrowserPanel>;
-type CommentsPanelProps = ComponentProps<typeof CommentsPanel>;
+type BrowserPanelProps = ComponentProps<typeof BrowserPanelComponent>;
+type CommentsPanelProps = ComponentProps<typeof CommentsPanelComponent>;
 
 interface RightDockPortalsProps {
   activePanelId: string | null;
@@ -27,7 +28,7 @@ interface RightDockPortalsProps {
  * Analysis). Each body is portalled into its own dedicated content host, which
  * the dock slots relocate between positions, so the panel shares the app's
  * React context while the shell owns its dock chrome. Only the active panel is
- * rendered.
+ * rendered, and its code loads then, which keeps it out of the first view.
  */
 export function RightDockPortals({
   activePanelId,
@@ -40,13 +41,17 @@ export function RightDockPortals({
   if (layoutOptions.panelsHidden) return null;
   if (activePanelId === BROWSER_PANEL_ID && !layoutOptions.viewer) {
     return createPortal(
-      <BrowserPanel mapControllerRef={mapControllerRef} {...browser} />,
+      <Suspense fallback={null}>
+        <BrowserPanel mapControllerRef={mapControllerRef} {...browser} />
+      </Suspense>,
       hosts.browser,
     );
   }
   if (activePanelId === COMMENTS_PANEL_ID) {
     return createPortal(
-      <CommentsPanel mapControllerRef={mapControllerRef} {...comments} />,
+      <Suspense fallback={null}>
+        <CommentsPanel mapControllerRef={mapControllerRef} {...comments} />
+      </Suspense>,
       hosts.comments,
     );
   }

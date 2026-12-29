@@ -93,6 +93,7 @@ import {
 } from "@geolibre/plugins/effects-settings";
 import { registerSentinel2CompositeProtocol } from "@geolibre/plugins/sentinel2-composite";
 import { registerStacRenderProtocol } from "@geolibre/plugins/stac-render";
+import { getControlMap } from "@geolibre/plugins/style-map";
 import { registerJaxaEarthProtocol } from "@geolibre/plugins/jaxa-earth-api";
 import {
   getGeometryEditTargetLayerId,
@@ -764,6 +765,34 @@ export function listPluginArchivesFromFile(): Promise<InstalledWebPlugin[]> {
   return isTauriRuntime() ? listInstalledDesktopPlugins() : listInstalledWebPlugins();
 }
 
+/**
+ * The `projectLoadCount` and the map (null if there was none yet) at which
+ * `toggle` started each activation. The key is the promise `pendingActivation`
+ * returns, which a plugin loses when it is switched off again.
+ */
+const toggledActivations = new WeakMap<Promise<boolean>, { project: number; map: unknown }>();
+
+/**
+ * The plugins the user switched on in the open project that are still loading.
+ * The project does not list them yet, because `toggle` saves a choice only once
+ * the plugin has mounted, so a restore in the meantime has to be told to keep
+ * them. One whose map was replaced is left out: it may have started on the old
+ * map.
+ *
+ * @param appApi - The app API of the primary map engine.
+ * @returns The ids of those plugins.
+ */
+export function loadingPluginChoices(appApi: ReturnType<typeof createAppAPI>): string[] {
+  const { projectLoadCount } = useAppStore.getState();
+  const map = getControlMap(appApi);
+  return manager.list().flatMap(({ id }) => {
+    const pending = manager.pendingActivation(id);
+    const choice = pending && toggledActivations.get(pending);
+    if (choice?.project !== projectLoadCount) return [];
+    return choice.map === null || choice.map === map ? [id] : [];
+  });
+}
+
 export function usePluginRegistry() {
   const effectsPreviewApp = useRef<ReturnType<typeof createAppAPI> | null>(null);
   useSyncExternalStore(
@@ -801,11 +830,16 @@ export function usePluginRegistry() {
         manager.toggle(id, appApi);
         const pending = manager.pendingActivation(id);
         if (pending) {
+          const project = useAppStore.getState().projectLoadCount;
+          toggledActivations.set(pending, { project, map: getControlMap(appApi) });
           // Wait for the actual mount before changing the layout or saving its
-          // settings. A failed or cancelled lazy import leaves the grid intact.
+          // settings. A failed or cancelled lazy import leaves the grid intact,
+          // and a project opened in the meantime does not get the choice.
           void pending
             .then((activated) => {
-              if (activated) persistSettledToggle();
+              if (activated && useAppStore.getState().projectLoadCount === project) {
+                persistSettledToggle();
+              }
             })
             .catch((error: unknown) => reportPluginError(id, "toggle", error));
           return;
