@@ -184,8 +184,12 @@ export function usePluginStateRestore({
     if (!externalPluginsReady || !mapReadyGeneration || !engine) return;
     const appAPI = createAppAPI(mapControllerRef);
     const pluginManager = getPluginManager();
+    const sameEngine = restoredPluginEngine.current === engine;
+    // A basemap change reports the same map ready again: not a project load.
+    const styleReloaded = sameEngine && restoredPluginGeneration.current === projectGeneration;
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
-      mapReplaced: restoredPluginEngine.current !== null && restoredPluginEngine.current !== engine,
+      mapReplaced: restoredPluginEngine.current !== null && !sameEngine,
+      styleReloaded,
       keepLoading: loadingPluginChoices(appAPI),
     });
     // MapController.init mounts the on-map layer control by default, so hide it
@@ -229,7 +233,10 @@ export function usePluginStateRestore({
     // stay off the startup path (leaving Cesium's native default sky untouched).
     if (!pluginManager.isDisabled(EFFECTS_PLUGIN_ID)) {
       const effectsPlugin = pluginManager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
-      if (useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined)
+      if (
+        !(styleReloaded && pluginManager.isActive(EFFECTS_PLUGIN_ID)) &&
+        useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined
+      )
         effectsPlugin?.applyProjectState?.(appAPI, undefined);
       // Even an inactive effects plugin must turn off Cesium's default sky.
       // Prepare the current project scope before reattaching either engine.
