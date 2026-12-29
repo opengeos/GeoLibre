@@ -189,6 +189,7 @@ function parseFeature(
 ): Feature<Geometry | null> {
   const properties: Record<string, unknown> = {};
   let geometry: Geometry | null = null;
+  let nestedGeometry: Element | null = null;
 
   for (const child of childElements(element)) {
     const name = localName(child);
@@ -201,7 +202,14 @@ function parseFeature(
       if (!geometry) geometry = parseGeometry(geometryElement, defaultSrsName, resolve);
       continue;
     }
+    if (!geometry) nestedGeometry ??= findNestedGeometry(child);
     properties[name] = propertyValue(child);
+  }
+  // INSPIRE puts the geometry of an address or a building into an object of its
+  // own (position / GeographicPosition / geometry / Point). A geometry of the
+  // feature itself goes first: a nested one can be that of a related feature.
+  if (!geometry && nestedGeometry) {
+    geometry = parseGeometry(nestedGeometry, defaultSrsName, resolve);
   }
 
   // A feature with no (or an empty) geometry keeps a null geometry, as GeoJSON
@@ -219,11 +227,33 @@ function featureId(element: Element): string | undefined {
   return attributeByLocalName(element, "id") || element.getAttribute("fid") || undefined;
 }
 
+// The first geometry at any depth below a property.
+function findNestedGeometry(element: Element): Element | null {
+  for (const child of childElements(element)) {
+    if (localName(child) === "boundedBy") continue;
+    const geometry = isNestedGeometry(child) ? child : findNestedGeometry(child);
+    if (geometry) return geometry;
+  }
+  return null;
+}
+
+// The text of an element and of the values nested in it, without the
+// coordinates of a nested geometry.
+function nestedText(element: Element): string {
+  return Array.from(element.childNodes)
+    .map((node) => {
+      if (node.nodeType === 1)
+        return isNestedGeometry(node as Element) ? " " : ` ${nestedText(node as Element)} `;
+      return node.nodeType === 3 || node.nodeType === 4 ? node.nodeValue : "";
+    })
+    .join("");
+}
+
 function propertyValue(element: Element): unknown {
   if (attributeByLocalName(element, "nil") === "true") return null;
   const href = attributeByLocalName(element, "href");
   const children = childElements(element);
-  const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+  const text = nestedText(element).replace(/\s+/g, " ").trim();
   if (children.length === 0 && !text && href) return href;
   // Complex (nested) properties flatten to their text; a map style or the
   // attribute table can only use scalars anyway. Typing happens per column
@@ -621,4 +651,9 @@ function isGmlNamespace(element: Element): boolean {
 
 function isGeometryElement(element: Element): boolean {
   return GEOMETRY_NAMES.has(localName(element));
+}
+
+// Deeper in a feature, `Surface` or `Point` can also be the name of an attribute.
+function isNestedGeometry(element: Element): boolean {
+  return isGeometryElement(element) && isGmlNamespace(element);
 }
