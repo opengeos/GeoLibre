@@ -53,7 +53,10 @@ describe("project format migration chain", () => {
     assert.equal(project.layers[1].style.strokeWidth, 2);
     // The wells layer keeps its own inline style untouched.
     // (`circleColor` is a 0.1.0-era key the parser keeps but the typed style no longer names.)
-    assert.equal((project.layers[0].style as Record<string, unknown>).circleColor, "#1d4ed8");
+    assert.equal(
+      (project.layers[0].style as unknown as Record<string, unknown>).circleColor,
+      "#1d4ed8",
+    );
     assert.equal(project.metadata.author, "fixture", "other metadata is kept");
   });
 
