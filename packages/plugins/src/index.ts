@@ -23,6 +23,18 @@ export {
   type BasemapControlLabels,
 } from "./plugins/maplibre-basemap-control";
 export {
+  applyBasemapCatalogPolicy,
+  BASEMAP_POLICY_OVERLAY,
+  describeBasemapPolicy,
+  getBasemapCatalogPolicyInputs,
+  resolveBasemapPolicy,
+  setBasemapCatalogPolicyInputs,
+  withoutKeylessGoogleTiles,
+  type BasemapCatalogPolicyInputs,
+  type BasemapPolicyOverlay,
+  type BasemapPolicyRecord,
+} from "./plugins/basemap-catalog-policy";
+export {
   addArcGISLayer,
   arcGISAttributeConstraints,
   isArcGISWritableLayer,

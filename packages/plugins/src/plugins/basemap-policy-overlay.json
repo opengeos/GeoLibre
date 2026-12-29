@@ -1,0 +1,405 @@
+{
+  "$schema": "../../../../schema/basemap-policy-overlay.schema.json",
+  "version": 1,
+  "updated": "2026-12-27",
+  "upstream": {
+    "package": "maplibre-gl-basemap-control",
+    "version": "0.15.0",
+    "entries": 142
+  },
+  "providers": {
+    "openstreetmap": {
+      "termsUrl": "https://operations.osmfoundation.org/policies/tiles/",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "deprecated",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "OSMF Tile Usage Policy: attribution required, no bulk download, heavy use prohibited. Prefer OpenFreeMap/Protomaps vector tiles; kept for low-volume manual use only."
+    },
+    "google": {
+      "termsUrl": "https://cloud.google.com/maps-platform/terms",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_GOOGLE_MAPS_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Map Tiles API (2D tiles, session token) only. The undocumented keyless mt1.google.com fallback is removed by basemaps.keylessGoogle=false. Google attribution and logo rules apply."
+    },
+    "amazon": {
+      "termsUrl": "https://aws.amazon.com/service-terms/",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_AMAZON_LOCATION_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Amazon Location Service maps; region from VITE_AMAZON_LOCATION_AWS_REGION."
+    },
+    "mapbox": {
+      "termsUrl": "https://www.mapbox.com/legal/tos",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_MAPBOX_ACCESS_TOKEN",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Mapbox styles and traffic; caching beyond the SDK's own is not permitted."
+    },
+    "maptiler": {
+      "termsUrl": "https://www.maptiler.com/terms/",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "credentials:maptiler",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Key entered in the Basemaps panel (API keys view)."
+    },
+    "carto": {
+      "termsUrl": "https://carto.com/legal/",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "credentials:carto",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "CARTO basemaps require an API key; data © OpenStreetMap contributors (ODbL)."
+    },
+    "cyclosm": {
+      "termsUrl": "https://www.cyclosm.org/",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Community tile server hosted by OpenStreetMap France; tile usage policy of tile.openstreetmap.fr applies."
+    },
+    "esri": {
+      "termsUrl": "https://www.esri.com/en-us/legal/terms/full-master-agreement",
+      "license": null,
+      "auth": "none",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Legacy keyless server.arcgisonline.com tile endpoints; Esri requires attribution and recommends keyed ArcGIS basemap styles (VITE_ARCGIS_API_KEY). Review before approval."
+    },
+    "eox": {
+      "termsUrl": "https://s2maps.eu/",
+      "license": "CC-BY-NC-SA-4.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Sentinel-2 cloudless mosaics by EOX: non-commercial use only; attribution text supplied by the catalog entry. Terrain/overlay layers: data © OpenStreetMap contributors and others, rendering © EOX."
+    },
+    "nasa-gibs": {
+      "termsUrl": "https://www.earthdata.nasa.gov/engage/open-data-services-software-policies/data-use-policy",
+      "license": null,
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "session-cache",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "NASA Global Imagery Browse Services; NASA data are generally free of restrictions, attribution as stated by the entry."
+    },
+    "openrailwaymap": {
+      "termsUrl": "https://wiki.openstreetmap.org/wiki/OpenRailwayMap/API",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Volunteer-run tile server; style CC-BY-SA 2.0, data ODbL. Low-volume use only."
+    },
+    "opentopomap": {
+      "termsUrl": "https://opentopomap.org/about",
+      "license": "CC-BY-SA-3.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Tiles CC-BY-SA 3.0; data © OpenStreetMap contributors, SRTM. Volunteer-run server, low-volume use only."
+    },
+    "stadia": {
+      "termsUrl": "https://stadiamaps.com/terms-of-service/",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_STADIA_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Includes the Stamen styles now hosted by Stadia Maps."
+    },
+    "swisstopo": {
+      "termsUrl": "https://www.swisstopo.admin.ch/en/terms-and-conditions",
+      "license": null,
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "offline-package-allowed",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Swiss federal open government data, free of charge since 2021; attribution © swisstopo. Switzerland only."
+    },
+    "tianditu": {
+      "termsUrl": "https://www.tianditu.gov.cn/",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_TIANDITU_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Regional (mainland China) provider, hidden by basemaps.regional=false. Terms in Chinese; not reviewed."
+    },
+    "amap": {
+      "termsUrl": "https://lbs.amap.com/pages/terms/",
+      "license": null,
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Regional (mainland China), GCJ-02 datum, tile endpoint not documented for third-party use. Hidden by basemaps.regional=false; not approved."
+    },
+    "tencent": {
+      "termsUrl": "https://lbs.qq.com/",
+      "license": null,
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Regional (mainland China), GCJ-02 datum, tile endpoint not documented for third-party use. Hidden by basemaps.regional=false; not approved."
+    },
+    "topplusopen": {
+      "termsUrl": "https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/Datenquellen_TopPlusOpen.html",
+      "license": "DL-DE-BY-2.0",
+      "auth": "none",
+      "commercial": true,
+      "cachePolicy": "offline-package-allowed",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "German federal agency BKG; Data licence Germany attribution 2.0. Europe-centred coverage."
+    },
+    "usgs": {
+      "termsUrl": "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits",
+      "license": null,
+      "auth": "none",
+      "commercial": true,
+      "cachePolicy": "offline-package-allowed",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "US federal work, public domain; credit 'U.S. Geological Survey'. United States coverage only."
+    },
+    "waymarkedtrails": {
+      "termsUrl": "https://waymarkedtrails.org/",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Volunteer-run overlay tiles; data ODbL. Low-volume use only."
+    },
+    "openbasiskaart": {
+      "termsUrl": "https://www.openbasiskaart.nl/",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Netherlands OSM-based basemap; terms not reviewed."
+    },
+    "openfreemap": {
+      "termsUrl": "https://openfreemap.org/",
+      "license": "ODbL-1.0",
+      "auth": "none",
+      "commercial": true,
+      "cachePolicy": "session-cache",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Default GeoLibre basemap. Free hosted vector tiles, no key, attribution required (OpenFreeMap © OpenMapTiles, data from OpenStreetMap)."
+    },
+    "protomaps": {
+      "termsUrl": "https://protomaps.com/",
+      "license": "ODbL-1.0",
+      "auth": "api-key",
+      "keyEnvName": "VITE_PROTOMAPS_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Hosted Protomaps API with key; self-hosted PMTiles are the offline path (local-pmtiles protocol)."
+    },
+    "maptoolkit": {
+      "termsUrl": "https://www.maptoolkit.com/",
+      "license": null,
+      "auth": "none",
+      "commercial": false,
+      "cachePolicy": "no-cache",
+      "redistribution": "attribution-required",
+      "status": "unreviewed",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": null,
+      "notes": "Public style JSON without key; terms of use not reviewed."
+    },
+    "tomtom": {
+      "termsUrl": "https://developer.tomtom.com/terms-and-conditions",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_TOMTOM_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Traffic flow overlays."
+    },
+    "here": {
+      "termsUrl": "https://developer.here.com/terms-and-conditions",
+      "license": null,
+      "auth": "api-key",
+      "keyEnvName": "VITE_HERE_API_KEY",
+      "commercial": true,
+      "cachePolicy": "no-cache",
+      "redistribution": "forbidden",
+      "status": "approved",
+      "confidentialAllowed": false,
+      "validationMethod": "vendor-doc",
+      "lastValidated": "2026-12-27",
+      "notes": "Traffic flow overlay."
+    }
+  },
+  "entries": {
+    "osm-hot": {
+      "termsUrl": "https://wiki.openstreetmap.org/wiki/FR:Serveurs/tile.openstreetmap.fr",
+      "notes": "Humanitarian style served by OpenStreetMap France; its tile server policy applies."
+    },
+    "osm-de": {
+      "termsUrl": "https://www.openstreetmap.de/germanstyle.html"
+    },
+    "osm-ch": {
+      "termsUrl": "https://tile.osm.ch/"
+    },
+    "eox-terrain-light": {
+      "license": null,
+      "commercial": true,
+      "notes": "Data © OpenStreetMap contributors and others, rendering © EOX; not the non-commercial Sentinel-2 mosaic."
+    },
+    "eox-terrain": {
+      "license": null,
+      "commercial": true,
+      "notes": "Data © OpenStreetMap contributors and others, rendering © EOX; not the non-commercial Sentinel-2 mosaic."
+    },
+    "eox-overlay": {
+      "license": null,
+      "commercial": true,
+      "notes": "Data © OpenStreetMap contributors and others, rendering © EOX."
+    },
+    "eox-overlay-bright": {
+      "license": null,
+      "commercial": true,
+      "notes": "Data © OpenStreetMap contributors and others, rendering © EOX."
+    },
+    "google-traffic": {
+      "notes": "Map Tiles API 2D traffic tiles; already key-only upstream."
+    },
+    "mapbox-traffic": {
+      "notes": "Vector overlay from the Mapbox traffic tileset; requires an access token.",
+      "keyEnvName": "VITE_MAPBOX_ACCESS_TOKEN"
+    },
+    "maptiler-openstreetmap": {
+      "notes": "Style URL carries an empty key parameter that the control fills from the MapTiler key."
+    },
+    "maptiler-toner": {
+      "notes": "Style URL carries an empty key parameter that the control fills from the MapTiler key."
+    }
+  }
+}

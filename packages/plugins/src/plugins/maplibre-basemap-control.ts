@@ -19,6 +19,7 @@ import {
 } from "maplibre-gl-basemap-control";
 import { createPluginTranslator, pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { applyBasemapCatalogPolicy } from "./basemap-catalog-policy";
 import { installBasemapThumbnails } from "./basemap-thumbnails";
 import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
 import { getControlMap, isCesiumHost } from "./style-map";
@@ -536,9 +537,14 @@ function getBasemapCatalogOptions(
   app: GeoLibreAppAPI,
 ): Pick<BasemapControlOptions, "basemaps" | "includeDefaultBasemaps"> {
   const blockRegional = useAppStore.getState().regionalBasemapPolicy === "block";
+  // Catalog policy: license/terms annotations, keyless
+  // Google fallback removal, unreviewed/strict-offline filtering. The
+  // control therefore always receives an explicit catalog.
+  const base = applyBasemapCatalogPolicy(
+    blockRegional ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS) : DEFAULT_BASEMAPS,
+  );
   const isCesium = isCesiumHost(app);
   if (isCesium) {
-    const base = blockRegional ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS) : DEFAULT_BASEMAPS;
     return {
       includeDefaultBasemaps: false,
       basemaps: base.filter(isCesiumSupportedBasemap),
@@ -558,13 +564,10 @@ function getBasemapCatalogOptions(
         },
       ]
     : [];
-  if (blockRegional) {
-    return {
-      includeDefaultBasemaps: false,
-      basemaps: [...withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS), ...extra],
-    };
-  }
-  return extra.length > 0 ? { basemaps: extra } : {};
+  return {
+    includeDefaultBasemaps: false,
+    basemaps: [...base, ...extra],
+  };
 }
 
 function getBasemapControlOptions(

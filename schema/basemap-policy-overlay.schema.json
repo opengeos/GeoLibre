@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/opengeos/GeoLibre/main/schema/basemap-policy-overlay.schema.json",
+  "title": "Basemap policy overlay",
+  "description": "License, terms, key, cache and status fields for the upstream maplibre-gl-basemap-control catalog, keyed by provider with per-entry overrides.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "updated", "upstream", "providers", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "updated": {
+      "type": "string",
+      "format": "date"
+    },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "version", "entries"],
+      "properties": {
+        "package": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/record"
+      }
+    },
+    "entries": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/override"
+      }
+    }
+  },
+  "$defs": {
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "termsUrl",
+        "license",
+        "auth",
+        "commercial",
+        "cachePolicy",
+        "redistribution",
+        "status",
+        "confidentialAllowed",
+        "validationMethod",
+        "lastValidated"
+      ],
+      "properties": {
+        "termsUrl": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "license": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "SPDX identifier when one applies; null means the terms URL governs."
+        },
+        "auth": {
+          "enum": ["none", "api-key", "oauth", "basic", "header-token"]
+        },
+        "keyEnvName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "VITE_* runtime variable, or credentials:<id> for a key entered in the Basemaps panel."
+        },
+        "commercial": {
+          "type": "boolean",
+          "description": "Whether the terms permit use in commercial projects (under the provider's own plan where keyed)."
+        },
+        "cachePolicy": {
+          "enum": ["no-cache", "session-cache", "offline-package-allowed", "redistributable"]
+        },
+        "redistribution": {
+          "enum": ["forbidden", "internal-only", "attribution-required", "unrestricted"]
+        },
+        "status": {
+          "enum": ["approved", "unreviewed", "deprecated", "blocked"]
+        },
+        "confidentialAllowed": {
+          "type": "boolean"
+        },
+        "validationMethod": {
+          "enum": ["manual", "health-job", "vendor-doc"]
+        },
+        "lastValidated": {
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "termsUrl": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "license": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "SPDX identifier when one applies; null means the terms URL governs."
+        },
+        "auth": {
+          "enum": ["none", "api-key", "oauth", "basic", "header-token"]
+        },
+        "keyEnvName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "VITE_* runtime variable, or credentials:<id> for a key entered in the Basemaps panel."
+        },
+        "commercial": {
+          "type": "boolean",
+          "description": "Whether the terms permit use in commercial projects (under the provider's own plan where keyed)."
+        },
+        "cachePolicy": {
+          "enum": ["no-cache", "session-cache", "offline-package-allowed", "redistributable"]
+        },
+        "redistribution": {
+          "enum": ["forbidden", "internal-only", "attribution-required", "unrestricted"]
+        },
+        "status": {
+          "enum": ["approved", "unreviewed", "deprecated", "blocked"]
+        },
+        "confidentialAllowed": {
+          "type": "boolean"
+        },
+        "validationMethod": {
+          "enum": ["manual", "health-job", "vendor-doc"]
+        },
+        "lastValidated": {
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

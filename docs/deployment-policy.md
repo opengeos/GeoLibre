@@ -189,9 +189,11 @@ An array of the capability names from
 
 ### `basemaps`
 
-| Field      | Type    | Meaning                                                                                                              |
-| ---------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| `regional` | boolean | `false` disables the regional basemaps (Amap and Tencent), whose tiles are served from mainland China. Default true. |
+| Field           | Type    | Meaning                                                                                                                                                                                                            |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `regional`      | boolean | `false` disables the regional basemaps (Amap and Tencent), whose tiles are served from mainland China. Default true.                                                                                               |
+| `keylessGoogle` | boolean | `false` removes the undocumented keyless Google tile fallback from the Basemaps panel: Google entries then work only through the Map Tiles API with the user's own key, and prompt for it otherwise. Default true. |
+| `unreviewed`    | boolean | `false` hides Basemaps-panel entries whose catalog policy status (`packages/plugins/src/plugins/basemap-policy-overlay.json`) is not `approved`. Default true.                                                     |
 
 ### `sharing`
 

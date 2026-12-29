@@ -187,6 +187,14 @@
         "regional": {
           "type": "boolean",
           "description": "Set to false to disable the regional basemaps (Amap, Tencent), whose tiles are served from mainland China. The pickers hide them and a project that names one opens on the default basemap."
+        },
+        "keylessGoogle": {
+          "type": "boolean",
+          "description": "Set to false to remove the undocumented keyless Google tile fallback from the basemap catalog; Google entries then require a Google Maps Platform key (Map Tiles API). Default true."
+        },
+        "unreviewed": {
+          "type": "boolean",
+          "description": "Set to false to hide basemap catalog entries whose catalog policy status is not approved (unreviewed, deprecated or without a policy record). Default true."
         }
       }
     },

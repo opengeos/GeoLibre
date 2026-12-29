@@ -134,7 +134,7 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
     },
     "services": {"builtins": "bool", "catalog": "catalog"},
     "layerLibrary": {"url": "nonblank"},
-    "basemaps": {"regional": "bool"},
+    "basemaps": {"regional": "bool", "keylessGoogle": "bool", "unreviewed": "bool"},
     "sharing": {"shareUrl": "share", "collabUrl": "collab", "embedOrigins": "origins"},
     "geolens": {"url": "geolens"},
     "osm": {"overpassUrl": "overpass"},

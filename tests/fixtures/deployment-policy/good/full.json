@@ -59,7 +59,9 @@
     "url": "https://layers.example.com/library.json"
   },
   "basemaps": {
-    "regional": true
+    "regional": true,
+    "keylessGoogle": false,
+    "unreviewed": true
   },
   "sharing": {
     "shareUrl": "https://projects.example.com",

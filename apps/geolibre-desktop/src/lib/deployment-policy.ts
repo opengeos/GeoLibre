@@ -72,6 +72,17 @@ export interface BasemapsPolicy {
    * picker hides them and a project that names one opens on the default basemap.
    */
   regional?: boolean;
+  /**
+   * `false` removes the undocumented keyless Google tile fallback from the
+   * basemap catalog: Google entries then work only through the Map Tiles API
+   * with the user's own key. Default true.
+   */
+  keylessGoogle?: boolean;
+  /**
+   * `false` hides catalog entries whose catalog policy status is not
+   * `approved` (unreviewed, deprecated or missing). Default true.
+   */
+  unreviewed?: boolean;
 }
 
 /** Sharing and collaboration endpoints. */
@@ -401,9 +412,13 @@ function readLayerLibrary(v: unknown): Result<LayerLibraryPolicy> {
 }
 
 function readBasemaps(v: unknown): Result<BasemapsPolicy> {
-  const obj = readObject(v, ["regional"]);
+  const obj = readObject(v, ["regional", "keylessGoogle", "unreviewed"]);
   if ("error" in obj) return obj;
-  const r = readFields(obj.value, { regional: (x) => readBoolean(x, "regional") });
+  const r = readFields(obj.value, {
+    regional: (x) => readBoolean(x, "regional"),
+    keylessGoogle: (x) => readBoolean(x, "keylessGoogle"),
+    unreviewed: (x) => readBoolean(x, "unreviewed"),
+  });
   return "error" in r ? r : { value: r.value as BasemapsPolicy };
 }
 

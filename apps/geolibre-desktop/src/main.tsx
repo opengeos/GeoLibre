@@ -7,6 +7,7 @@ import { installEarthdataFetchAuth } from "./lib/earthdata-fetch-auth";
 import { installOpfsRangeCache } from "./lib/opfs-workspace";
 import { installNetworkPolicyInterceptors, setNetworkPolicyPending } from "./lib/network-policy";
 import { startNetworkPolicy } from "./lib/network-policy-startup";
+import { installBasemapCatalogPolicy } from "./lib/basemap-catalog-policy-startup";
 import React from "react";
 import ReactDOM from "react-dom/client";
 /* App typeface — see the --font-sans/--font-mono note in index.css.
@@ -117,6 +118,8 @@ const deploymentPolicyReady = loadDeploymentPolicy().then((policy) => {
   // Network policy first: everything after it (regional basemaps, capability
   // gated features) may already issue requests.
   startNetworkPolicy();
+  // Basemap catalog policy follows deployment.json and the network mode.
+  installBasemapCatalogPolicy();
   // Regional basemaps (served from mainland China) a loaded project names are
   // confirmed by the user first, or refused when the deployment disabled them.
   // Installed before the first render, so no startup project load slips past.
