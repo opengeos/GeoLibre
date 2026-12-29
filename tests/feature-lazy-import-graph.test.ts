@@ -528,6 +528,23 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  it("loads the plugin WFS layer code only when a plugin adds one", () => {
+    const api = "apps/geolibre-desktop/src/lib/app-api.ts";
+    const graph = firstViewGraph().map((file) => path.relative(root, file));
+    assert.ok(graph.includes(api));
+    assert.match(read(api), /import\(["']\.\/plugin-wfs-layer["']\)/);
+    // The loader runs in addWfsLayer and nowhere else.
+    assert.equal(read(api).match(/loadPluginWfsLayer\(\)/g)?.length, 1);
+    assert.match(read(api), /addWfsLayer: async [\s\S]{0,900}?await loadPluginWfsLayer\(\)/);
+    for (const file of [
+      "apps/geolibre-desktop/src/lib/plugin-wfs-layer.ts",
+      "apps/geolibre-desktop/src/components/layout/add-data/apply-service.ts",
+    ]) {
+      assert.ok(existsSync(path.join(root, file)), `${file} moved`);
+      assert.ok(!graph.includes(file), `${file} is in the first view`);
+    }
+  });
+
   it("keeps the Sentinel-2 Parquet reader out of the composite protocol", () => {
     // usePlugins registers the protocol at startup, so whatever the composite
     // module imports is in the first view. The reader belongs to the explorer.

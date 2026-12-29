@@ -22,9 +22,19 @@ function validateBbox(
   }
 }
 
+/**
+ * Fetches a WFS feature type and adds it to the project for a plugin.
+ *
+ * @param name - The new layer's name.
+ * @param options - The service, feature type and request options.
+ * @param projectGeneration - The project the call was made for. The layer is
+ *   not added if another project has been opened since.
+ * @returns The new layer's id.
+ */
 export async function addPluginWfsLayer(
   name: string,
   options: GeoLibreWfsLayerOptions,
+  projectGeneration = useAppStore.getState().projectGeneration,
 ): Promise<string> {
   const url = typeof options?.url === "string" ? options.url.trim() : "";
   if (!url) throw new Error("addWfsLayer: options.url must be a non-empty string.");
@@ -54,7 +64,6 @@ export async function addPluginWfsLayer(
   }
   const metadata = pluginLayerMetadata("addWfsLayer", options?.metadata);
 
-  const projectGeneration = useAppStore.getState().projectGeneration;
   // A fragment would swallow the GetFeature parameters appended below it — the
   // request line never carries the fragment, so the service would receive the
   // bare endpoint and answer with something other than the feature collection.

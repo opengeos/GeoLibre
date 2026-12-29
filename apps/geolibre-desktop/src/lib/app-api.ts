@@ -49,6 +49,7 @@ import type {
   GeoLibreRasterWindowOptions,
   GeoLibreTileLayerOptions,
   GeoLibreVectorTileLayerOptions,
+  GeoLibreWfsLayerOptions,
   GeoLibreWmsLayerOptions,
   GeoLibreZarrLayerOptions,
   GeoLibreZarrQueryGeometry,
@@ -84,6 +85,7 @@ import {
 import { startGeometryEditSession } from "./geometry-edit-session";
 import { setPluginUrlParameters } from "./live-url";
 import { isDesktopRuntime } from "./is-mobile";
+import { lazyChunk } from "./lazy-chunk";
 import { fetchNativeWithWebviewFallback } from "./native-fetch-fallback";
 import { fetchUrlBytes } from "./native-http";
 import { nativeWmsTileUrl } from "./native-wms-url";
@@ -117,7 +119,6 @@ import {
   type RemoteDownloadProgress,
 } from "./remote-download";
 import { requestSpaceborneLidarGranule } from "./spaceborne-lidar-handoff";
-import { addPluginWfsLayer } from "./plugin-wfs-layer";
 import {
   browserSaveFallsBackToDownload,
   openLocalDataFileWithFallback,
@@ -134,6 +135,10 @@ import {
 } from "./vector-url-fetch";
 
 type PluginsModule = typeof GeoLibrePlugins;
+
+// Only an external plugin calls addWfsLayer, so its code loads with the first
+// call (issue #4110).
+const loadPluginWfsLayer = lazyChunk("The WFS layer code", () => import("./plugin-wfs-layer"));
 
 /**
  * Everything {@link createAppAPI} needs from outside this module. The real
@@ -632,7 +637,21 @@ export function createAppAPI(
         beforeLayerId ?? null,
       );
     },
-    addWfsLayer: addPluginWfsLayer,
+    addWfsLayer: async (name: string, options: GeoLibreWfsLayerOptions) => {
+      // Read before the code loads, so a project opened meanwhile is noticed and
+      // a plugin can reuse its options object for the next call.
+      const { projectGeneration } = useAppStore.getState();
+      const request: GeoLibreWfsLayerOptions = {
+        url: options?.url,
+        typeName: options?.typeName,
+        version: options?.version,
+        maxFeatures: options?.maxFeatures,
+        bbox: Array.isArray(options?.bbox) ? [...options.bbox] : options?.bbox,
+        metadata: pluginLayerMetadata("addWfsLayer", options?.metadata),
+      };
+      const { addPluginWfsLayer } = await loadPluginWfsLayer();
+      return addPluginWfsLayer(name, request, projectGeneration);
+    },
     // Unlike the tile helpers above, a COG is read client-side by the shared
     // raster control. Besides keeping every COG path on one renderer, this is
     // what mirrors the layer as `maplibre-gl-raster`, making the full Raster

@@ -2536,4 +2536,77 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
       useAppStore.getState().setLayerLibrary([]);
     }
   });
+
+  it("adds a WFS layer, unless another project opens while its code loads", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [11, 41] } },
+          ],
+        }),
+      )) as typeof fetch;
+    try {
+      const api = createAppAPI(engineRef(), fakeHost().host);
+      const options = { url: "https://8.8.8.8/wfs", typeName: "ns:roads" };
+      // The project changes in the same tick, before the WFS code has loaded.
+      const stale = api.addWfsLayer("Stale", options);
+      useAppStore.getState().newProject({ name: "Replacement project" });
+      await assert.rejects(stale, /project changed while the layer was loading/);
+      assert.equal(useAppStore.getState().layers.length, 0);
+
+      const id = await api.addWfsLayer("Roads", options);
+      const [layer] = useAppStore.getState().layers;
+      assert.equal(layer.id, id);
+      assert.equal(layer.name, "Roads");
+      assert.equal(layer.metadata.sourceKind, "wfs-getfeature");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("reads the WFS options at the call, so a plugin can reuse the object", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(decodeURIComponent(String(input instanceof Request ? input.url : input)));
+      return new Response(
+        JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [11, 41] } },
+          ],
+        }),
+      );
+    }) as typeof fetch;
+    try {
+      const api = createAppAPI(engineRef(), fakeHost().host);
+      const bbox: [number, number, number, number] = [10, 40, 12, 42];
+      const metadata = { layerSet: "roads" };
+      const options = { url: "https://8.8.8.8/wfs", typeName: "ns:roads", bbox, metadata };
+      const roads = api.addWfsLayer("Roads", options);
+      options.typeName = "ns:buildings";
+      bbox[0] = 11;
+      metadata.layerSet = "buildings";
+      const buildings = api.addWfsLayer("Buildings", options);
+      const ids = await Promise.all([roads, buildings]);
+
+      const layers = ids.map((id) =>
+        useAppStore.getState().layers.find((layer) => layer.id === id),
+      );
+      assert.deepEqual(
+        layers.map((layer) => [layer?.name, layer?.metadata.layerSet]),
+        [
+          ["Roads", "roads"],
+          ["Buildings", "buildings"],
+        ],
+      );
+      assert.ok(requests.some((url) => url.includes("ns:roads") && url.includes("40,10,42,12")));
+      assert.ok(requests.some((url) => url.includes("ns:buildings")));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
