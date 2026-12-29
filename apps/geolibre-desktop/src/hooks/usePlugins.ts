@@ -792,8 +792,8 @@ const heldChoices = new Map<string, { project: number; on: boolean }>();
  * the project's plugins were restored. A restore has to be told to keep them.
  * One still loading whose map was replaced is left out: it may have started on
  * the old map. So is one that was switched on and then displaced by a newer
- * choice of its exclusive group: the user never switched it off, so it must stay
- * available as the fallback if that newer choice fails to load.
+ * choice of its exclusive group: passed on, it would count as switched off, and
+ * a project that lists it could not fall back to it if the newer one fails.
  *
  * @param appApi - The app API of the primary map engine.
  * @returns The ids of those plugins.
