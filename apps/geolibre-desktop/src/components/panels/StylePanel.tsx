@@ -23,13 +23,21 @@ import {
 } from "@geolibre/map";
 import { useTranslation } from "react-i18next";
 import { PanelRightClose, PanelRightOpen, SlidersHorizontal } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, type RefObject, useEffect, useState } from "react";
+import {
+  lazy,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
 import { useSideSheet } from "../../hooks/useSideSheet";
 import { getAttributePropertyNames } from "../../lib/expression-inputs";
 import {
   IMPORTED_STYLE_NOTE_DURATION_MS,
   type ImportedStyleNote,
 } from "../../lib/style-import-note";
+import { loadLazyDialog } from "../layout/toolbar/LazyDialogs";
 import { BlendModeControl } from "./style-panel/BlendModeControl";
 import { STYLE_PANEL_ASIDE_CLASS } from "./style-panel/constants";
 import {
@@ -44,19 +52,28 @@ import {
 import { LayerOrderControl } from "./style-panel/LayerOrderControl";
 import { NoPaintControlsStylePanel } from "./style-panel/NoPaintControlsStylePanel";
 import { PluginPaintedStylePanel } from "./style-panel/PluginPaintedStylePanel";
-import { RasterStylePanel } from "./style-panel/RasterStylePanel";
 import { createVectorRuleActions } from "./style-panel/rule-tree";
 import {
   StyleExpressionBuilder,
   useExpressionBuilderInputs,
   type ExpressionBuilderTarget,
 } from "./style-panel/StyleExpressionBuilder";
+import { StylePanelShell } from "./style-panel/StylePanelShell";
 import { useLayerFeatureScans } from "./style-panel/useLayerFeatureScans";
 import { useStylePanelCollapse } from "./style-panel/useStylePanelCollapse";
 import { useStylePanelDrafts } from "./style-panel/useStylePanelDrafts";
 import { VectorStylePanel } from "./style-panel/VectorStylePanel";
 import { VectorSymbologySection } from "./style-panel/VectorSymbologySection";
 import { ZoomRangeControls } from "./style-panel/ZoomRangeControls";
+
+// Only a raster layer needs these controls, so they load with the first one
+// selected (issue #4110). The shell around them is not part of the chunk, so the
+// panel can be collapsed and resized while they load, or if they cannot.
+const RasterStylePanel = lazy(() =>
+  loadLazyDialog("RasterStylePanel", () =>
+    import("./style-panel/RasterStylePanel").then((m) => m.RasterStylePanel),
+  ),
+);
 
 interface StylePanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
@@ -422,17 +439,19 @@ export function StylePanel({
 
   if (hasRasterPaintControls) {
     return (
-      <RasterStylePanel
-        layer={layer}
-        resizeHandle={resizeHandle}
-        setIsCollapsed={setIsCollapsed}
-        arcgisRasterEffectIgnored={arcgisRasterEffectIgnored}
-        beforeIdControl={beforeIdControl}
-        zoomRangeControls={zoomRangeControls}
-        blendModeControl={blendModeControl}
-        isDeckRasterLayer={isDeckRasterLayer}
-        mapControllerRef={mapControllerRef}
-      />
+      <StylePanelShell layer={layer} resizeHandle={resizeHandle} setIsCollapsed={setIsCollapsed}>
+        <Suspense fallback={null}>
+          <RasterStylePanel
+            layer={layer}
+            arcgisRasterEffectIgnored={arcgisRasterEffectIgnored}
+            beforeIdControl={beforeIdControl}
+            zoomRangeControls={zoomRangeControls}
+            blendModeControl={blendModeControl}
+            isDeckRasterLayer={isDeckRasterLayer}
+            mapControllerRef={mapControllerRef}
+          />
+        </Suspense>
+      </StylePanelShell>
     );
   }
 
