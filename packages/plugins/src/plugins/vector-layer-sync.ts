@@ -507,12 +507,12 @@ function withControlDataMetadata(
   return next;
 }
 
-/** Whether two metadata records differ in nothing but what follows from the data. */
-function onlyControlDataChanged(
+/** Whether two metadata records differ in more than what follows from the data. */
+function differsBeyondControlData(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
 ): boolean {
-  return recordsEqual(withControlDataMetadata(before, after), after);
+  return !recordsEqual(withControlDataMetadata(before, after), after);
 }
 
 /**
@@ -665,8 +665,9 @@ export function syncVectorLayersToStore(
         existing.visible !== visible ||
         existing.opacity !== opacity ||
         existing.sourcePath !== sourcePath ||
+        // Leaves the source type out: `typeChanged` writes that without a step.
         !recordsEqual({ ...existing.source, type: source.type }, source) ||
-        !onlyControlDataChanged(existing.metadata, metadata);
+        differsBeyondControlData(existing.metadata, metadata);
       if (isEdit || typeChanged || geojsonChanged || !recordsEqual(existing.metadata, metadata)) {
         const write = () =>
           useAppStore.getState().updateLayer(layer.id, {
