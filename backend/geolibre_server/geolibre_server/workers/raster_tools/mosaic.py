@@ -53,18 +53,28 @@ def _north_up(src, stack):
     return stack.enter_context(rasterio.open(path))
 
 
-def _copy_into(method, filled, alphas):
+def _opaque(dtype):
+    """Return the alpha of an opaque cell in a band of this type, as GDAL has it.
+
+    These are the values that its warper writes with ``add_alpha``.
+    """
+    return {"uint16": 65535, "int16": 32767}.get(str(dtype), 255)
+
+
+def _copy_into(method, filled, alphas, nodata):
     """Return a ``merge`` method that records which cells it has written.
 
-    When there is no nodata value, ``merge`` itself takes every 0 in its output for a
-    cell that no raster has written yet. NaN counts as no data here.
+    Without a nodata value, ``merge`` itself takes every 0 in its output for a cell that
+    no raster has written yet. With one, it takes the values close to it for empty cells
+    in a float type. NaN counts as no data here.
 
     Args:
         method: "first", "last", "min" or "max".
         filled: A boolean array in the shape of the output, set to True for each cell
             that gets a value.
-        alphas: The index of the alpha band of each input, or None for an input
-            without one.
+        alphas: The index of the alpha band of each input, or None.
+        nodata: The nodata value of the output. Without one, the transparent cells of an
+            alpha band are empty.
 
     Returns:
         A callable for the ``method`` argument of ``rasterio.merge.merge``.
@@ -76,11 +86,17 @@ def _copy_into(method, filled, alphas):
         seen = filled[:, roff : roff + rows, coff : coff + cols]
         values = np.ma.getdata(new)
         take = ~(new_mask | np.isnan(values))
-        if alphas[index] is not None:
+        band = alphas[index]
+        if band is not None and nodata is None:
             # GDAL only derives a mask from an unsigned 8-bit or 16-bit alpha band, and
             # not for the alpha band itself.
-            alpha = values[alphas[index]]
-            take &= (alpha != 0) & ~np.isnan(alpha)
+            take &= (values[band] != 0) & ~np.isnan(values[band])
+        # An opaque cell has the alpha 255 in an 8-bit raster, but 65535 in a 16-bit one.
+        # Where the output has no alpha there, the band is data like the others.
+        if band is not None and band == alphas[0] and _opaque(merged.dtype) != _opaque(new.dtype):
+            factor = _opaque(merged.dtype) / _opaque(new.dtype)
+            values = values.astype(merged.dtype)
+            values[band] = np.rint(values[band] * factor)
         if method == "first":
             take &= ~seen
         elif method == "min":
@@ -96,6 +112,7 @@ def _copy_into(method, filled, alphas):
 def main() -> None:
     import contextlib
     import json
+    import math
     import sys
 
     import numpy as np
@@ -151,7 +168,15 @@ def main() -> None:
                     f"Warning: inputs have different nodata values "
                     f"({base_nodata} vs {s.nodata}); output nodata will be {base_nodata}."
                 )
-        import math
+        # The type of the first raster cannot hold all values of the others: 300 from a
+        # 16-bit raster would become 44 in an 8-bit mosaic.
+        dtypes = list(dict.fromkeys(d for s in sources for d in s.dtypes))
+        # NumPy has no complex type of 16-bit whole numbers; rasterio reads complex64 then.
+        dtype = np.result_type(*("complex64" if d == "complex_int16" else d for d in dtypes))
+        if len(dtypes) > 1:
+            print(f"The rasters have different data types ({', '.join(dtypes)}); using {dtype}.")
+            if dtype.kind in "fc" and {"int64", "uint64"} & set(dtypes):
+                print(f"Warning: {dtype} rounds whole numbers above 2**53.")
 
         grids = [_north_up(s, copies) for s in sources]
         xres, yres = sources[0].res
@@ -165,21 +190,22 @@ def main() -> None:
         rows = max(1, int(math.ceil((max_y - min_y) / yres - 1e-9)))
         aligned_bounds = (min_x, max_y - rows * yres, min_x + cols * xres, max_y)
         filled = None
-        if base_nodata is None:
+        alphas = [
+            g.colorinterp.index(ColorInterp.alpha) if ColorInterp.alpha in g.colorinterp else None
+            for g in grids
+        ]
+        # For a float type, merge treats values close to the nodata value (np.isclose) as
+        # empty, so it would drop such cells of an input.
+        if base_nodata is None or len(dtypes) > 1 or dtype.kind in "fc":
             filled = np.zeros((base_count, rows, cols), dtype=bool)
-            alphas = [
-                g.colorinterp.index(ColorInterp.alpha)
-                if ColorInterp.alpha in g.colorinterp
-                else None
-                for g in grids
-            ]
         mosaic, out_transform = merge(
             grids,
             bounds=aligned_bounds,
             res=(xres, yres),
-            method=method if filled is None else _copy_into(method, filled, alphas),
+            dtype=dtype,
+            method=method if filled is None else _copy_into(method, filled, alphas, base_nodata),
         )
-        if filled is not None and np.issubdtype(mosaic.dtype, np.floating):
+        if base_nodata is None and np.issubdtype(mosaic.dtype, np.floating):
             mosaic[~filled] = np.nan
             if alphas[0] is not None:
                 # NaN is not a transparency; 0 is.
@@ -209,9 +235,12 @@ def main() -> None:
         transform=out_transform,
         compress="deflate",
     )
+    # Rasters of one type keep it, also complex_int16, which rasterio reads as complex64.
+    if len(dtypes) > 1:
+        profile["dtype"] = dtype
     with rasterio.open(output_path, "w", **profile) as dst:
         write_color_table(dst, table)
-        if filled is not None and alphas[0] is not None:
+        if base_nodata is None and alphas[0] is not None:
             # The profile does not say which band is alpha, and GDAL only assumes one
             # for an 8-bit RGBA raster. A band without a color table is not a palette.
             dst.colorinterp = [
@@ -219,9 +248,14 @@ def main() -> None:
                 for c in colorinterp
             ]
         dst.write(mosaic)
-        # Without a nodata value or an alpha band, only a mask can mark the empty cells.
-        # It is shared by all bands, so a cell with data in any band stays valid.
-        if filled is not None and alphas[0] is None and not filled.all():
+        # Without a nodata value, only a mask can mark the empty cells. GDAL derives one
+        # from an 8-bit or 16-bit unsigned alpha band. The mask is shared by all bands, so
+        # a cell with data in any band stays valid.
+        if (
+            base_nodata is None
+            and not (alphas[0] is not None and dtype in ("uint8", "uint16"))
+            and not filled.all()
+        ):
             dst.write_mask(filled.any(axis=0).astype("uint8") * np.uint8(255))
     print(f"Merged {len(paths)} rasters (method={method}) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))

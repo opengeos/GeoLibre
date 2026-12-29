@@ -23,7 +23,10 @@ rasterio = pytest.importorskip("rasterio")
 
 from rasterio.enums import ColorInterp  # noqa: E402
 from rasterio.transform import from_origin  # noqa: E402
+from rasterio.vrt import WarpedVRT  # noqa: E402
 from rasterio.warp import transform as warp_transform  # noqa: E402
+
+from geolibre_server.workers.raster_tools.mosaic import _opaque  # noqa: E402
 
 CUSTOM_TMERC = "+proj=tmerc +lat_0=0 +lon_0=0 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs"
 
@@ -1095,6 +1098,277 @@ def test_mosaic_unions_footprints_and_warns_on_mixed_nodata(
     assert arr[0, 8] == 5.0
 
 
+@pytest.mark.parametrize("nodata", [None, 9.0])
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("types", "values", "expected"),
+    [
+        (("uint8", "int16"), ([1, 2], [300, -5]), "int16"),
+        (("uint16", "int16"), ([65535, 1], [-5, 7]), "int32"),
+        (("int16", "float32"), ([100, 200], [300.75, 40000]), "float32"),
+        (("int32", "float32"), ([16777217, 1], [0.5, 2]), "float64"),
+        (("float32", "float64"), ([1.5, 2.5], [1.23456789012345, 4]), "float64"),
+    ],
+)
+def test_mosaic_has_a_type_for_the_values_of_all_rasters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    types: tuple[str, str],
+    values: tuple[list, list],
+    expected: str,
+    swap: bool,
+    nodata: float | None,
+) -> None:
+    paths = [
+        str(
+            _write_raster(
+                tmp_path / f"{i}.tif",
+                np.array([cells], dtype=dtype),
+                dtype=dtype,
+                nodata=nodata,
+                origin=(20.0 * i, 100.0),
+            )
+        )
+        for i, (dtype, cells) in enumerate(zip(types, values, strict=True))
+    ]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+    )
+    assert f"different data types ({types[swap]}, {types[not swap]}); using {expected}." in (
+        capsys.readouterr().out
+    )
+    with rasterio.open(out) as src:
+        assert src.dtypes == (expected,)
+        assert src.read(1).tolist() == [values[0] + values[1]]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value", "nodata", "empty"),
+    [
+        ("float32", 0.5, None, np.nan),
+        ("int16", -7, None, 0),
+        ("float32", 0.5, 200, 200),
+        ("int16", -7, 200, 200),
+    ],
+)
+def test_mosaic_of_rasters_with_a_gap_and_different_types(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dtype: str,
+    value: float,
+    nodata: float | None,
+    empty: float,
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", np.array([[1, 2]]), dtype="uint8", nodata=nodata)
+    b = _write_raster(
+        tmp_path / "b.tif", np.array([[value]]), dtype=dtype, nodata=nodata, origin=(30.0, 100.0)
+    )
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        np.testing.assert_array_equal(src.read(1), [[1, 2, empty, value]])
+        assert src.dataset_mask().tolist() == [[255, 255, 0, 255]]
+
+
+@pytest.mark.parametrize("dtype", ["int32", "float32"])
+def test_mosaic_keeps_a_value_next_to_nodata_in_a_float_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: str
+) -> None:
+    """np.isclose, which merge uses for float types, takes 1000001 for 1000000."""
+    a = _write_raster(tmp_path / "a.tif", [[1000001, 1000000]], dtype=dtype, nodata=1000000)
+    b = _write_raster(tmp_path / "b.tif", [[2, 0.5, 1000000]], nodata=1000000)
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.read(1).tolist() == [[1000001, 0.5, 1000000]]
+        assert src.nodata == 1000000
+        assert (src.dataset_mask() > 0).tolist() == [[True, True, False]]
+
+
+def test_mosaic_takes_nan_for_an_empty_cell_next_to_a_nodata_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", [[1, np.nan, np.nan]])
+    b = _write_raster(tmp_path / "b.tif", [[2, 3, -9999.0]])
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.read(1).tolist() == [[1, 3, -9999.0]]
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    ["uint8", "uint16", "int16", "uint32", "int32", "uint64", "int64", "float32", "float64"],
+)
+def test_the_alpha_of_an_opaque_cell_is_that_of_gdal(tmp_path: Path, dtype: str) -> None:
+    path = _write_raster(tmp_path / "in.tif", np.ones((2, 2)), dtype=dtype, nodata=None)
+    with rasterio.open(path) as src, WarpedVRT(src, add_alpha=True) as vrt:
+        assert (vrt.read(2) == _opaque(dtype)).all()
+
+
+@pytest.mark.parametrize("nodata", [None, 7])
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(
+    ("types", "expected"),
+    [
+        (("uint8", "uint16"), "uint16"),
+        (("uint8", "int16"), "int16"),
+        (("uint16", "int32"), "int32"),
+        (("uint8", "float32"), "float32"),
+    ],
+)
+def test_mosaic_scales_the_alpha_to_its_type(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    types: tuple[str, str],
+    expected: str,
+    swap: bool,
+    nodata: int | None,
+) -> None:
+    paths, alphas = [], []
+    full = _opaque(expected)
+    for i, dtype in enumerate(types):
+        # Opaque, and just above half of that.
+        alpha = _opaque(dtype)
+        data = np.array([[[1, 200]], [[alpha, alpha // 2 + 1]]])
+        alphas += [full, round((alpha // 2 + 1) * full / alpha)]
+        paths.append(
+            str(
+                _write_raster(
+                    tmp_path / f"{i}.tif", data, dtype=dtype, nodata=nodata, origin=(20.0 * i, 100)
+                )
+            )
+        )
+        with rasterio.open(paths[-1], "r+") as ds:
+            ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[swap], "raster_2": paths[not swap], "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.dtypes == (expected, expected)
+        # With a nodata value, the mosaic does not mark the band, also for a single type.
+        assert (src.colorinterp[1] == ColorInterp.alpha) == (nodata is None)
+        assert src.read(1).tolist() == [[1, 200, 1, 200]]
+        assert src.read(2).tolist() == [alphas]
+
+
+def test_mosaic_keeps_an_alpha_band_as_data_where_the_first_raster_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = []
+    for i, (dtype, value) in enumerate([("uint8", 100), ("uint8", 255), ("uint16", 1000)]):
+        data = np.array([[[1]], [[value]]])
+        paths.append(
+            str(
+                _write_raster(
+                    tmp_path / f"{i}.tif", data, dtype=dtype, nodata=None, origin=(10.0 * i, 100)
+                )
+            )
+        )
+    with rasterio.open(paths[1], "r+") as ds:
+        ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {
+            "input_path": paths[0],
+            "raster_2": paths[1],
+            "raster_3": paths[2],
+            "output_path": str(out),
+        },
+    )
+    with rasterio.open(out) as src:
+        assert ColorInterp.alpha not in src.colorinterp
+        assert src.read(2).tolist() == [[100, 255, 1000]]
+
+
+@pytest.mark.parametrize(
+    ("types", "expected"),
+    [
+        (("complex64", "complex_int16"), "complex64"),
+        (("complex_int16", "complex64"), "complex64"),
+        (("complex_int16", "complex_int16"), "complex_int16"),
+    ],
+)
+def test_mosaic_of_complex_rasters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, types: tuple[str, str], expected: str
+) -> None:
+    paths = []
+    for i, dtype in enumerate(types):
+        paths.append(str(tmp_path / f"{i}.tif"))
+        with rasterio.open(
+            paths[-1],
+            "w",
+            driver="GTiff",
+            height=1,
+            width=1,
+            count=1,
+            dtype=dtype,
+            crs="EPSG:3857",
+            transform=from_origin(10 * i, 100, 10, 10),
+        ) as ds:
+            ds.write(np.array([[[3 - 4j]]], dtype="complex64"))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": paths[0], "raster_2": paths[1], "output_path": str(out)},
+    )
+    with rasterio.open(out) as src:
+        assert src.dtypes == (expected,)
+        assert src.read(1).tolist() == [[3 - 4j, 3 - 4j]]
+
+
+@pytest.mark.parametrize(
+    ("types", "expected", "warns"),
+    [
+        (("uint64", "int64"), "float64", True),
+        (("int64", "complex64"), "complex128", True),
+        (("int32", "float32"), "float64", False),
+    ],
+)
+def test_mosaic_warns_when_the_type_rounds_whole_numbers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    types: tuple[str, str],
+    expected: str,
+    warns: bool,
+) -> None:
+    a, b = (
+        str(_write_raster(tmp_path / f"{t}.tif", np.ones((2, 2)), dtype=t, nodata=None))
+        for t in types
+    )
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": a, "raster_2": b, "output_path": str(tmp_path / "out.tif")},
+    )
+    printed = capsys.readouterr().out
+    assert f"using {expected}." in printed
+    assert ("rounds whole numbers" in printed) == warns
+
+
 def test_mosaic_rejects_bad_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a = _write_raster(tmp_path / "a.tif", np.ones((3, 3)))
     wgs = _write_raster(tmp_path / "wgs.tif", np.ones((3, 3)), crs="EPSG:4326")
@@ -1395,16 +1669,30 @@ def test_mosaic_respects_a_mask_next_to_an_alpha_band(
         assert ds.read()[:, 0].tolist() == [[0, 255, 255, 255]] * 4
 
 
-@pytest.mark.parametrize("dtype", ["uint8", "uint16", "float32"])
+@pytest.mark.parametrize(
+    ("dtypes", "expected"),
+    [
+        (("uint8", "uint8"), "uint8"),
+        (("uint16", "uint16"), "uint16"),
+        (("float32", "float32"), "float32"),
+        (("uint8", "int16"), "int16"),
+        (("uint8", "float32"), "float32"),
+    ],
+)
 def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], dtype: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dtypes: tuple[str, str],
+    expected: str,
 ) -> None:
     """A gray and alpha mosaic keeps its alpha band, with 0 where no raster has data."""
-    data = np.stack([np.zeros((2, 2)), np.full((2, 2), 255)])
-    paths = [
-        _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
-        for x in (0.0, 30.0)
-    ]
+    paths = []
+    for x, dtype in zip((0.0, 30.0), dtypes, strict=True):
+        data = np.stack([np.zeros((2, 2)), np.full((2, 2), _opaque(dtype))])
+        paths.append(
+            _write_raster(tmp_path / f"{x}.tif", data, origin=(x, 100.0), nodata=None, dtype=dtype)
+        )
     for path in paths:
         with rasterio.open(path, "r+") as ds:
             ds.colorinterp = [ColorInterp.gray, ColorInterp.alpha]
@@ -1417,11 +1705,12 @@ def test_mosaic_keeps_the_alpha_band_and_makes_gaps_transparent(
     _result(capsys)
     with rasterio.open(out) as ds:
         assert ds.colorinterp == (ColorInterp.gray, ColorInterp.alpha)
-        assert ds.read(2).tolist() == [[255, 255, 0, 255, 255]] * 2
+        full = _opaque(expected)
+        assert ds.read(2).tolist() == [[full, full, 0, full, full]] * 2
         assert ds.read(1)[:, [0, 1, 3, 4]].tolist() == [[0, 0, 0, 0]] * 2
-        assert np.isnan(ds.read(1)[:, 2]).all() == (dtype == "float32")
-        if dtype != "float32":  # GDAL makes no mask from a floating-point alpha band.
-            assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
+        assert np.isnan(ds.read(1)[:, 2]).all() == (expected == "float32")
+        assert ds.dtypes == (expected, expected)
+        assert (ds.dataset_mask() > 0).tolist() == [[True, True, False, True, True]] * 2
 
 
 # --- contour --------------------------------------------------------------------
