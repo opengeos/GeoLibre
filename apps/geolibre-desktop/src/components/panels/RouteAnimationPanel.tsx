@@ -9,6 +9,7 @@ import type { MapEngine } from "@geolibre/map";
 import {
   ROUTE_ANIM_SPEED_MAX,
   ROUTE_ANIM_SPEED_MIN,
+  ROUTE_CORNER_DISTANCE_MAX,
   ROUTE_CAMERA_VIEWS,
   ROUTE_FOLLOW_PITCH_MAX,
   ROUTE_FOLLOW_PITCH_MIN,
@@ -30,6 +31,7 @@ import {
   isRouteVideoSupported,
   pickRouteVideoMimeType,
   recordRouteAnimation,
+  refreshRouteAnimationPath,
   setRouteAnimationElevation,
   setRouteAnimationProgress,
   setRouteAnimationRoute,
@@ -337,6 +339,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     modelScale,
     modelBank,
     modelHeadingOffset,
+    cornerDistance,
     flightPlan,
     videoPreset,
     videoFps,
@@ -431,6 +434,14 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       offset: Number.isFinite(rawOffset) ? rawOffset : 0,
     });
   }, [layerId, elevation3dKey, routeZ]);
+
+  // Distances along the route depend on the project's body.
+  const bodyRadius = useAppStore((s) =>
+    meanRadiusMeters(getEllipsoid(s.preferences.map.ellipsoidId)),
+  );
+  useEffect(() => {
+    refreshRouteAnimationPath();
+  }, [bodyRadius]);
 
   const handleDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button,input,select")) return;
@@ -696,6 +707,17 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
             onChange={(v) => {
               setRouteAnimationSettings({ speedMps: v, speedManual: true });
             }}
+          />
+
+          <SliderRow
+            label={t("toolbar.routeAnimation.cornerDistance")}
+            min={0}
+            max={ROUTE_CORNER_DISTANCE_MAX}
+            step={5}
+            value={cornerDistance}
+            disabled={busy}
+            format={(v) => `${Math.round(v)} m`}
+            onChange={(v) => setRouteAnimationSettings({ cornerDistance: v })}
           />
 
           <div className="flex items-center gap-2">

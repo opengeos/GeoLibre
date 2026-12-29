@@ -129,6 +129,88 @@ function splitPositions(positions: number[][]): RouteWithElevation {
   return { coords, elevations };
 }
 
+/** Turns below this many degrees are left as they are. */
+const MIN_CORNER_DEG = 2;
+/** Turns above this many degrees are a way back along the same line, not a corner. */
+const MAX_CORNER_DEG = 175;
+/** Average heading change between two points of a rounded corner, in degrees. */
+const CORNER_STEP_DEG = 5;
+
+/**
+ * Replace the sharp corners of a route with circular arcs.
+ *
+ * An arc leaves the line `distanceMeters` before the corner and joins it again as
+ * far after it, or halfway to the next vertex where that is closer, so two arcs
+ * never overlap. The first and last vertex stay, and the heights follow the arc.
+ *
+ * @param route - The line's vertices and their aligned raw Z values
+ * @param distanceMeters - Where the arc starts before a corner; `0` rounds nothing
+ * @returns The route to fly; `route` itself when the distance is `0`
+ */
+export function roundCorners(
+  route: RouteWithElevation,
+  distanceMeters: number,
+): RouteWithElevation {
+  if (!(distanceMeters > 0) || route.coords.length < 3) return route;
+
+  // A vertex drawn twice would leave its corner with no room for an arc.
+  const points: [number, number, number][] = [];
+  route.coords.forEach(([lng, lat], i) => {
+    const z = route.elevations[i] ?? 0;
+    const last = points[points.length - 1];
+    if (!last || last[0] !== lng || last[1] !== lat || last[2] !== z) points.push([lng, lat, z]);
+  });
+
+  const out = points.slice(0, 1);
+  for (let i = 1; i < points.length - 1; i++) {
+    const [before, corner, after] = [points[i - 1], points[i], points[i + 1]];
+    const lengthIn = haversineMeters([before[0], before[1]], [corner[0], corner[1]]);
+    const lengthOut = haversineMeters([corner[0], corner[1]], [after[0], after[1]]);
+    const turn = cornerAngle(before, corner, after);
+    const distance = Math.min(distanceMeters, lengthIn / 2, lengthOut / 2);
+    if (distance === 0 || turn < MIN_CORNER_DEG || turn > MAX_CORNER_DEG) {
+      out.push(corner);
+      continue;
+    }
+    const start = lerpPoint(corner, before, distance / lengthIn);
+    const end = lerpPoint(corner, after, distance / lengthOut);
+    // A quadratic curve with this weight on the corner is a circular arc.
+    const weight = Math.cos(toRadians(turn / 2));
+    const steps = Math.max(2, Math.ceil(turn / CORNER_STEP_DEG));
+    for (let step = 0; step <= steps; step++) {
+      const t = step / steps;
+      const a = (1 - t) ** 2;
+      const b = 2 * t * (1 - t) * weight;
+      const c = t ** 2;
+      const at = (k: 0 | 1 | 2) => (a * start[k] + b * corner[k] + c * end[k]) / (a + b + c);
+      out.push([at(0), at(1), at(2)]);
+    }
+  }
+  out.push(points[points.length - 1]);
+  return {
+    coords: out.map(([lng, lat]): LngLat => [lng, lat]),
+    elevations: out.map(([, , z]) => z),
+  };
+}
+
+function lerpPoint(
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number,
+): [number, number, number] {
+  return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+}
+
+/** How far the route turns at `corner`, in degrees within `[0, 180]`. */
+function cornerAngle(before: number[], corner: number[], after: number[]): number {
+  // A segment written across the antimeridian has no usable direction here.
+  if (Math.abs(corner[0] - before[0]) > 180 || Math.abs(after[0] - corner[0]) > 180) return 0;
+  const scale = Math.cos(toRadians(corner[1]));
+  const [x1, y1] = [(corner[0] - before[0]) * scale, corner[1] - before[1]];
+  const [x2, y2] = [(after[0] - corner[0]) * scale, after[1] - corner[1]];
+  return toDegrees(Math.abs(Math.atan2(x1 * y2 - y1 * x2, x1 * x2 + y1 * y2)));
+}
+
 /**
  * Index of the segment `[segment-1, segment]` that contains `distance`, i.e. the
  * smallest `i` in `[1, n-1]` with `cumulative[i] >= distance` (the last segment

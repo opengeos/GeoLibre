@@ -5,6 +5,7 @@ import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
   ROUTE_ANIM_SPEED_MAX,
   ROUTE_ANIM_SPEED_MIN,
+  ROUTE_CORNER_DISTANCE_MAX,
   ROUTE_FOLLOW_PITCH_MAX,
   ROUTE_FOLLOW_PITCH_MIN,
   ROUTE_FOLLOW_ZOOM_MAX,
@@ -24,6 +25,7 @@ import {
   reattachRouteAnimation,
   RouteVideoUnsupportedError,
   recordRouteAnimation,
+  refreshRouteAnimationPath,
   subscribeRouteAnimation,
   restoreRouteAnimation,
   setRouteAnimationElevation,
@@ -43,6 +45,7 @@ import {
   flattenToRoute,
   measureLine,
   pointAlongLine,
+  roundCorners,
   sliceLineAtDistance,
   sliceRouteAtDistance,
   type LngLat,
@@ -319,6 +322,16 @@ describe("normalizeRouteAnimationSettings", () => {
     );
   });
 
+  it("keeps corners sharp in old settings and clamps the corner distance", () => {
+    const corner = (cornerDistance: unknown) =>
+      normalizeRouteAnimationSettings({ cornerDistance }).cornerDistance;
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 5 }).cornerDistance, 0);
+    assert.equal(corner(40), 40);
+    assert.equal(corner(-1), 0);
+    assert.equal(corner(1e9), ROUTE_CORNER_DISTANCE_MAX);
+    assert.equal(corner("40"), 0);
+  });
+
   it("preserves the bank toggle", () => {
     assert.equal(normalizeRouteAnimationSettings({ modelBank: false }).modelBank, false);
     assert.equal(normalizeRouteAnimationSettings({ modelBank: "no" as never }).modelBank, true);
@@ -489,6 +502,75 @@ describe("pointAlongLine", () => {
   });
 });
 
+describe("roundCorners", () => {
+  // About 1.1 km east, then 1.1 km north, at the equator.
+  const coords: LngLat[] = [
+    [0, 0],
+    [0.01, 0],
+    [0.01, 0.01],
+  ];
+  const route = { coords, elevations: [0, 100, 100] };
+  const headings = (line: LngLat[]) =>
+    line.slice(1).map((point, i) => bearingBetween(line[i], point));
+
+  it("flies an arc from the given distance before the corner to as far after it", () => {
+    const arc = roundCorners(route, 111.19);
+    assert.deepEqual(arc.coords[0], coords[0]);
+    assert.deepEqual(arc.coords.at(-1), coords[2]);
+    assert.ok(Math.abs(arc.coords[1][0] - 0.009) < 1e-6);
+    assert.ok(Math.abs(arc.coords.at(-2)![1] - 0.001) < 1e-6);
+    // Every point of the arc is as far from its center.
+    for (const [lng, lat] of arc.coords.slice(1, -1)) {
+      assert.ok(Math.abs(Math.hypot(lng - 0.009, lat - 0.001) - 0.001) < 1e-7);
+    }
+    const turns = headings(arc.coords);
+    for (let i = 1; i < turns.length; i++) {
+      const step = turns[i - 1] - turns[i];
+      assert.ok(step >= -1e-6 && step < 6, `turns ${step} degrees at once`);
+    }
+  });
+
+  it("takes the heights along", () => {
+    const { coords: line, elevations } = roundCorners(route, 111.19);
+    assert.equal(elevations.length, line.length);
+    assert.ok(Math.abs(elevations[1] - 90) < 1e-3);
+    assert.ok(elevations.every((z, i) => i === 0 || z >= elevations[i - 1] - 1e-9));
+  });
+
+  it("goes no further than halfway to the next vertex, so arcs never overlap", () => {
+    const zigzag: LngLat[] = [...coords, [0.02, 0.01]];
+    const { coords: line } = roundCorners({ coords: zigzag, elevations: [] }, 1e6);
+    for (let i = 1; i < line.length; i++) {
+      assert.ok(line[i][0] >= line[i - 1][0] && line[i][1] >= line[i - 1][1]);
+    }
+    assert.ok(line.some(([lng, lat]) => Math.hypot(lng - 0.01, lat - 0.005) < 1e-6));
+  });
+
+  it("rounds a corner that is drawn twice", () => {
+    const twice: LngLat[] = [coords[0], coords[1], coords[1], coords[2]];
+    assert.deepEqual(
+      roundCorners({ coords: twice, elevations: [0, 100, 100, 100] }, 50),
+      roundCorners(route, 50),
+    );
+  });
+
+  it("leaves other lines alone", () => {
+    const same = (line: LngLat[], distance = 50) =>
+      assert.deepEqual(roundCorners({ coords: line, elevations: [] }, distance).coords, line);
+    same(coords, 0);
+    same([], 50);
+    same(coords.slice(0, 2));
+    // Straight on, back the way it came, and across the antimeridian.
+    same([coords[0], coords[1], [0.02, 0]]);
+    same([coords[0], coords[1], coords[0]]);
+    same([
+      [179.99, 0],
+      [-179.99, 0],
+      [-179.99, 0.01],
+    ]);
+  });
+});
+
 describe("sliceLineAtDistance", () => {
   const { cumulative, totalMeters } = measureLine(LINE);
 
@@ -605,6 +687,54 @@ describe("route-animation store", () => {
     const replay = getRouteAnimationSettings();
     assert.equal(replay.playing, true);
     assert.equal(replay.progress, 0);
+  });
+
+  it("follows the rounded corners, and the line itself again at 0", () => {
+    setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, speedMps: 1 });
+    setRouteAnimationRoute([
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
+    ]);
+    const sharp = getRouteAnimationDurationSeconds();
+    assert.equal(setRouteAnimationSettings({ cornerDistance: 200 }), true);
+    // An arc past a right angle is 2 - pi / 2 distances shorter.
+    const saved = sharp - getRouteAnimationDurationSeconds();
+    assert.ok(Math.abs(saved - 200 * (2 - Math.PI / 2)) < 1, `saved ${saved} m`);
+    setRouteAnimationSettings({ cornerDistance: 0 });
+    assert.equal(getRouteAnimationDurationSeconds(), sharp);
+    setRouteAnimationRoute([]);
+  });
+
+  it("measures the arcs again when the project moves to another body", () => {
+    const setBody = (ellipsoidId: "earth" | "moon") => {
+      const { preferences, setPreferences } = useAppStore.getState();
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+    };
+    setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, speedMps: 1 });
+    setRouteAnimationRoute([
+      [0, 0],
+      [0.1, 0],
+      [0.1, 0.1],
+    ]);
+    const saved = () => {
+      setRouteAnimationSettings({ cornerDistance: 0 });
+      const sharp = getRouteAnimationDurationSeconds();
+      setRouteAnimationSettings({ cornerDistance: 1000 });
+      return sharp - getRouteAnimationDurationSeconds();
+    };
+    try {
+      saved();
+      setBody("moon");
+      const cached = getRouteAnimationDurationSeconds();
+      const shorter = saved();
+      assert.ok(Math.abs(shorter - 1000 * (2 - Math.PI / 2)) < 1, `saved ${shorter} m`);
+      assert.equal(cached, getRouteAnimationDurationSeconds());
+    } finally {
+      setBody("earth");
+      setRouteAnimationSettings({ cornerDistance: 0 });
+      setRouteAnimationRoute([]);
+    }
   });
 
   it("wraps progress when looping and stops at the end otherwise", () => {
@@ -828,6 +958,61 @@ describe("camera views", () => {
     const bearing = jumps.at(-1)?.bearing as number;
     assert.ok(Math.abs(bearing - 45) < 0.5, `bearing ${bearing} on the corner`);
     resetStore();
+  });
+
+  it("moves the marker onto the arc when corners are rounded, also by a project", () => {
+    const { jumps, map } = start();
+    // The route is resolved for this layer, so the restore below keeps it.
+    setRouteAnimationSettings({ layerId: "route", progress: 0.5 });
+    const bend: LngLat[] = [
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
+    ];
+    setRouteAnimationRoute(bend, [3000, 3000, 3000]);
+    const fromCorner = () => {
+      const [lng, lat] = jumps.at(-1)?.center as LngLat;
+      return Math.hypot(lng - 0.01, lat);
+    };
+    assert.ok(fromCorner() < 1e-6);
+    setRouteAnimationSettings({ cornerDistance: 500 });
+    const onArc = fromCorner();
+    assert.ok(onArc > 0.001, `${onArc} degrees from the corner`);
+    setRouteAnimationSettings({ cornerDistance: 0 });
+    assert.ok(fromCorner() < 1e-6);
+    const app = { getMap: () => map } as unknown as GeoLibreAppAPI;
+    restoreRouteAnimation(app, { ...getRouteAnimationSettings(), cornerDistance: 500, open: true });
+    assert.equal(fromCorner(), onArc);
+    resetStore();
+  });
+
+  it("moves the marker onto the arc of the new body", () => {
+    const { jumps } = start();
+    const setBody = (ellipsoidId: "earth" | "moon") => {
+      const { preferences, setPreferences } = useAppStore.getState();
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+    };
+    setRouteAnimationSettings({ progress: 0.5, cornerDistance: 1000 });
+    setRouteAnimationRoute([
+      [0, 0],
+      [0.1, 0],
+      [0.1, 0.1],
+    ]);
+    const fromCorner = () => {
+      const [lng, lat] = jumps.at(-1)?.center as LngLat;
+      return Math.hypot(lng - 0.1, lat);
+    };
+    try {
+      const onEarth = fromCorner();
+      setBody("moon");
+      refreshRouteAnimationPath();
+      // The same metres are more degrees on a smaller body.
+      const ratio = fromCorner() / onEarth;
+      assert.ok(Math.abs(ratio - 6371 / 1737.4) < 0.01, `${ratio} times as far`);
+    } finally {
+      setBody("earth");
+      resetStore();
+    }
   });
 
   it("loads settings saved before camera views, and junk, as chase", () => {
