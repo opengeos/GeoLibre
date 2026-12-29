@@ -25,9 +25,19 @@ updates:
         update-types:
           - version-update:semver-major
           - version-update:semver-minor
-      # loaders.gl 5 needs deck.gl 10: stable deck.gl 9 depends on loaders.gl 4,
-      # and 5.x moves the 3D Tiles code to `@loaders.gl/tiles-3d`. Remove this
-      # when deck.gl 10 is stable, and migrate both together (see #4258).
+      # deck.gl 10, luma.gl 10 and loaders.gl 5 have to move together: deck.gl 9
+      # depends on loaders.gl 4, and 5.x moves the 3D Tiles code to
+      # `@loaders.gl/tiles-3d` (see #4258). They wait for
+      # `@developmentseed/deck.gl-raster`, `@developmentseed/deck.gl-geotiff` and
+      # `maplibre-gl-raster`, which still require deck.gl 9. Once those support
+      # deck.gl 10, remove these three entries and migrate in one PR.
+      # Those packages are not held, so their own update PRs show when to do it.
+      - dependency-name: "@deck.gl/*"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "@luma.gl/*"
+        update-types:
+          - version-update:semver-major
       - dependency-name: "@loaders.gl/*"
         update-types:
           - version-update:semver-major
