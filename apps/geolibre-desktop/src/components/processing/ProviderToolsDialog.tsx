@@ -43,11 +43,18 @@ export function ProviderToolsDialog(): ReactElement {
   const setProviderToolOpen = useAppStore((s) => s.setProviderToolOpen);
   const open = openKey !== null;
   const layers = useLayersWhen(open);
-  const snapshot = useSyncExternalStore(subscribeProcessingProviders, getProcessingProvidersSnapshot);
+  const snapshot = useSyncExternalStore(
+    subscribeProcessingProviders,
+    getProcessingProvidersSnapshot,
+  );
   const tools = useMemo<ProviderToolEntry[]>(
     () =>
       snapshot.entries.flatMap(({ provider }) =>
-        provider.tools.map((tool) => ({ provider, tool, key: providerToolKey(provider.id, tool.id) })),
+        provider.tools.map((tool) => ({
+          provider,
+          tool,
+          key: providerToolKey(provider.id, tool.id),
+        })),
       ),
     [snapshot.entries],
   );
@@ -125,7 +132,9 @@ export function ProviderToolsDialog(): ReactElement {
         actor: "user",
         signal: controller.signal,
         confirm: (rationale) =>
-          Promise.resolve(window.confirm(t("processing.providerTools.confirmRun", { tool: rationale }))),
+          Promise.resolve(
+            window.confirm(t("processing.providerTools.confirmRun", { tool: rationale })),
+          ),
         onProgress: setProgress,
         onLog: append,
         onStarted: (cancel) => {
@@ -183,7 +192,9 @@ export function ProviderToolsDialog(): ReactElement {
               <div className="p-1">
                 {groups.map(([providerId, group]) => (
                   <div key={providerId} className="mb-1">
-                    <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{group.name}</div>
+                    <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                      {group.name}
+                    </div>
                     {group.tools.map((entry) => (
                       <button
                         key={entry.key}
@@ -191,7 +202,8 @@ export function ProviderToolsDialog(): ReactElement {
                         onClick={() => setSelectedKey(entry.key)}
                         className={cn(
                           "w-full rounded-md px-2 py-1.5 text-start text-sm transition-colors hover:bg-accent",
-                          selected?.key === entry.key && "bg-accent font-medium text-accent-foreground",
+                          selected?.key === entry.key &&
+                            "bg-accent font-medium text-accent-foreground",
                         )}
                       >
                         {entry.tool.name}
@@ -210,7 +222,9 @@ export function ProviderToolsDialog(): ReactElement {
                 <p className="text-xs text-muted-foreground">
                   {t("processing.providerTools.engine", {
                     engine: selected.provider.engine.id,
-                    version: selected.provider.engine.version ?? t("processing.providerTools.unknownVersion"),
+                    version:
+                      selected.provider.engine.version ??
+                      t("processing.providerTools.unknownVersion"),
                   })}
                   {selected.tool.unitPolicy ? ` · ${selected.tool.unitPolicy}` : ""}
                 </p>
@@ -222,7 +236,9 @@ export function ProviderToolsDialog(): ReactElement {
                       param={param}
                       value={params[param.id]}
                       layerOptions={layerOptions}
-                      fieldOptions={param.type === "field" ? fieldOptions(param.fieldSource) : undefined}
+                      fieldOptions={
+                        param.type === "field" ? fieldOptions(param.fieldSource) : undefined
+                      }
                       onChange={(value) => setParams((prev) => ({ ...prev, [param.id]: value }))}
                     />
                   ))}

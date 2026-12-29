@@ -69,7 +69,11 @@ function validateProvider(provider: ProcessingToolProvider): void {
       throw new Error(`Processing provider "${provider.id}" declares tool "${tool.id}" twice.`);
     }
     seen.add(tool.id);
-    if (!Array.isArray(tool.parameters) || !Array.isArray(tool.inputs) || !Array.isArray(tool.outputs)) {
+    if (
+      !Array.isArray(tool.parameters) ||
+      !Array.isArray(tool.inputs) ||
+      !Array.isArray(tool.outputs)
+    ) {
       throw new Error(
         `Tool "${tool.id}" of provider "${provider.id}" must declare parameters, inputs and outputs arrays.`,
       );
@@ -151,7 +155,9 @@ export function listProviderTools(): ProviderToolEntry[] {
 export function getProviderTool(providerId: string, toolId: string): ProviderToolEntry | undefined {
   const provider = registry.get(providerId)?.provider;
   const tool = provider?.tools.find((candidate) => candidate.id === toolId);
-  return provider && tool ? { provider, tool, key: providerToolKey(providerId, toolId) } : undefined;
+  return provider && tool
+    ? { provider, tool, key: providerToolKey(providerId, toolId) }
+    : undefined;
 }
 
 export function subscribeProcessingProviders(listener: () => void): () => void {

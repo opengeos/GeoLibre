@@ -112,7 +112,9 @@ export function ProcessingMenu({
     subscribeProcessingProviders,
     getProcessingProvidersSnapshot,
   );
-  const hasProviderTools = providersSnapshot.entries.some((entry) => entry.provider.tools.length > 0);
+  const hasProviderTools = providersSnapshot.entries.some(
+    (entry) => entry.provider.tools.length > 0,
+  );
   const processingCap = useAppCapability("processing:run");
   const sidecarCap = useAppCapability("processing:sidecar");
   const assistantCap = useAppCapability("assistant:use");
