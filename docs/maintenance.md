@@ -1081,6 +1081,16 @@ wrong rasters; nothing errors. `tests/upstream-contracts.test.ts` checks the
 installed `cog-tiler.js` for the constant. When it fails, update the copy and
 re-check that a raster just over the new ceiling still stays blank zoomed out.
 
+### `@fontsource-variable/vazirmatn` (`apps/geolibre-desktop/package.json`)
+
+The Persian `@font-face` in `apps/geolibre-desktop/src/index.css` names the
+package's arabic font file and copies its `unicode-range`, because the package
+has no CSS entry point for a single subset. If the range moves and the copy does
+not, the browser asks the font for characters it lacks, or skips it for ones it
+has. After a bump, copy the arabic range from the package's `wght.css` again.
+`tests/upstream-contracts.test.ts` compares the two and checks that the file is
+still published.
+
 ### EPSG axis order (`packages/map/src/epsg-north-first.ts`)
 
 `resolveEpsgProjection` reports `northFirst` (a northing or a latitude first)

@@ -5,7 +5,7 @@ import {
   withWktDatumShift,
   type CrsTransformMetadataRecord,
 } from "@geolibre/core";
-import type { FeatureCollection } from "geojson";
+import type { FeatureCollection, GeoJsonProperties } from "geojson";
 import { combine, parseDbf, parseShp } from "shpjs";
 import {
   confirmCrsTransformGuard,
@@ -108,6 +108,61 @@ export async function readShapefileZipForDuckDb(
   };
 }
 
+/** A `.dbf` date (`YYYYMMDD`) as an ISO day, or null when it is blank or all zeros. */
+function dbfDate(text: string): string | null {
+  const [, year, month, day] = /^(\d{4})(\d{2})(\d{2})$/.exec(text) ?? [];
+  const iso = `${year}-${month}-${day}`;
+  // Parsing rolls an impossible day such as 30 February over to the next month.
+  const parsed = new Date(iso);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(iso) ? iso : null;
+}
+
+/** A `.dbf` yes/no value, or null when it was never set (`?` or blank). */
+function dbfLogical(text: string): boolean | null {
+  if (/^[YT]$/i.test(text)) return true;
+  return /^[NF]$/i.test(text) ? false : null;
+}
+
+/**
+ * Read a `.dbf` with shpjs, keeping its empty cells null.
+ *
+ * shpjs turns an empty number into `NaN`, an unset yes/no value into `false`
+ * and an empty date into 30 November 1899. It also makes each date a local
+ * midnight, which is the day before in UTC for anyone east of Greenwich. So
+ * the dates and yes/no values are read as text and converted here.
+ */
+function parseDbfAttributes(dbf: Uint8Array, cpg?: string): GeoJsonProperties[] {
+  const asText = toArrayBuffer(dbf);
+  const bytes = new Uint8Array(asText);
+  const header = new DataView(asText);
+  // Walk the 32-byte field descriptors as shpjs does, up to a carriage return or
+  // the end of the header. The field type is at byte 11.
+  const headerLength = header.getUint16(8, true);
+  let end = 32;
+  do {
+    const type = String.fromCharCode(bytes[end + 11]);
+    if (type === "D" || type === "L") bytes[end + 11] = "C".charCodeAt(0);
+    end += 32;
+  } while (end < headerLength - 1 && bytes[end] !== 0x0d);
+  const rows = parseDbf(asText, cpg) as Record<string, unknown>[];
+  if (rows.length === 0) return rows;
+
+  // shpjs decodes the field names, so read one row the way it types them to
+  // learn which names hold dates and yes/no values.
+  const firstRow = toArrayBuffer(dbf.subarray(0, end + 2 + header.getUint16(10, true)));
+  new DataView(firstRow).setUint32(4, 1, true);
+  const [sample] = parseDbf(firstRow, cpg) as Record<string, unknown>[];
+  const dates = Object.keys(sample).filter((name) => sample[name] instanceof Date);
+  const logicals = Object.keys(sample).filter((name) => typeof sample[name] === "boolean");
+
+  for (const row of rows) {
+    for (const name in row) if (Number.isNaN(row[name])) row[name] = null;
+    for (const name of dates) row[name] = dbfDate(row[name] as string);
+    for (const name of logicals) row[name] = dbfLogical(row[name] as string);
+  }
+  return rows;
+}
+
 /**
  * Parse an already-unzipped shapefile with shpjs's low-level parsers, so the
  * archive is not unzipped a second time (shpjs's `shp(zip)` re-inflates every
@@ -124,7 +179,7 @@ function parseShapefileComponents({ file, sidecar }: UnzippedShapefile): Feature
   const prj = sidecar.prj ? withWktDatumShift(decoder.decode(sidecar.prj)) : undefined;
   const cpg = sidecar.cpg ? decoder.decode(sidecar.cpg).trim() : undefined;
   const geometries = parseShp(toArrayBuffer(file.data), prj);
-  const attributes = parseDbf(toArrayBuffer(sidecar.dbf), cpg);
+  const attributes = parseDbfAttributes(sidecar.dbf, cpg);
   return normalizeShapefileResult(combine([geometries, attributes]));
 }
 
