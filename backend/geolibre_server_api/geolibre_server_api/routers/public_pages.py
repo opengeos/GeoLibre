@@ -65,10 +65,12 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
                 .join(Organization, ProjectRedirect.organization_id == Organization.id)
                 .where(Organization.slug == organization_slug, ProjectRedirect.slug == slug)
             )
-            response = ctx.redirect_response(session, redirect, principal, page=False)
+            response = ctx.redirect_response(
+                session, redirect, principal, page=False, request=request
+            )
             if response is not None:
                 return response
-        project = ctx.visible_read(session, project, principal)
+        project = ctx.visible_read(session, project, principal, request=request)
         body = ctx.raw_response(project, project.versions[-1], request)
         session.execute(
             update(Project).where(Project.id == project.id).values(views=Project.views + 1)
@@ -87,6 +89,7 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
     def organization_project_page(
         organization_slug: str,
         slug: str,
+        request: Request,
         principal: AuthPrincipal | None = Depends(optional_principal),
         session: Session = Depends(get_session),
     ):
@@ -102,10 +105,12 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
                 .join(Organization, ProjectRedirect.organization_id == Organization.id)
                 .where(Organization.slug == organization_slug, ProjectRedirect.slug == slug)
             )
-            response = ctx.redirect_response(session, redirect, principal, page=True)
+            response = ctx.redirect_response(
+                session, redirect, principal, page=True, request=request
+            )
             if response is not None:
                 return response
-        project = ctx.visible_read(session, project, principal)
+        project = ctx.visible_read(session, project, principal, request=request)
         log_project_activity(
             session, project.id, principal.account.id if principal else None, "open"
         )
@@ -139,10 +144,12 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
                 .join(Account, ProjectRedirect.account_id == Account.id)
                 .where(Account.username == username, ProjectRedirect.slug == slug)
             )
-            response = ctx.redirect_response(session, redirect, principal, page=False)
+            response = ctx.redirect_response(
+                session, redirect, principal, page=False, request=request
+            )
             if response is not None:
                 return response
-        project = ctx.visible_read(session, project, principal)
+        project = ctx.visible_read(session, project, principal, request=request)
         # Read the object first: a missing object is a 404 that should not count
         # as a view. Incremented in SQL so concurrent reads do not lose counts.
         body = ctx.raw_response(project, project.versions[-1], request)
@@ -193,11 +200,11 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
         clients normalized to their /64 prefix), because each check costs a
         scrypt hash and the route is anonymous.
         """
-        project = ctx.visible(session, project, principal)
+        project = ctx.visible(session, project, principal, request=request)
         key = (project.id, client_rate_limit_key(client_ip(request)))
         stamp = reserve_access_attempt(key)
         try:
-            project = ctx.visible_read(session, project, principal, password)
+            project = ctx.visible_read(session, project, principal, password, request=request)
         except HTTPException as error:
             if error.status_code != 401:
                 release_access_attempt(key, stamp)
@@ -255,6 +262,7 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
     def project_page(
         username: str,
         slug: str,
+        request: Request,
         principal: AuthPrincipal | None = Depends(optional_principal),
         session: Session = Depends(get_session),
     ):
@@ -274,10 +282,12 @@ def build_public_pages_router(ctx: AppContext) -> APIRouter:
                 .join(Account, ProjectRedirect.account_id == Account.id)
                 .where(Account.username == username, ProjectRedirect.slug == slug)
             )
-            response = ctx.redirect_response(session, redirect, principal, page=True)
+            response = ctx.redirect_response(
+                session, redirect, principal, page=True, request=request
+            )
             if response is not None:
                 return response
-        project = ctx.visible_read(session, project, principal)
+        project = ctx.visible_read(session, project, principal, request=request)
         log_project_activity(
             session, project.id, principal.account.id if principal else None, "open"
         )

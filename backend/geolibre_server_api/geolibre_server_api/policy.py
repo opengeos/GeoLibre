@@ -75,6 +75,43 @@ def organization_role(session: Session, organization_id: str, account_id: str) -
     )
 
 
+def _ip_in_allowlist(org_policy: OrganizationSecurityPolicy | None, request: Request) -> bool:
+    """Return True when ``request`` matches ``org_policy.admin_ip_allowlist_json`` (if set)."""
+    if org_policy is None:
+        return True
+    allowlist = json.loads(org_policy.admin_ip_allowlist_json or "[]")
+    if not allowlist:
+        return True
+    address = client_ip(request)
+    return address is not None and any(
+        address in normalize_ip_network(ipaddress.ip_network(entry, strict=False))
+        for entry in allowlist
+    )
+
+
+def admin_ip_allowed(session: Session, organization_id: str, request: Request) -> bool:
+    """Return True when ``request`` satisfies this organization's adminIpAllowlist (if any)."""
+    return _ip_in_allowlist(session.get(OrganizationSecurityPolicy, organization_id), request)
+
+
+def allowed_admin_organization_ids(
+    session: Session, account_id: str, request: Request
+) -> list[str]:
+    """Return organization IDs where ``account_id`` is an admin allowed from this network."""
+    rows = session.execute(
+        select(OrganizationMember.organization_id, OrganizationSecurityPolicy)
+        .outerjoin(
+            OrganizationSecurityPolicy,
+            OrganizationSecurityPolicy.organization_id == OrganizationMember.organization_id,
+        )
+        .where(
+            OrganizationMember.account_id == account_id,
+            OrganizationMember.role == "administrator",
+        )
+    ).all()
+    return [org_id for org_id, org_policy in rows if _ip_in_allowlist(org_policy, request)]
+
+
 def require_organization_admin(
     session: Session,
     organization_id: str,
@@ -92,14 +129,8 @@ def require_organization_admin(
     org_policy = session.get(OrganizationSecurityPolicy, organization_id)
     if org_policy is None:
         return organization
-    allowlist = json.loads(org_policy.admin_ip_allowlist_json or "[]")
-    if allowlist:
-        address = client_ip(request)
-        if address is None or not any(
-            address in normalize_ip_network(ipaddress.ip_network(entry, strict=False))
-            for entry in allowlist
-        ):
-            raise HTTPException(403, "administrative access is not allowed from this network")
+    if not _ip_in_allowlist(org_policy, request):
+        raise HTTPException(403, "administrative access is not allowed from this network")
     max_age = org_policy.admin_reauth_seconds
     if mutation and max_age:
         now_ts = request.app.state.clock()

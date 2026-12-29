@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -36,6 +37,7 @@ from geolibre_server_api.org_models import (
     OrganizationMember,
 )
 from geolibre_server_api.policy import (
+    allowed_admin_organization_ids,
     require_organization_admin,
 )
 from geolibre_server_api.project_models import (
@@ -73,6 +75,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/users/{username}/projects", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def get_user_projects(
         username: str,
+        request: Request,
         response: Response,
         limit: Annotated[int, Query(ge=1, le=100)] = 24,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -101,12 +104,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             .offset(offset)
             .limit(limit)
         ).all()
-        access_cache = ctx.preload_project_access(session, account, list(projects))
+        access_cache = ctx.preload_project_access(session, account, list(projects), request=request)
         if account is not None:
             response.headers["Cache-Control"] = "private, no-store"
         return {
             "projects": [
-                ctx.project_json(project, session, account, access_cache=access_cache)
+                ctx.project_json(
+                    project, session, account, access_cache=access_cache, request=request
+                )
                 for project in projects
             ]
         }
@@ -114,6 +119,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/projects", status_code=201)
     def post_project(
         body: ProjectCreate,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
@@ -156,14 +162,18 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                     body.role,
                     expires_at,
                     body.password,
+                    principal=principal,
+                    request=request,
                 ),
                 session,
                 principal.account,
+                request=request,
             )
         }
 
     @router.get("/api/shares")
     def list_shares(
+        request: Request,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
         principal: AuthPrincipal = Depends(require_scope("read:projects")),
@@ -175,16 +185,13 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         see and revoke them.
         """
         account = principal.account
-        admin_org_ids = select(OrganizationMember.organization_id).where(
-            OrganizationMember.account_id == account.id,
-            OrganizationMember.role == "administrator",
-        )
+        admin_org_ids = allowed_admin_organization_ids(session, account.id, request)
         creator_org_ids = select(OrganizationMember.organization_id).where(
             OrganizationMember.account_id == account.id,
-            OrganizationMember.role.in_(("publisher", "member")),
+            OrganizationMember.role.in_(("administrator", "publisher", "member")),
         )
-        # Push can_manage_project into SQL so pagination and total are exact
-        # without per-row authorization queries.
+        # Push manageable-project visibility (creator + allowed-network admin)
+        # into SQL so pagination and total are exact without per-row queries.
         manageable = or_(
             Project.organization_id.is_(None) & (Project.owner_id == account.id),
             Project.organization_id.in_(admin_org_ids),
@@ -202,10 +209,12 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                 .limit(limit)
             ).all()
         )
-        access_cache = ctx.preload_project_access(session, account, projects)
+        access_cache = ctx.preload_project_access(session, account, projects, request=request)
         return {
             "shares": [
-                ctx.project_json(project, session, account, access_cache=access_cache)
+                ctx.project_json(
+                    project, session, account, access_cache=access_cache, request=request
+                )
                 | {"projectSlug": project.slug}
                 for project in projects
             ],
@@ -217,6 +226,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/shares/{share_id}", status_code=204)
     def revoke_share(
         share_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
@@ -224,7 +234,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
 
         The project and its versions are kept; only the link stops working.
         """
-        project = ctx.owned(session, session.get(Project, share_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, share_id), principal, request, mutation=True
+        )
         if project.visibility not in {"public", "unlisted"}:
             # Organization-wide access is not a link share; revoking it here would
             # silently remove it, so it stays managed through project settings.
@@ -245,6 +257,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/projects", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def list_projects(
+        request: Request,
         response: Response,
         limit: Annotated[int, Query(ge=1, le=100)] = 24,
         offset: Annotated[int, Query(ge=0)] = 0,
@@ -289,10 +302,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             organization_ids = select(OrganizationMember.organization_id).where(
                 OrganizationMember.account_id == account.id
             )
-            admin_organization_ids = select(OrganizationMember.organization_id).where(
-                OrganizationMember.account_id == account.id,
-                OrganizationMember.role == "administrator",
-            )
+            admin_organization_ids = allowed_admin_organization_ids(session, account.id, request)
             active_creator_organization_ids = select(OrganizationMember.organization_id).where(
                 OrganizationMember.account_id == account.id,
                 OrganizationMember.role.in_(["administrator", "publisher", "member"]),
@@ -364,12 +374,13 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                 query.options(*LISTING_EAGER_LOADS).order_by(*order_by).offset(offset).limit(limit)
             ).all()
         )
-        access_cache = ctx.preload_project_access(session, account, projects)
+        access_cache = ctx.preload_project_access(session, account, projects, request=request)
         if account is not None:
             response.headers["Cache-Control"] = "private, no-store"
         return {
             "projects": [
-                ctx.project_json(p, session, account, access_cache=access_cache) for p in projects
+                ctx.project_json(p, session, account, access_cache=access_cache, request=request)
+                for p in projects
             ],
             "limit": limit,
             "offset": offset,
@@ -379,13 +390,18 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/projects/{project_id}", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def get_project(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal | None = Depends(optional_principal),
         session: Session = Depends(get_session),
     ):
         """Return one project; non-public reads need read:projects."""
         account = principal.account if principal is not None else None
-        project = ctx.visible_read(session, session.get(Project, project_id), principal)
-        response = JSONResponse({"project": ctx.project_json(project, session, account)})
+        project = ctx.visible_read(
+            session, session.get(Project, project_id), principal, request=request
+        )
+        response = JSONResponse(
+            {"project": ctx.project_json(project, session, account, request=request)}
+        )
         if ctx.protected(project) or account is not None:
             response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -393,11 +409,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/projects/{project_id}/activity")
     def get_project_activity(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("read:projects")),
         session: Session = Depends(get_session),
     ):
         """Return the activity log for one of the caller's own projects."""
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=False
+        )
         activities = session.scalars(
             select(ProjectActivity)
             .where(ProjectActivity.project_id == project.id)
@@ -409,11 +428,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/projects/{project_id}/activity", status_code=204)
     def delete_project_activity(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
         """Clear the activity log of one of the caller's own projects."""
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=True
+        )
         session.execute(delete(ProjectActivity).where(ProjectActivity.project_id == project.id))
         session.commit()
         return Response(status_code=204)
@@ -428,7 +450,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     ):
         """Patch one of the caller's projects; raising to public needs share:public."""
         account = principal.account
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=True
+        )
         old_visibility = project.visibility
         updates = body.model_dump(exclude_unset=True)
         final_visibility = updates.get("visibility", project.visibility)
@@ -451,6 +475,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             final_visibility,
             final_organization_id,
             group_ids_to_validate or [],
+            principal=principal,
+            request=request,
+            check_public_override=old_visibility != "public" or organization_changes,
         )
         if organization_changes or "organization_id" in updates:
             # The organization owns its projects: only its administrator may move
@@ -509,7 +536,13 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                     # the project; release locks and retry so destination Account is
                     # always locked before Project.
                     session.rollback()
-                    project = ctx.owned(session, session.get(Project, project_id), principal)
+                    project = ctx.owned(
+                        session,
+                        session.get(Project, project_id),
+                        principal,
+                        request,
+                        mutation=True,
+                    )
                     continue
                 ctx.validate_access_targets(
                     session,
@@ -518,6 +551,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                     final_organization_id,
                     (final_group_ids if "group_ids" in updates or organization_changes else [])
                     or [],
+                    principal=principal,
+                    request=request,
+                    check_public_override=old_visibility != "public" or organization_changes,
                 )
                 if organization_changes:
                     ctx.require_project_move_authority(session, project, principal, request)
@@ -590,17 +626,18 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         except IntegrityError:
             session.rollback()
             raise HTTPException(409, "project slug already exists") from None
-        return {"project": ctx.project_json(project, session, account)}
+        return {"project": ctx.project_json(project, session, account, request=request)}
 
     @router.put("/api/projects/{project_id}/content", status_code=201)
     def update_content(
         project_id: str,
         body: ContentUpdate,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
         """Write a new version of a project the caller owns or may shared-update."""
-        project = ctx.editable(session.get(Project, project_id), principal, session)
+        project = ctx.editable(session.get(Project, project_id), principal, session, request)
         parse_content(body.content, ctx.max_project_bytes)
         content_bytes = body.content.encode()
         # Allocated from max(number) and committed *before* the object is
@@ -634,13 +671,16 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
                 ),
                 principal,
                 session,
+                request,
             )
             if (
                 project.organization_id != expected_org_id
                 or (project.owner_id or principal.account.id) != expected_owner_id
             ):
                 session.rollback()
-                project = ctx.editable(session.get(Project, project_id), principal, session)
+                project = ctx.editable(
+                    session.get(Project, project_id), principal, session, request
+                )
                 continue
             number = (
                 session.scalar(
@@ -663,7 +703,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             except (IntegrityError, OperationalError):
                 # See create_project: a SQLite lock is transient and retryable.
                 session.rollback()
-                project = ctx.editable(session.get(Project, project_id), principal, session)
+                project = ctx.editable(
+                    session.get(Project, project_id), principal, session, request
+                )
         else:
             raise HTTPException(409, "could not allocate a version number; retry")
         current_number = number - 1
@@ -679,7 +721,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         session.commit()
         session.refresh(project)
         result = {
-            "project": ctx.project_json(project, session, principal.account),
+            "project": ctx.project_json(project, session, principal.account, request=request),
             "version": number,
         }
         if conflict:
@@ -692,11 +734,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/projects/{project_id}", status_code=204)
     def delete_project_route(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
         """Delete one of the caller's projects and its stored objects."""
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=True
+        )
         if project.delete_protected:
             raise HTTPException(409, DELETE_PROTECTED)
         session.delete(project)
@@ -706,6 +751,7 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/projects/{project_id}/forks", status_code=201)
     def fork_project(
         project_id: str,
+        request: Request,
         # Optional so the body may be omitted entirely: "fork this project" with
         # no options is the common call, and every field already has a default.
         # Without this FastAPI treats the body as required and answers 422. The
@@ -716,7 +762,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         session: Session = Depends(get_session),
     ):
         """Fork a project; forking a protected source or publishing needs extra scopes."""
-        source = ctx.visible_read(session, session.get(Project, project_id), principal)
+        source = ctx.visible_read(
+            session, session.get(Project, project_id), principal, request=request
+        )
         content = ctx.object_storage.get(source.versions[-1].object_key).decode()
         fork_visibility = (body or ForkRequest()).visibility
         if fork_visibility == "public":
@@ -736,6 +784,8 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             fork_visibility,
             fork_organization_id,
             commit=False,
+            principal=principal,
+            request=request,
         )
         # Incremented in SQL rather than read-modify-write in Python, so
         # concurrent forks cannot lose each other's increments. The contract in
@@ -748,17 +798,18 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         )
         session.commit()
         session.refresh(fork)
-        return {"project": ctx.project_json(fork, session, principal.account)}
+        return {"project": ctx.project_json(fork, session, principal.account, request=request)}
 
     @router.get("/api/projects/{project_id}/versions")
     def list_versions(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("read:projects")),
         session: Session = Depends(get_session),
     ):
         """List a visible project's versions, newest first (needs read:projects)."""
-        project = ctx.visible(session, session.get(Project, project_id), principal)
-        ctx.link_gate(session, project, principal, None)
+        project = ctx.visible(session, session.get(Project, project_id), principal, request=request)
+        ctx.link_gate(session, project, principal, None, request=request)
         body = {
             "versions": [
                 {
@@ -783,7 +834,9 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         session: Session = Depends(get_session),
     ):
         """Fetch one project version; non-public fetches need read:projects."""
-        project = ctx.visible_read(session, session.get(Project, project_id), principal)
+        project = ctx.visible_read(
+            session, session.get(Project, project_id), principal, request=request
+        )
         version = session.get(Version, (project_id, number))
         if version is None:
             raise HTTPException(404, "project version not found")
@@ -813,11 +866,10 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
         def _verify_project_access() -> str:
             with ctx.sessions() as db:
                 account = ctx._require_active_account(db, account_id)
-                project = db.get(Project, project_id)
-                if project is None:
-                    raise HTTPException(404, "project not found")
-                if not ctx.can_manage_project(db, project, account):
-                    raise HTTPException(403, "project ownership required")
+                db_principal = replace(principal, account=account)
+                project = ctx.owned(
+                    db, db.get(Project, project_id), db_principal, request, mutation=True
+                )
                 return project.id
 
         verified_project_id = await run_in_threadpool(_verify_project_access)
@@ -850,15 +902,18 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
             )
             with lock_ctx, ctx.sessions() as db:
                 account = ctx._require_active_account(db, account_id)
-                project = db.scalar(
-                    select(Project)
-                    .where(Project.id == verified_project_id)
-                    .with_for_update(key_share=True)
+                db_principal = replace(principal, account=account)
+                project = ctx.owned(
+                    db,
+                    db.scalar(
+                        select(Project)
+                        .where(Project.id == verified_project_id)
+                        .with_for_update(key_share=True)
+                    ),
+                    db_principal,
+                    request,
+                    mutation=True,
                 )
-                if project is None:
-                    raise HTTPException(404, "project not found")
-                if not ctx.can_manage_project(db, project, account):
-                    raise HTTPException(403, "project ownership required")
                 ctx.object_storage.put(f"projects/{project.id}/thumbnail", data, content_type)
                 db.execute(
                     update(Project)
@@ -872,11 +927,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/projects/{project_id}/thumbnail", openapi_extra=OPTIONAL_AUTH_OPENAPI)
     def get_thumbnail(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal | None = Depends(optional_principal),
         session: Session = Depends(get_session),
     ):
         """Fetch a project thumbnail; non-public reads need read:projects."""
-        project = ctx.visible_read(session, session.get(Project, project_id), principal)
+        project = ctx.visible_read(
+            session, session.get(Project, project_id), principal, request=request
+        )
         if not project.thumbnail_type:
             raise HTTPException(404, "thumbnail not found")
         try:
@@ -893,11 +951,14 @@ def build_projects_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/projects/{project_id}/thumbnail", status_code=204)
     def delete_thumbnail(
         project_id: str,
+        request: Request,
         principal: AuthPrincipal = Depends(require_scope("write:projects")),
         session: Session = Depends(get_session),
     ):
         """Remove a project's thumbnail."""
-        project = ctx.owned(session, session.get(Project, project_id), principal)
+        project = ctx.owned(
+            session, session.get(Project, project_id), principal, request, mutation=True
+        )
         ctx.object_storage.delete(f"projects/{project.id}/thumbnail")
         project.thumbnail_type = None
         project.updated_at = now()
