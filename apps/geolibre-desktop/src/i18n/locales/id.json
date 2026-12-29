@@ -3596,7 +3596,23 @@
     "fillColorForLayer": "Warna isi untuk {{name}}",
     "strokeColor": "Warna garis tepi",
     "strokeColorForLayer": "Warna garis tepi untuk {{name}}",
-    "resetLayer": "Setel ulang ke peta utama"
+    "resetLayer": "Setel ulang ke peta utama",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Tampilkan semua {{name}} di peta ini"
+  },
+  "smallMultiples": {
+    "title": "Rangkaian peta kecil",
+    "description": "Bagi satu layer menjadi peta-peta kecil yang bergerak bersama, satu untuk setiap nilai bidang.",
+    "layer": "Layer",
+    "field": "Bidang",
+    "chooseField": "Pilih bidang",
+    "splitBy": "Bagi berdasarkan",
+    "maps": "Satu peta untuk setiap nilai",
+    "mainMapHint": "Peta utama tetap menampilkan semua nilai.",
+    "limit": "Hingga {{max}} dari {{total}} nilai muat di sampingnya.",
+    "tooManyValues": "Bidang ini memiliki terlalu banyak nilai berbeda. Pilih bidang dengan nilai lebih sedikit, seperti kategori atau tahun.",
+    "noLayers": "Tambahkan layer vektor terlebih dahulu.",
+    "show_other": "Tampilkan {{count}} peta"
   },
   "overviewMap": {
     "title": "Ikhtisar",
@@ -5224,6 +5240,7 @@
       "resetPitch": "Atur Ulang Kemiringan",
       "resetPitchBearing": "Atur Ulang Kemiringan & Arah",
       "setView": "Atur Tampilan",
+      "smallMultiples": "Rangkaian peta kecil",
       "viewComments": "Lihat komentar",
       "zoomIn": "Perbesar",
       "zoomOut": "Perkecil",
@@ -5585,6 +5602,7 @@
       "splitViewGrid2x2": "Grid 2 × 2",
       "splitViewGrid2x3": "Grid 2 × 3",
       "splitViewGrid3x3": "Grid 3 × 3",
+      "smallMultiples": "Rangkaian peta kecil…",
       "splitViewSync": "Sinkronkan tampilan",
       "splitViewSyncLayers": "Kunci layer di semua tampilan",
       "splitViewMirrorLayers": "Cerminkan layer utama",
@@ -6796,6 +6814,17 @@
       "needsWebAddress": "Kumpulan ubin point cloud hanya dapat membaca ubin di alamat web (http atau https), bukan {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Katalog ini tidak memiliki layanan pencarian, sehingga pencariannya tidak dapat ditulis sebagai skrip.",
+      "credential": "Alamat katalog memuat kata sandi, token, atau kunci. Skrip akan membagikannya, sehingga skrip tidak ditulis.",
+      "directionControl": "Pencarian memuat karakter kontrol arah teks, yang akan membuat skrip terbaca berbeda dari yang dilakukannya.",
+      "tooLarge": "Pencarian terlalu besar untuk ditulis sebagai skrip. Gunakan area pencarian yang lebih kecil.",
+      "notHttp": "Alamat pencarian katalog bukan alamat http atau https, sehingga tidak ditulis sebagai skrip.",
+      "credentialField": "Pencarian memuat “{{field}}”, yang tampak seperti kata sandi, token, atau kunci. Skrip akan membagikannya, sehingga skrip tidak ditulis.",
+      "getOnly": "Katalog ini hanya menjawab pencarian sebagai permintaan GET, yang belum dapat diulang oleh skrip."
+    }
+  },
   "stacPlugin": {
     "title": "Katalog STAC",
     "footprintLayerName": "Jejak pencarian STAC",
@@ -6870,6 +6899,14 @@
     "pointCloudsGroup": "Point cloud STAC ({{count}})",
     "pointCloudsVpc": "Simpan sebagai .vpc",
     "pointCloudsVpcHint": "Simpan point cloud dari hasil yang dipilih sebagai point cloud virtual (.vpc), yaitu daftar ubin yang dibuka GeoLibre sebagai satu layer",
+    "exportScript": "Ekspor skrip…",
+    "exportScriptHint": "Simpan pencarian ini sebagai skrip yang mengirim permintaan yang sama ke katalog tanpa GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Notebook Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Pencarian disimpan sebagai {{fileName}}.",
     "pointCloudsVpcSaved_other": "Point cloud virtual berisi {{count}} ubin telah disimpan.",
     "pointCloudsVpcLeftOut_other": "{{count}} hasil tidak dapat dicantumkan: bukan file COPC atau EPT, atau tidak memiliki area cakupan atau alamat web yang dapat dibagikan.",
     "mosaicTruncated_other": "Hanya {{count}} scene pertama yang digunakan.",

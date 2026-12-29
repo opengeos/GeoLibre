@@ -4100,7 +4100,28 @@
     "fillColorForLayer": "لون التعبئة لـ {{name}}",
     "strokeColor": "لون الحد",
     "strokeColorForLayer": "لون الحد لـ {{name}}",
-    "resetLayer": "إعادة التعيين إلى الرئيسية"
+    "resetLayer": "إعادة التعيين إلى الرئيسية",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "إظهار كل محتوى {{name}} في هذه الخريطة"
+  },
+  "smallMultiples": {
+    "title": "خرائط صغيرة متعددة",
+    "description": "قسّم طبقة إلى خرائط صغيرة تتحرك معًا، واحدة لكل قيمة من قيم الحقل.",
+    "layer": "الطبقة",
+    "field": "الحقل",
+    "chooseField": "اختر حقلًا",
+    "splitBy": "التقسيم حسب",
+    "maps": "خريطة لكل قيمة",
+    "mainMapHint": "تستمر الخريطة الرئيسية في إظهار جميع القيم.",
+    "limit": "يتسع المكان بجانبها لما يصل إلى {{max}} من أصل {{total}} من القيم.",
+    "tooManyValues": "يحتوي هذا الحقل على قيم مختلفة كثيرة جدًا. اختر حقلًا بقيم أقل، مثل فئة أو سنة.",
+    "noLayers": "أضف طبقة متجهة أولًا.",
+    "show_zero": "إظهار {{count}} خريطة",
+    "show_one": "إظهار {{count}} خريطة",
+    "show_two": "إظهار {{count}} خريطتين",
+    "show_few": "إظهار {{count}} خرائط",
+    "show_many": "إظهار {{count}} خريطة",
+    "show_other": "إظهار {{count}} خريطة"
   },
   "overviewMap": {
     "title": "نظرة عامة",
@@ -5773,6 +5794,7 @@
       "resetPitch": "إعادة تعيين الميل",
       "resetPitchBearing": "إعادة تعيين الميل والاتجاه",
       "setView": "ضبط العرض",
+      "smallMultiples": "خرائط صغيرة متعددة",
       "viewComments": "عرض التعليقات",
       "zoomIn": "تكبير",
       "zoomOut": "تصغير",
@@ -6134,6 +6156,7 @@
       "splitViewGrid2x2": "شبكة 2 × 2",
       "splitViewGrid2x3": "شبكة 2 × 3",
       "splitViewGrid3x3": "شبكة 3 × 3",
+      "smallMultiples": "خرائط صغيرة متعددة…",
       "splitViewSync": "مزامنة العروض",
       "splitViewSyncLayers": "قفل الطبقات عبر العروض",
       "splitViewMirrorLayers": "مطابقة طبقات الخريطة الرئيسية",
@@ -7525,6 +7548,17 @@
       "needsWebAddress": "لا يمكن لمجموعة بلاطات سحابة النقاط قراءة البلاطات إلا من عناوين الويب (http أو https)، وليس من {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "لا يوفر هذا الكتالوج خدمة بحث، لذا لا يمكن كتابة البحث كبرنامج نصي.",
+      "credential": "يحتوي عنوان الكتالوج على كلمة مرور أو رمز وصول أو مفتاح. سيكشفه البرنامج النصي، لذا لن يُكتب.",
+      "directionControl": "يحتوي البحث على محرف تحكم في اتجاه النص، ما يجعل البرنامج النصي يُقرأ على نحو مختلف عمّا يفعله.",
+      "tooLarge": "البحث أكبر من أن يُكتب كبرنامج نصي. استخدم منطقة بحث أصغر.",
+      "notHttp": "عنوان البحث في الكتالوج ليس عنوان http أو https، لذا لن يُكتب كبرنامج نصي.",
+      "credentialField": "يحتوي البحث على «{{field}}»، ويبدو أنه كلمة مرور أو رمز وصول أو مفتاح. سيكشفه البرنامج النصي، لذا لن يُكتب.",
+      "getOnly": "استجاب هذا الكتالوج للبحث كطلب GET فقط، ولا يكرره البرنامج النصي بعد."
+    }
+  },
   "stacPlugin": {
     "title": "كتالوجات STAC",
     "footprintLayerName": "حدود نتائج بحث STAC",
@@ -7624,6 +7658,14 @@
     "pointCloudsGroup": "سحب STAC النقطية ({{count}})",
     "pointCloudsVpc": "حفظ بصيغة ‎.vpc",
     "pointCloudsVpcHint": "حفظ السحب النقطية للنتائج المحددة كسحابة نقاط افتراضية (‎.vpc)، وهي قائمة بلاطات يفتحها GeoLibre كطبقة واحدة",
+    "exportScript": "تصدير البرنامج النصي…",
+    "exportScriptHint": "حفظ هذا البحث كبرنامج نصي يرسل الطلب نفسه إلى الكتالوج من دون GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "دفتر Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "حُفظ البحث باسم {{fileName}}.",
     "pointCloudsVpcSaved_zero": "حُفظت سحابة نقاط افتراضية من {{count}} بلاطة.",
     "pointCloudsVpcSaved_one": "حُفظت سحابة نقاط افتراضية من {{count}} بلاطة.",
     "pointCloudsVpcSaved_two": "حُفظت سحابة نقاط افتراضية من {{count}} بلاطتين.",

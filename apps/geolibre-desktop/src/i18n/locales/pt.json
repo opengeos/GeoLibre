@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "Cor de preenchimento de {{name}}",
     "strokeColor": "Cor do contorno",
     "strokeColorForLayer": "Cor do contorno de {{name}}",
-    "resetLayer": "Redefinir para o principal"
+    "resetLayer": "Redefinir para o principal",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Mostrar tudo de {{name}} neste mapa"
+  },
+  "smallMultiples": {
+    "title": "Pequenos mapas múltiplos",
+    "description": "Divida uma camada em mapas pequenos que se movem juntos, um para cada valor de um campo.",
+    "layer": "Camada",
+    "field": "Campo",
+    "chooseField": "Escolha um campo",
+    "splitBy": "Dividir por",
+    "maps": "Um mapa para cada valor",
+    "mainMapHint": "O mapa principal continua mostrando todos os valores.",
+    "limit": "Até {{max}} dos {{total}} valores cabem ao lado dele.",
+    "tooManyValues": "Este campo tem valores diferentes demais. Escolha um com menos valores, como uma categoria ou um ano.",
+    "noLayers": "Adicione uma camada vetorial primeiro.",
+    "show_one": "Mostrar {{count}} mapa",
+    "show_other": "Mostrar {{count}} mapas"
   },
   "overviewMap": {
     "title": "Visão geral",
@@ -5334,6 +5351,7 @@
       "resetPitch": "Redefinir inclinação",
       "resetPitchBearing": "Redefinir inclinação e direção",
       "setView": "Definir visualização",
+      "smallMultiples": "Pequenos mapas múltiplos",
       "viewComments": "Ver comentários",
       "zoomIn": "Ampliar",
       "zoomOut": "Reduzir",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "Grade 2 × 2",
       "splitViewGrid2x3": "Grade 2 × 3",
       "splitViewGrid3x3": "Grade 3 × 3",
+      "smallMultiples": "Pequenos mapas múltiplos…",
       "splitViewSync": "Sincronizar visualizações",
       "splitViewSyncLayers": "Bloquear camadas entre as vistas",
       "splitViewMirrorLayers": "Espelhar camadas principais",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "Um conjunto de tiles de nuvem de pontos só pode ler tiles em endereços da web (http ou https), não {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Este catálogo não oferece busca, portanto ela não pode ser escrita como script.",
+      "credential": "O endereço do catálogo contém uma senha, um token ou uma chave. Um script compartilharia esse dado, portanto nenhum é escrito.",
+      "directionControl": "A busca contém um caractere de controle de direção do texto, que faria o script ser lido de forma diferente do que ele faz.",
+      "tooLarge": "A busca é grande demais para ser escrita como script. Use uma área de busca menor.",
+      "notHttp": "O endereço de busca do catálogo não é um endereço http ou https, portanto não é escrito como script.",
+      "credentialField": "A busca contém “{{field}}”, que parece uma senha, um token ou uma chave. Um script compartilharia esse dado, portanto nenhum é escrito.",
+      "getOnly": "Este catálogo respondeu à busca apenas como uma solicitação GET, que um script ainda não repete."
+    }
+  },
   "stacPlugin": {
     "title": "Catálogos STAC",
     "footprintLayerName": "Contornos de busca STAC",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "Nuvens de pontos STAC ({{count}})",
     "pointCloudsVpc": "Salvar como .vpc",
     "pointCloudsVpcHint": "Salvar as nuvens de pontos dos resultados selecionados como uma nuvem de pontos virtual (.vpc), uma lista de tiles que o GeoLibre abre como uma única camada",
+    "exportScript": "Exportar script…",
+    "exportScriptHint": "Salvar esta busca como um script que faz a mesma solicitação ao catálogo sem o GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Notebook Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Busca salva como {{fileName}}.",
     "pointCloudsVpcSaved_one": "Nuvem de pontos virtual de {{count}} tile salva.",
     "pointCloudsVpcSaved_other": "Nuvem de pontos virtual de {{count}} tiles salva.",
     "pointCloudsVpcLeftOut_one": "{{count}} resultado não pôde ser listado: não é um arquivo COPC ou EPT, ou não tem contorno ou endereço da web compartilhável.",

@@ -3699,7 +3699,24 @@
     "fillColorForLayer": "Couleur de remplissage de {{name}}",
     "strokeColor": "Couleur du contour",
     "strokeColorForLayer": "Couleur du contour de {{name}}",
-    "resetLayer": "Rétablir la carte principale"
+    "resetLayer": "Rétablir la carte principale",
+    "layerFilter": "{{field}} : {{value}}",
+    "clearLayerFilter": "Afficher tout le contenu de {{name}} dans cette carte"
+  },
+  "smallMultiples": {
+    "title": "Petites cartes multiples",
+    "description": "Divisez une couche en petites cartes qui se déplacent ensemble, une pour chaque valeur d'un champ.",
+    "layer": "Couche",
+    "field": "Champ",
+    "chooseField": "Choisir un champ",
+    "splitBy": "Diviser par",
+    "maps": "Une carte pour chaque valeur",
+    "mainMapHint": "La carte principale continue d'afficher toutes les valeurs.",
+    "limit": "Jusqu'à {{max}} des {{total}} valeurs tiennent à côté.",
+    "tooManyValues": "Ce champ contient trop de valeurs différentes. Choisissez-en un qui en a moins, comme une catégorie ou une année.",
+    "noLayers": "Ajoutez d'abord une couche vectorielle.",
+    "show_one": "Afficher {{count}} carte",
+    "show_other": "Afficher {{count}} cartes"
   },
   "overviewMap": {
     "title": "Vue d'ensemble",
@@ -5336,6 +5353,7 @@
       "resetPitch": "Réinitialiser l'inclinaison",
       "resetPitchBearing": "Réinitialiser l'inclinaison et l'orientation",
       "setView": "Définir la vue",
+      "smallMultiples": "Petites cartes multiples",
       "viewComments": "Afficher les commentaires",
       "zoomIn": "Zoomer",
       "zoomOut": "Dézoomer",
@@ -5697,6 +5715,7 @@
       "splitViewGrid2x2": "Grille 2 × 2",
       "splitViewGrid2x3": "Grille 2 × 3",
       "splitViewGrid3x3": "Grille 3 × 3",
+      "smallMultiples": "Petites cartes multiples…",
       "splitViewSync": "Synchroniser les vues",
       "splitViewSyncLayers": "Verrouiller les couches dans toutes les vues",
       "splitViewMirrorLayers": "Copier les couches de la carte principale",
@@ -6944,6 +6963,17 @@
       "needsWebAddress": "Un jeu de tuiles de nuage de points ne peut lire que des tuiles situées à des adresses web (http ou https), pas {{address}}."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Ce catalogue ne propose pas de recherche : elle ne peut donc pas être écrite sous forme de script.",
+      "credential": "L'adresse du catalogue contient un mot de passe, un jeton ou une clé. Un script le divulguerait, aucun n'est donc écrit.",
+      "directionControl": "La recherche contient un caractère de contrôle de direction du texte : le script se lirait alors autrement que ce qu'il fait.",
+      "tooLarge": "La recherche est trop volumineuse pour être écrite sous forme de script. Utilisez une zone de recherche plus petite.",
+      "notHttp": "L'adresse de recherche du catalogue n'est pas une adresse http ou https, elle n'est donc pas écrite sous forme de script.",
+      "credentialField": "La recherche contient « {{field}} », qui ressemble à un mot de passe, un jeton ou une clé. Un script le divulguerait, aucun n'est donc écrit.",
+      "getOnly": "Ce catalogue n'a répondu à la recherche que par une requête GET, qu'un script ne reproduit pas encore."
+    }
+  },
   "stacPlugin": {
     "title": "Catalogues STAC",
     "footprintLayerName": "Emprises de recherche STAC",
@@ -7023,6 +7053,14 @@
     "pointCloudsGroup": "Nuages de points STAC ({{count}})",
     "pointCloudsVpc": "Enregistrer en .vpc",
     "pointCloudsVpcHint": "Enregistrer les nuages de points des résultats sélectionnés comme nuage de points virtuel (.vpc), une liste de tuiles que GeoLibre ouvre comme une seule couche",
+    "exportScript": "Exporter le script…",
+    "exportScriptHint": "Enregistrer cette recherche sous forme de script qui envoie la même requête au catalogue sans GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Notebook Jupyter",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Recherche enregistrée sous {{fileName}}.",
     "pointCloudsVpcSaved_one": "Nuage de points virtuel de {{count}} tuile enregistré.",
     "pointCloudsVpcSaved_other": "Nuage de points virtuel de {{count}} tuiles enregistré.",
     "pointCloudsVpcLeftOut_one": "{{count}} résultat n'a pas pu être listé : ce n'est pas un fichier COPC ou EPT, ou il n'a pas d'emprise ou d'adresse web partageable.",

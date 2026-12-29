@@ -3596,7 +3596,23 @@
     "fillColorForLayer": "สีเติมของ {{name}}",
     "strokeColor": "สีเส้นขอบ",
     "strokeColorForLayer": "สีเส้นขอบของ {{name}}",
-    "resetLayer": "รีเซ็ตตามแผนที่หลัก"
+    "resetLayer": "รีเซ็ตตามแผนที่หลัก",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "แสดง {{name}} ทั้งหมดในแผนที่นี้"
+  },
+  "smallMultiples": {
+    "title": "ชุดแผนที่ย่อย",
+    "description": "แบ่งเลเยอร์เป็นแผนที่ขนาดเล็กที่เคลื่อนไปพร้อมกัน หนึ่งแผนที่ต่อหนึ่งค่าของฟิลด์",
+    "layer": "เลเยอร์",
+    "field": "ฟิลด์",
+    "chooseField": "เลือกฟิลด์",
+    "splitBy": "แบ่งตาม",
+    "maps": "หนึ่งแผนที่ต่อหนึ่งค่า",
+    "mainMapHint": "แผนที่หลักยังคงแสดงทุกค่า",
+    "limit": "วางข้างแผนที่หลักได้สูงสุด {{max}} จาก {{total}} ค่า",
+    "tooManyValues": "ฟิลด์นี้มีค่าที่ต่างกันมากเกินไป เลือกฟิลด์ที่มีค่าน้อยกว่า เช่น หมวดหมู่หรือปี",
+    "noLayers": "เพิ่มเลเยอร์เวกเตอร์ก่อน",
+    "show_other": "แสดง {{count}} แผนที่"
   },
   "overviewMap": {
     "title": "ภาพรวม",
@@ -5224,6 +5240,7 @@
       "resetPitch": "รีเซ็ตมุมก้มเงย",
       "resetPitchBearing": "รีเซ็ตมุมก้มเงยและทิศทาง",
       "setView": "กำหนดมุมมอง",
+      "smallMultiples": "ชุดแผนที่ย่อย",
       "viewComments": "ดูความคิดเห็น",
       "zoomIn": "ซูมเข้า",
       "zoomOut": "ซูมออก",
@@ -5585,6 +5602,7 @@
       "splitViewGrid2x2": "กริด 2 × 2",
       "splitViewGrid2x3": "กริด 2 × 3",
       "splitViewGrid3x3": "กริด 3 × 3",
+      "smallMultiples": "ชุดแผนที่ย่อย…",
       "splitViewSync": "ซิงค์มุมมอง",
       "splitViewSyncLayers": "ล็อกเลเยอร์ในทุกมุมมอง",
       "splitViewMirrorLayers": "ทำตามเลเยอร์ของแผนที่หลัก",
@@ -6796,6 +6814,17 @@
       "needsWebAddress": "ชุดไทล์พอยต์คลาวด์อ่านได้เฉพาะไทล์ที่อยู่บนเว็บ (http หรือ https) เท่านั้น ไม่ใช่ {{address}}"
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "แคตตาล็อกนี้ไม่มีบริการค้นหา จึงไม่สามารถเขียนการค้นหาเป็นสคริปต์ได้",
+      "credential": "ที่อยู่ของแคตตาล็อกมีรหัสผ่าน โทเค็น หรือคีย์ สคริปต์จะเปิดเผยข้อมูลนั้น จึงไม่มีการเขียนสคริปต์",
+      "directionControl": "การค้นหามีอักขระควบคุมทิศทางข้อความ ซึ่งจะทำให้สคริปต์อ่านแล้วต่างจากสิ่งที่ทำจริง",
+      "tooLarge": "การค้นหามีขนาดใหญ่เกินกว่าจะเขียนเป็นสคริปต์ ใช้พื้นที่ค้นหาที่เล็กลง",
+      "notHttp": "ที่อยู่การค้นหาของแคตตาล็อกไม่ใช่ที่อยู่ http หรือ https จึงไม่ถูกเขียนเป็นสคริปต์",
+      "credentialField": "การค้นหามี “{{field}}” ซึ่งดูเหมือนรหัสผ่าน โทเค็น หรือคีย์ สคริปต์จะเปิดเผยข้อมูลนั้น จึงไม่มีการเขียนสคริปต์",
+      "getOnly": "แคตตาล็อกนี้ตอบการค้นหาเฉพาะแบบคำขอ GET ซึ่งสคริปต์ยังทำซ้ำไม่ได้"
+    }
+  },
   "stacPlugin": {
     "title": "แคตตาล็อก STAC",
     "footprintLayerName": "ขอบเขตผลการค้นหา STAC",
@@ -6870,6 +6899,14 @@
     "pointCloudsGroup": "พอยต์คลาวด์ STAC ({{count}})",
     "pointCloudsVpc": "บันทึกเป็น .vpc",
     "pointCloudsVpcHint": "บันทึกพอยต์คลาวด์ของผลลัพธ์ที่เลือกเป็นพอยต์คลาวด์เสมือน (.vpc) ซึ่งเป็นรายการไทล์ที่ GeoLibre เปิดเป็นเลเยอร์เดียว",
+    "exportScript": "ส่งออกสคริปต์…",
+    "exportScriptHint": "บันทึกการค้นหานี้เป็นสคริปต์ที่ส่งคำขอเดียวกันไปยังแคตตาล็อกโดยไม่ต้องใช้ GeoLibre",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter notebook",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "บันทึกการค้นหาเป็น {{fileName}} แล้ว",
     "pointCloudsVpcSaved_other": "บันทึกพอยต์คลาวด์เสมือนที่มี {{count}} ไทล์แล้ว",
     "pointCloudsVpcLeftOut_other": "ใส่ผลลัพธ์ {{count}} รายการลงในรายการไม่ได้ เพราะไม่ใช่ไฟล์ COPC หรือ EPT หรือไม่มีขอบเขตพื้นที่หรือที่อยู่เว็บที่แชร์ได้",
     "mosaicTruncated_other": "ใช้เฉพาะ {{count}} ฉากแรกเท่านั้น",

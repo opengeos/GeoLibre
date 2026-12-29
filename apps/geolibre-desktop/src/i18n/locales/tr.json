@@ -3697,7 +3697,24 @@
     "fillColorForLayer": "{{name}} için dolgu rengi",
     "strokeColor": "Kontur rengi",
     "strokeColorForLayer": "{{name}} için kontur rengi",
-    "resetLayer": "Birincile sıfırla"
+    "resetLayer": "Birincile sıfırla",
+    "layerFilter": "{{field}}: {{value}}",
+    "clearLayerFilter": "Bu haritada {{name}} katmanının tamamını göster"
+  },
+  "smallMultiples": {
+    "title": "Küçük çoklu haritalar",
+    "description": "Bir katmanı, bir alanın her değeri için bir tane olmak üzere birlikte hareket eden küçük haritalara bölün.",
+    "layer": "Katman",
+    "field": "Alan",
+    "chooseField": "Bir alan seçin",
+    "splitBy": "Bölme ölçütü",
+    "maps": "Her değer için bir harita",
+    "mainMapHint": "Ana harita tüm değerleri göstermeye devam eder.",
+    "limit": "Yanına {{total}} değerden en fazla {{max}} tanesi sığar.",
+    "tooManyValues": "Bu alanda çok fazla farklı değer var. Kategori veya yıl gibi daha az değeri olan bir alan seçin.",
+    "noLayers": "Önce bir vektör katmanı ekleyin.",
+    "show_one": "{{count}} haritayı göster",
+    "show_other": "{{count}} haritayı göster"
   },
   "overviewMap": {
     "title": "Genel bakış",
@@ -5334,6 +5351,7 @@
       "resetPitch": "Eğimi Sıfırla",
       "resetPitchBearing": "Eğim ve Yönü Sıfırla",
       "setView": "Görünümü Ayarla",
+      "smallMultiples": "Küçük çoklu haritalar",
       "viewComments": "Yorumları görüntüle",
       "zoomIn": "Yakınlaştır",
       "zoomOut": "Uzaklaştır",
@@ -5695,6 +5713,7 @@
       "splitViewGrid2x2": "2 × 2 ızgara",
       "splitViewGrid2x3": "2 × 3 ızgara",
       "splitViewGrid3x3": "3 × 3 ızgara",
+      "smallMultiples": "Küçük çoklu haritalar…",
       "splitViewSync": "Görünümleri eşzamanla",
       "splitViewSyncLayers": "Katmanları görünümler arasında kilitle",
       "splitViewMirrorLayers": "Birincil katmanları yansıt",
@@ -6942,6 +6961,17 @@
       "needsWebAddress": "Nokta bulutu döşeme kümesi yalnızca web (http veya https) adreslerindeki döşemeleri okuyabilir; {{address}} okunamaz."
     }
   },
+  "stacScript": {
+    "errors": {
+      "noSearch": "Bu katalog arama sunmuyor, bu nedenle arama betik olarak yazılamaz.",
+      "credential": "Katalog adresi bir parola, belirteç veya anahtar içeriyor. Bir betik bunu paylaşacağından betik yazılmaz.",
+      "directionControl": "Arama, betiğin yaptığından farklı okunmasına yol açacak bir metin yönü denetim karakteri içeriyor.",
+      "tooLarge": "Arama, betik olarak yazılamayacak kadar büyük. Daha küçük bir arama alanı kullanın.",
+      "notHttp": "Kataloğun arama adresi bir http veya https adresi olmadığından betik olarak yazılmaz.",
+      "credentialField": "Arama, parola, belirteç veya anahtara benzeyen “{{field}}” içeriyor. Bir betik bunu paylaşacağından betik yazılmaz.",
+      "getOnly": "Bu katalog aramayı yalnızca GET isteği olarak yanıtladı; betikler bunu henüz yinelemiyor."
+    }
+  },
   "stacPlugin": {
     "title": "STAC Katalogları",
     "footprintLayerName": "STAC arama sınırları",
@@ -7021,6 +7051,14 @@
     "pointCloudsGroup": "STAC nokta bulutları ({{count}})",
     "pointCloudsVpc": ".vpc olarak kaydet",
     "pointCloudsVpcHint": "Seçili sonuçların nokta bulutlarını, GeoLibre'ın tek katman olarak açtığı bir döşeme listesi olan sanal nokta bulutu (.vpc) biçiminde kaydedin",
+    "exportScript": "Betiği dışa aktar…",
+    "exportScriptHint": "Bu aramayı, aynı isteği GeoLibre olmadan kataloğa gönderen bir betik olarak kaydedin",
+    "exportScriptPython": "Python",
+    "exportScriptNotebook": "Jupyter Not Defteri",
+    "exportScriptR": "R (httr2)",
+    "exportScriptRust": "Rust (ureq)",
+    "exportScriptBash": "Bash (curl)",
+    "exportScriptSaved": "Arama {{fileName}} olarak kaydedildi.",
     "pointCloudsVpcSaved_one": "{{count}} döşemeden oluşan sanal nokta bulutu kaydedildi.",
     "pointCloudsVpcSaved_other": "{{count}} döşemeden oluşan sanal nokta bulutu kaydedildi.",
     "pointCloudsVpcLeftOut_one": "{{count}} sonuç listeye alınamadı: COPC veya EPT dosyası değil ya da kapsam sınırı veya paylaşılabilir web adresi yok.",
