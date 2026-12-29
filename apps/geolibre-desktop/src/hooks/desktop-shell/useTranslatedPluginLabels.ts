@@ -55,6 +55,15 @@ export function useTranslatedPluginLabels(t: TFunction): void {
           bodyNote: t("terrainMeasure.bodyNote"),
         }),
     });
+    configureBuiltInPluginModule("components", {
+      "labels:setMeasureMethodLabels": ({ setMeasureMethodLabels }) =>
+        setMeasureMethodLabels({
+          method: t("measure.method"),
+          geodesic: t("measure.methodGeodesic"),
+          planar: t("measure.methodPlanar"),
+          planarGrid: t("measure.planarGrid"),
+        }),
+    });
     // The note names the body, so it uses the planet switcher's names rather
     // than the ellipsoid records' datum-qualified ones.
     configureBuiltInPluginModule("components", {

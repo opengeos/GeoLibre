@@ -98,7 +98,15 @@ export interface GeoLibreMeasureOptions {
   distanceUnit?: GeoLibreMeasureDistanceUnit;
   /** Unit for areas. Default `"square-kilometers"`. */
   areaUnit?: GeoLibreMeasureAreaUnit;
+  /**
+   * How distances and areas are computed: `"geodesic"` on the body's
+   * ellipsoid (default), or `"planar"` on a grid (the projected map CRS when
+   * one is active, else the UTM zone of the first vertex).
+   */
+  method?: GeoLibreMeasureMethod;
 }
+
+export type GeoLibreMeasureMethod = "geodesic" | "planar";
 
 export type GeoLibreBuiltInMapControl =
   | "navigation"

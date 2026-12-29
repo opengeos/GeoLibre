@@ -1,15 +1,39 @@
 /**
- * Geodesic length, perimeter, and area of GeoJSON geometries for the attribute
- * table's Field Calculator, in the same units as the Measure tool.
+ * Length, perimeter, and area of GeoJSON geometries for the attribute table's
+ * Field Calculator, in the same units as the Measure tool.
  *
- * Lengths are summed geodesic distances between consecutive vertices and areas
- * are geodesic polygon areas, both on the active body's ellipsoid (WGS 84 on
- * Earth, the body's own figure on the Moon or Mars) through the helpers in
- * `@geolibre/core`. Coordinates are assumed to be lon/lat degrees (EPSG:4326),
- * which is what every layer in the store carries.
+ * By default (`"geodesic"`) lengths are summed geodesic distances between
+ * consecutive vertices and areas are geodesic polygon areas, both on the
+ * active body's ellipsoid (WGS 84 on Earth, the body's own figure on the Moon
+ * or Mars) through the helpers in `@geolibre/core`. With `"planar"` the
+ * vertices are projected onto a grid first: the project's map CRS
+ * preset when it is a projected one, else the UTM zone of the geometry's
+ * first vertex, and plane geometry is applied there, as the Measure panel's
+ * planar method does. Coordinates are assumed to be lon/lat degrees
+ * (EPSG:4326), which is what every layer in the store carries.
  */
-import { geodesicLength, geodesicRingArea, isLonLat } from "@geolibre/core";
+import {
+  geodesicLength,
+  geodesicRingArea,
+  getActiveEllipsoid,
+  getMapCrsPreset,
+  isLonLat,
+  useAppStore,
+} from "@geolibre/core";
+import {
+  createPlanarProjector,
+  isMeasureMethod,
+  MEASURE_METHODS,
+  planarGridFor,
+  planarLengthMeters,
+  planarRingAreaMeters,
+  type MeasureMethod,
+  type PlanarGridSource,
+  type PlanarProjector,
+} from "@geolibre/plugins/planar-measure";
 import type { Feature, Geometry, Position } from "geojson";
+
+export type { MeasureMethod } from "@geolibre/plugins/planar-measure";
 
 /** Length units, matching the Measure tool's `DistanceUnit` set. */
 export type DistanceUnit = "meters" | "kilometers" | "miles" | "feet" | "yards" | "nautical-miles";
@@ -151,6 +175,38 @@ function areaFactor(unit: AreaUnit): number {
 }
 
 /**
+ * Validate a measurement method the same way units are validated: a typo in a
+ * free-text expression (`$area("ha", "plannar")`) must become a per-feature
+ * error, not a silent fall-back to the default method.
+ */
+function checkMethod(method: MeasureMethod): MeasureMethod {
+  if (!isMeasureMethod(method)) {
+    throw new Error(`Unknown measure method: "${method}" (use ${MEASURE_METHODS.join(" or ")})`);
+  }
+  return method;
+}
+
+/**
+ * The projected map CRS of the project, when its preset is one: a planar
+ * measurement is made on it so the Field Calculator agrees with the Measure
+ * panel on the same map. An `EPSG:<code>` map CRS needs the async EPSG tables
+ * and is not resolved here; planar then falls back to the UTM zone.
+ */
+function projectMapGrid(): PlanarGridSource {
+  const preset = getMapCrsPreset(useAppStore.getState().preferences.map.mapCrs);
+  return preset ? { code: preset.code, definition: preset.definition } : null;
+}
+
+/** The projector for a planar measurement of a geometry starting at `first`. */
+function planarProjectorFor(first: Position): PlanarProjector {
+  const ellipsoid = getActiveEllipsoid();
+  return createPlanarProjector(
+    planarGridFor([first[0], first[1]], ellipsoid, projectMapGrid()),
+    ellipsoid,
+  );
+}
+
+/**
  * Checks that every position is a lon/lat and returns them unchanged, for
  * chaining. A latitude beyond ±90° has no geodesic
  * (GeographicLib returns NaN), so it throws: in a Field Calculator expression
@@ -174,8 +230,16 @@ function assertLonLat(positions: Position[]): Position[] {
  * body would be measured as its complement and subtracted wrongly. Such holes
  * are not expected in practice.
  */
-function polygonAreaMeters(rings: Position[][]): number {
+function polygonAreaMeters(rings: Position[][], method: MeasureMethod): number {
   if (rings.length === 0) return 0;
+  if (method === "planar" && rings[0].length > 0) {
+    const projector = planarProjectorFor(rings[0][0]);
+    let planar = planarRingAreaMeters(assertLonLat(rings[0]), projector);
+    for (let i = 1; i < rings.length; i += 1) {
+      planar -= planarRingAreaMeters(assertLonLat(rings[i]), projector);
+    }
+    return Math.max(0, planar);
+  }
   let area = geodesicRingArea(assertLonLat(rings[0]));
   for (let i = 1; i < rings.length; i += 1) {
     area -= geodesicRingArea(assertLonLat(rings[i]));
@@ -183,8 +247,17 @@ function polygonAreaMeters(rings: Position[][]): number {
   return Math.max(0, area);
 }
 
+/** Length of a run of positions by the chosen method, in metres. */
+function runLengthMeters(positions: Position[], method: MeasureMethod): number {
+  if (positions.length < 2) return 0;
+  if (method === "planar") {
+    return planarLengthMeters(assertLonLat(positions), planarProjectorFor(positions[0]));
+  }
+  return geodesicLength(assertLonLat(positions));
+}
+
 /** Summed perimeter in meters of a polygon's rings (outer + holes). */
-function polygonPerimeterMeters(rings: Position[][]): number {
+function polygonPerimeterMeters(rings: Position[][], method: MeasureMethod): number {
   let total = 0;
   for (const ring of rings) {
     // Close the ring so the final vertex→first vertex segment is counted even
@@ -195,88 +268,97 @@ function polygonPerimeterMeters(rings: Position[][]): number {
     const last = ring.at(-1);
     const isClosed = !!last && first[0] === last[0] && first[1] === last[1];
     const closed = ring.length > 0 && !isClosed ? [...ring, first] : ring;
-    total += geodesicLength(assertLonLat(closed));
+    total += runLengthMeters(closed, method);
   }
   return total;
 }
 
 /**
- * Length in the given unit of a line geometry (meters by default). Returns 0 for
- * geometries that have no linear extent (points, polygons — use `measurePerimeter`
- * for a polygon's boundary). GeometryCollections sum their members.
+ * Length in the given unit of a line geometry (meters by default), geodesic
+ * unless `method` is `"planar"`. Returns 0 for geometries that have no linear
+ * extent (points, polygons — use `measurePerimeter` for a polygon's boundary).
+ * GeometryCollections sum their members.
  */
 export function measureLength(
   geometry: Geometry | null | undefined,
   unit: DistanceUnit = "meters",
+  method: MeasureMethod = "geodesic",
 ): number {
   const factor = distanceFactor(unit);
+  checkMethod(method);
   if (!geometry) return 0;
-  return lengthMeters(geometry) * factor;
+  return lengthMeters(geometry, method) * factor;
 }
 
-function lengthMeters(geometry: Geometry): number {
+function lengthMeters(geometry: Geometry, method: MeasureMethod): number {
   switch (geometry.type) {
     case "LineString":
-      return geodesicLength(assertLonLat(geometry.coordinates));
+      return runLengthMeters(geometry.coordinates, method);
     case "MultiLineString":
-      return geometry.coordinates.reduce(
-        (sum, line) => sum + geodesicLength(assertLonLat(line)),
-        0,
-      );
+      return geometry.coordinates.reduce((sum, line) => sum + runLengthMeters(line, method), 0);
     case "GeometryCollection":
-      return geometry.geometries.reduce((sum, g) => sum + lengthMeters(g), 0);
+      return geometry.geometries.reduce((sum, g) => sum + lengthMeters(g, method), 0);
     default:
       return 0;
   }
 }
 
 /**
- * Perimeter in the given unit of a polygon geometry (meters by default). Returns
- * 0 for non-polygon geometries. GeometryCollections sum their members.
+ * Perimeter in the given unit of a polygon geometry (meters by default),
+ * geodesic unless `method` is `"planar"`. Returns 0 for non-polygon
+ * geometries. GeometryCollections sum their members.
  */
 export function measurePerimeter(
   geometry: Geometry | null | undefined,
   unit: DistanceUnit = "meters",
+  method: MeasureMethod = "geodesic",
 ): number {
   const factor = distanceFactor(unit);
+  checkMethod(method);
   if (!geometry) return 0;
-  return perimeterMeters(geometry) * factor;
+  return perimeterMeters(geometry, method) * factor;
 }
 
-function perimeterMeters(geometry: Geometry): number {
+function perimeterMeters(geometry: Geometry, method: MeasureMethod): number {
   switch (geometry.type) {
     case "Polygon":
-      return polygonPerimeterMeters(geometry.coordinates);
+      return polygonPerimeterMeters(geometry.coordinates, method);
     case "MultiPolygon":
-      return geometry.coordinates.reduce((sum, rings) => sum + polygonPerimeterMeters(rings), 0);
+      return geometry.coordinates.reduce(
+        (sum, rings) => sum + polygonPerimeterMeters(rings, method),
+        0,
+      );
     case "GeometryCollection":
-      return geometry.geometries.reduce((sum, g) => sum + perimeterMeters(g), 0);
+      return geometry.geometries.reduce((sum, g) => sum + perimeterMeters(g, method), 0);
     default:
       return 0;
   }
 }
 
 /**
- * Area in the given unit of a polygon geometry (square meters by default).
- * Returns 0 for non-polygon geometries. GeometryCollections sum their members.
+ * Area in the given unit of a polygon geometry (square meters by default),
+ * geodesic unless `method` is `"planar"`. Returns 0 for non-polygon
+ * geometries. GeometryCollections sum their members.
  */
 export function measureArea(
   geometry: Geometry | null | undefined,
   unit: AreaUnit = "square-meters",
+  method: MeasureMethod = "geodesic",
 ): number {
   const factor = areaFactor(unit);
+  checkMethod(method);
   if (!geometry) return 0;
-  return areaMeters(geometry) * factor;
+  return areaMeters(geometry, method) * factor;
 }
 
-function areaMeters(geometry: Geometry): number {
+function areaMeters(geometry: Geometry, method: MeasureMethod): number {
   switch (geometry.type) {
     case "Polygon":
-      return polygonAreaMeters(geometry.coordinates);
+      return polygonAreaMeters(geometry.coordinates, method);
     case "MultiPolygon":
-      return geometry.coordinates.reduce((sum, rings) => sum + polygonAreaMeters(rings), 0);
+      return geometry.coordinates.reduce((sum, rings) => sum + polygonAreaMeters(rings, method), 0);
     case "GeometryCollection":
-      return geometry.geometries.reduce((sum, g) => sum + areaMeters(g), 0);
+      return geometry.geometries.reduce((sum, g) => sum + areaMeters(g, method), 0);
     default:
       return 0;
   }

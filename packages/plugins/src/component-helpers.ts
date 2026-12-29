@@ -1,6 +1,12 @@
 // Standalone controls share their original state without evaluating the ControlGrid plugin.
 import type { GeoLibreAppAPI } from "./types";
 export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./plugins/terrain-measure";
+export {
+  getMeasureMethod,
+  setMeasureMethod,
+  setMeasureMethodLabels,
+  subscribeMeasureMethod,
+} from "./plugins/components/measure";
 import { teardownBookmarkControl } from "./plugins/components/bookmark";
 import { teardownFlatGeobufControl } from "./plugins/components/flatgeobuf";
 import { teardownLidarControl } from "./plugins/components/lidar";

@@ -48,6 +48,13 @@ The **Print Layout** composer lives under the Project menu; see [Print Layout](p
 
 ![The Measure panel, with its Distance, Area, and Circle modes and the exact-segment entry](https://assets.geolibre.app/images/geolibre-measure.webp)
 
+**Method** chooses how the numbers are computed, and the panel always says which one is in force:
+
+- **Geodesic (ellipsoid)**, the default: shortest-path distances and areas on the WGS 84 ellipsoid (or the project's celestial body), through GeographicLib. This is the true ground figure and what the Field Calculator, the Buffer tool and *Create routes* also report.
+- **Planar (grid)**: the vertices are projected onto a grid and measured with plane geometry: Euclidean distance, the shoelace area, a grid bearing from grid north. The grid is the map's projected CRS when one is active (a Swiss map measures in EPSG:2056), otherwise the UTM zone of the first vertex, and a note under the picker names it (`Planar grid: UTM 38N`). This is the figure a plan, a cadastre or a CAD drawing shows; it differs from the geodesic value by the grid's scale distortion, about 0.04 % at a UTM central meridian and more away from it.
+
+Switching the method recomputes every measurement already on the map. Projects and plugins can preset it with `openControlPanel("measure", { method: "planar" })`.
+
 **Exact segment** is the keyboard route to the same thing: type a length and a bearing and click **Add** to extend the measurement by a segment of exactly those dimensions, instead of clicking for it. Useful for retracing a deed description or a survey traverse.
 
 Beyond distance and area, the panel adds further readouts:

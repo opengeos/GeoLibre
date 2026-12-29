@@ -1788,7 +1788,9 @@ survive basemap changes and reset when the Minimap is closed.
 
 Both take `collapsed: true` to show only the control's on-map button. For
 Measure that also leaves the tool idle, so map clicks do not place points until
-the viewer opens it. Measure also takes `distanceUnit` (`meters`, `kilometers`,
+the viewer opens it. Measure also takes `method` (`geodesic`, the default, or
+`planar` for grid measurements on the map's projected CRS or the UTM zone of the
+first vertex) and `distanceUnit` (`meters`, `kilometers`,
 `miles`, `feet`, `yards`, `nautical-miles`; default `kilometers`) and `areaUnit`
 (`square-meters`, `square-kilometers`, `square-miles`, `hectares`, `acres`,
 `square-feet`; default `square-kilometers`). New units rebuild an open Measure

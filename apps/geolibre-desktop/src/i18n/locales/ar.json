@@ -623,6 +623,12 @@
     "finalHeading": "الاتجاه النهائي",
     "bodyNote": "القياس على: {{body}}"
   },
+  "measure": {
+    "method": "طريقة القياس",
+    "methodGeodesic": "جيوديسي (على الإهليلج)",
+    "methodPlanar": "مستوٍ (على شبكة إسقاط)",
+    "planarGrid": "شبكة الإسقاط: {{grid}}"
+  },
   "statusBar": {
     "coords": "الإحداثيات",
     "elevation": "ارتفاع",

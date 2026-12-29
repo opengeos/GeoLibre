@@ -202,16 +202,24 @@ expression itself is not kept.
 Available functions: `abs`, `ceil`, `floor`, `sqrt`, `exp`, `ln`, `log10`,
 `pow`, `min`, `max`, `round(x, digits)`, `toNumber`, `toString`, `upper`,
 `lower`, `trim`, `length`, `concat`, `substr`, `replace`, `isNull`, `coalesce`,
-and `iif(condition, then, else)`. Geometry measures are `$length(unit)`,
-`$perimeter(unit)`, and `$area(unit)`; the **Geometry:** row inserts them with a
-unit for you, offering only the measures that fit the layer's geometry. Lengths
-take `meters` (the default), `kilometers`, `miles`, `feet`, `yards`, or
-`nautical-miles`; areas take `square-meters` (the default),
+and `iif(condition, then, else)`. Geometry measures are `$length(unit, method)`,
+`$perimeter(unit, method)`, and `$area(unit, method)`; the **Geometry:** row
+inserts them with a unit for you, offering only the measures that fit the
+layer's geometry. Lengths take `meters` (the default), `kilometers`, `miles`,
+`feet`, `yards`, or `nautical-miles`; areas take `square-meters` (the default),
 `square-kilometers`, `square-miles`, `hectares`, `acres`, or `square-feet`.
-They are geodesic measures on the WGS 84 ellipsoid, or on the project's
-ellipsoid when it describes another body. A polygon is measured as the smaller
+
+The optional `method` is `"geodesic"` (the default) or `"planar"`, the same
+choice the [Measure tool](map-controls.md#measuring-distance-area-and-heading)
+offers. Geodesic measures are on the WGS 84 ellipsoid, or on the project's
+ellipsoid when it describes another body; a polygon is measured as the smaller
 of the two areas its ring bounds, so one covering more than half the globe gets
-the area outside it.
+the area outside it. Planar measures project the geometry onto a grid first:
+the project's map CRS preset when it is a projected one, else the UTM zone of
+the geometry's first vertex (an `EPSG:<code>` map CRS is not resolved here and
+falls back to UTM). `$area("hectares", "planar")` is the plan area a cadastre
+would show; it differs from the geodesic value by the grid's scale distortion.
+A misspelt method is a per-feature error, like an unknown unit.
 
 ```text
 round($area("square-kilometers"), 2)

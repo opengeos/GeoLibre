@@ -2,6 +2,12 @@ import { COMPONENTS_PLUGIN_ID } from "../plugin-ids";
 export { COMPONENTS_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./terrain-measure";
+export {
+  getMeasureMethod,
+  setMeasureMethod,
+  setMeasureMethodLabels,
+  subscribeMeasureMethod,
+} from "./components/measure";
 // The Components plugin (the maplibre-gl-components ControlGrid) and the public
 // surface of its standalone sub-controls.
 //

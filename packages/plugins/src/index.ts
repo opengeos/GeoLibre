@@ -357,6 +357,12 @@ export {
 export { colormapColors, normalizeRampColor, warmColormapColors } from "./plugins/colormap-colors";
 export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./plugins/terrain-measure";
 export {
+  getMeasureMethod,
+  setMeasureMethod,
+  setMeasureMethodLabels,
+  subscribeMeasureMethod,
+} from "./plugins/components/measure";
+export {
   addVectorLayerFromUrl,
   addVectorFileLayersToMap,
   addVectorFileToMap,

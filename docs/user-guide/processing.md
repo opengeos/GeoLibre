@@ -89,6 +89,14 @@ GeoLibre's own tools, under **Processing → GeoLibre Toolbox**.
 !!! tip "Skipping the dialog"
     Several of these are also one click away from the **Quick analysis** submenu. Right-clicking the map runs a buffer or a drive- or walk-time isochrone on the clicked point; the submenu on a layer row runs a buffer, centroids, convex hull, or bounding box over the whole layer. See [Right-click quick actions](map-controls.md#right-click-quick-actions).
 
+!!! note "Geodesic or planar?"
+    Every tool states how it measures, so a number can be compared with the right reference:
+
+    - **Geodesic (ellipsoidal)**: *Buffer* (JSTS on GeographicLib geodesics, so a 500 m buffer is 500 m on the ground anywhere on the body), the vector geometry tools' lengths and distances (`geodesicDistance` on the active ellipsoid), *Create routes* M values, the Measure tool and the Field Calculator by default, and the raster tools' ground cell areas.
+    - **Spherical (great-circle)**: the Spatial Statistics distances, on the body's mean radius; they differ from geodesic values by up to about 0.3 %.
+    - **Planar (grid)**: only where you ask for it: the Measure tool's **Method ▸ Planar** and the Field Calculator's `"planar"` argument, on the map's projected CRS or the UTM zone of the first vertex.
+    - **Not a measurement**: the overlay and construction tools (*Intersection*, *Union*, *Difference*, *Dissolve*, *Convex hull*, *Simplify*, *Voronoi*, *TIN*) build geometry in lon/lat; their results are then measured by whichever method you choose.
+
 **Geometry**
 
 | Tool | Description |

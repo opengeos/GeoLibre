@@ -20,6 +20,7 @@ import {
   measureArea,
   measureLength,
   measurePerimeter,
+  type MeasureMethod,
   type AreaUnit,
   type DistanceUnit,
 } from "./geometry-measure";
@@ -114,10 +115,13 @@ const EXPRESSION_CONSTANTS: Record<string, number> = {
 
 /**
  * Geometry helper names, in scope as functions bound to each feature's own
- * geometry: `$length(unit)` / `$perimeter(unit)` measure a line or a polygon's
- * boundary (default meters); `$area(unit)` measures a polygon (default square
- * meters). Units mirror the Measure tool — e.g. `$area("hectares")`,
- * `$length("kilometers")`. Non-matching geometries return 0.
+ * geometry: `$length(unit, method)` / `$perimeter(unit, method)` measure a
+ * line or a polygon's boundary (default meters); `$area(unit, method)`
+ * measures a polygon (default square meters). Units mirror the Measure tool —
+ * e.g. `$area("hectares")`, `$length("kilometers")`. `method` is `"geodesic"`
+ * (default, on the body's ellipsoid) or `"planar"` (on the map's projected CRS
+ * or the UTM zone of the first vertex), as the Measure panel offers.
+ * Non-matching geometries return 0.
  */
 export const GEOMETRY_HELPER_NAMES = ["$length", "$perimeter", "$area"] as const;
 
@@ -134,9 +138,24 @@ interface GeometryHolder {
  */
 function createGeometryHelpers(holder: GeometryHolder): Helper[] {
   return [
-    (unit) => measureLength(holder.geometry, unit as DistanceUnit | undefined),
-    (unit) => measurePerimeter(holder.geometry, unit as DistanceUnit | undefined),
-    (unit) => measureArea(holder.geometry, unit as AreaUnit | undefined),
+    (unit, method) =>
+      measureLength(
+        holder.geometry,
+        unit as DistanceUnit | undefined,
+        method as MeasureMethod | undefined,
+      ),
+    (unit, method) =>
+      measurePerimeter(
+        holder.geometry,
+        unit as DistanceUnit | undefined,
+        method as MeasureMethod | undefined,
+      ),
+    (unit, method) =>
+      measureArea(
+        holder.geometry,
+        unit as AreaUnit | undefined,
+        method as MeasureMethod | undefined,
+      ),
   ];
 }
 

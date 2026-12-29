@@ -575,6 +575,12 @@
     "finalHeading": "Final heading",
     "bodyNote": "Measured on: {{body}}"
   },
+  "measure": {
+    "method": "Method",
+    "methodGeodesic": "Geodesic (ellipsoid)",
+    "methodPlanar": "Planar (grid)",
+    "planarGrid": "Planar grid: {{grid}}"
+  },
   "statusBar": {
     "coords": "Coords",
     "elevation": "Elev",

@@ -6,6 +6,7 @@ import {
   geodesicDistance,
   geodesicInverse,
   geodesicRingArea,
+  getActiveMapCrsInfo,
   getEllipsoid,
   meanRadiusMeters,
   registerMapClickClaim,
@@ -17,6 +18,14 @@ import type {
   MeasureControlOptions,
   MeasureGeometryCalculator,
 } from "maplibre-gl-components";
+import {
+  createPlanarMeasureCalculator,
+  isMeasureMethod,
+  MEASURE_METHODS,
+  type MeasureMethod,
+  type PlanarGrid,
+  type PlanarGridSource,
+} from "../../planar-measure";
 import type {
   GeoLibreAppAPI,
   GeoLibreMapControlPosition,
@@ -78,6 +87,84 @@ let measureTerrainDetach: (() => void) | null = null;
 let measureRadiusUnsubscribe: (() => void) | null = null;
 let measureControlMounted = false;
 let measurePanelVisible = false;
+/** How the mounted control measures; geodesic unless chosen otherwise. */
+let measureMethod: MeasureMethod = "geodesic";
+/** Reads the map the control is on, for the active projected CRS; set when the panel attaches. */
+let measureMapReader: (() => object | null) | null = null;
+const measureMethodListeners = new Set<() => void>();
+
+/**
+ * Labels of the method picker. English by default; the desktop shell pushes
+ * translations through {@link setMeasureMethodLabels}.
+ */
+const measureMethodLabels = {
+  method: "Method",
+  geodesic: "Geodesic (ellipsoid)",
+  planar: "Planar (grid)",
+  /** `{{grid}}` is replaced with the grid's label (`UTM 38N`, `EPSG:2056`). */
+  planarGrid: "Planar grid: {{grid}}",
+};
+
+export function setMeasureMethodLabels(labels: Partial<typeof measureMethodLabels>): void {
+  Object.assign(measureMethodLabels, labels);
+}
+
+/** The measurement method of the Measure panel. */
+export function getMeasureMethod(): MeasureMethod {
+  return measureMethod;
+}
+
+/**
+ * Choose how the Measure panel measures. A mounted control recomputes every
+ * stored measurement with the new calculator at once.
+ */
+export function setMeasureMethod(method: MeasureMethod): void {
+  if (!isMeasureMethod(method)) {
+    throw new Error(`Measure method must be one of ${MEASURE_METHODS.join(", ")}`);
+  }
+  if (method === measureMethod) return;
+  measureMethod = method;
+  if (measureControl) applyMeasureCalculator(measureControl);
+  for (const listener of measureMethodListeners) listener();
+}
+
+export function subscribeMeasureMethod(listener: () => void): () => void {
+  measureMethodListeners.add(listener);
+  return () => measureMethodListeners.delete(listener);
+}
+
+/** The projected map CRS the control's map is in, if any. */
+function activeMapGrid(): PlanarGridSource {
+  const info = getActiveMapCrsInfo(measureMapReader?.() ?? null);
+  return info ? { code: info.code, definition: info.definition } : null;
+}
+
+/**
+ * The calculator for a method on a body: GeographicLib geodesics, or plane
+ * geometry on the map's projected CRS / the UTM zone of the first vertex.
+ */
+export function measureCalculatorFor(
+  method: MeasureMethod,
+  ellipsoid: Ellipsoid,
+  mapCrs?: PlanarGridSource,
+  onGrid?: (grid: PlanarGrid) => void,
+): MeasureGeometryCalculator {
+  return method === "planar"
+    ? createPlanarMeasureCalculator(ellipsoid, mapCrs, onGrid)
+    : createEllipsoidalMeasureCalculator(ellipsoid);
+}
+
+/** The grid the planar method last measured on, for the panel's note. */
+let lastPlanarGrid: PlanarGrid | null = null;
+
+function applyMeasureCalculator(control: MeasureControl): void {
+  const ellipsoid = getEllipsoid(useAppStore.getState().preferences.map.ellipsoidId);
+  control.setCalculator(
+    measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid(), (grid) => {
+      lastPlanarGrid = grid;
+    }),
+  );
+}
 let measureRequest = 0;
 const measurePanelListeners = new Set<() => void>();
 setMeasureControlReader(() => measureControl);
@@ -119,6 +206,13 @@ export function openMeasurePanel(app: GeoLibreAppAPI, options?: GeoLibreMeasureO
       throw new Error(`Measure areaUnit must be one of ${MEASURE_AREA_UNITS.join(", ")}`);
     }
     next.areaUnit = areaUnit;
+  }
+  const method = options?.method;
+  if (method !== undefined) {
+    if (!isMeasureMethod(method)) {
+      throw new Error(`Measure method must be one of ${MEASURE_METHODS.join(", ")}`);
+    }
+    setMeasureMethod(method);
   }
   const unitsChanged =
     next.distanceUnit !== measureUnits.distanceUnit || next.areaUnit !== measureUnits.areaUnit;
@@ -202,7 +296,15 @@ function attachMeasurePanelAddons(app: GeoLibreAppAPI, control: MeasureControl):
     // `engines`); the read is reached from the STAC plugin's audit closure, and
     // the readouts depend on MapLibre's terrain either way.
     // engine-audit-allow: getMap-mapbox
-    detach = attachTerrainMeasure(control, () => (app.getMap?.() ?? null) as TerrainMapLike | null);
+    const getMap = () => (app.getMap?.() ?? null) as TerrainMapLike | null;
+    measureMapReader = getMap;
+    const detachTerrain = attachTerrainMeasure(control, getMap);
+    const detachMethod = attachMeasureMethodPicker(control);
+    detach = () => {
+      detachTerrain();
+      detachMethod();
+      measureMapReader = null;
+    };
     makeMeasurePanelResizable(control);
   };
   if (!control.getState().collapsed) {
@@ -217,6 +319,80 @@ function attachMeasurePanelAddons(app: GeoLibreAppAPI, control: MeasureControl):
   return () => {
     control.off("expand", onExpand);
     detach?.();
+  };
+}
+
+/**
+ * Add the geodesic / planar picker to the control's panel,
+ * with a note naming the grid while planar is chosen.
+ */
+function attachMeasureMethodPicker(control: MeasureControl): () => void {
+  const panel = measurePanelElement(control);
+  if (!panel) return () => {};
+  const row = document.createElement("div");
+  row.className = "geolibre-measure-method";
+  row.style.display = "flex";
+  row.style.alignItems = "center";
+  row.style.justifyContent = "space-between";
+  row.style.gap = "8px";
+  row.style.margin = "8px 12px 0";
+  row.style.fontSize = "12px";
+  const label = document.createElement("label");
+  label.textContent = measureMethodLabels.method;
+  const select = document.createElement("select");
+  select.className = "geolibre-measure-method-select";
+  select.setAttribute("aria-label", measureMethodLabels.method);
+  for (const method of MEASURE_METHODS) {
+    const option = document.createElement("option");
+    option.value = method;
+    option.textContent = measureMethodLabels[method];
+    select.appendChild(option);
+  }
+  select.value = measureMethod;
+  const id = `geolibre-measure-method-${Date.now().toString(36)}`;
+  select.id = id;
+  label.htmlFor = id;
+  row.appendChild(label);
+  row.appendChild(select);
+  const note = document.createElement("div");
+  note.className = "geolibre-measure-method-note";
+  note.style.margin = "4px 12px 0";
+  note.style.fontSize = "11px";
+  note.style.opacity = "0.7";
+  note.style.display = "none";
+  // Above the bearing and terrain sections, below the control's own rows.
+  const anchor = panel.querySelector(".geolibre-measure-bearing");
+  panel.insertBefore(row, anchor);
+  panel.insertBefore(note, anchor);
+
+  const renderNote = (): void => {
+    if (measureMethod !== "planar" || !lastPlanarGrid) {
+      note.style.display = "none";
+      note.textContent = "";
+      return;
+    }
+    note.style.display = "block";
+    note.textContent = measureMethodLabels.planarGrid.replace("{{grid}}", lastPlanarGrid.label);
+  };
+  const onChange = (): void => {
+    if (isMeasureMethod(select.value)) setMeasureMethod(select.value);
+  };
+  const onMethod = (): void => {
+    select.value = measureMethod;
+    renderNote();
+  };
+  select.addEventListener("change", onChange);
+  const unsubscribe = subscribeMeasureMethod(onMethod);
+  control.on("drawend", renderNote);
+  control.on("calculatorchange", renderNote);
+  renderNote();
+  return () => {
+    select.removeEventListener("change", onChange);
+    unsubscribe();
+    control.off("drawend", renderNote);
+    control.off("calculatorchange", renderNote);
+    row.remove();
+    note.remove();
   };
 }
 
@@ -266,7 +442,12 @@ export function bindMeasureControlEllipsoid(control: MeasureControl): () => void
   let boundId = useAppStore.getState().preferences.map.ellipsoidId;
   const apply = (id: string): void => {
     const ellipsoid = getEllipsoid(id);
-    control.setCalculator(createEllipsoidalMeasureCalculator(ellipsoid));
+    // The chosen method survives a body switch: planar stays planar on Mars.
+    control.setCalculator(
+      measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid(), (grid) => {
+        lastPlanarGrid = grid;
+      }),
+    );
     control.setRadius(meanRadiusMeters(ellipsoid));
   };
   apply(boundId);
@@ -290,7 +471,9 @@ function createMeasureControl(
     ...measureUnits,
     collapsed,
     radius: meanRadiusMeters(initialEllipsoid),
-    calculator: createEllipsoidalMeasureCalculator(initialEllipsoid),
+    calculator: measureCalculatorFor(measureMethod, initialEllipsoid, activeMapGrid(), (grid) => {
+      lastPlanarGrid = grid;
+    }),
   });
   measureRadiusUnsubscribe?.();
   measureRadiusUnsubscribe = bindMeasureControlEllipsoid(control);
@@ -324,6 +507,7 @@ export function teardownMeasureControl(app: GeoLibreAppAPI): void {
   ++measureRequest;
   removeMeasureControl(app);
   measureUnits = defaultMeasureUnits();
+  lastPlanarGrid = null;
   setMeasurePanelVisible(false);
 }
 
