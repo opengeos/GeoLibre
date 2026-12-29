@@ -258,7 +258,9 @@ export function openRightPanel(id: string): boolean {
 
 /**
  * Give `id` its place in the rail of its dock without making it the active
- * panel. Returns false if no panel with that id is registered.
+ * panel, so its `onOpen` does not run. Returns true although the panel is not
+ * expanded: a plugin that opens its panel on activation takes false for a
+ * failure and stops. Returns false if no panel with that id is registered.
  */
 export function addRightPanelToRail(id: string): boolean {
   const panel = registry.get(id);

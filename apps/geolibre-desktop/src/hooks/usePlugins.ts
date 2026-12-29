@@ -781,17 +781,19 @@ let restoredProject: number | null = null;
 /**
  * The plugins `toggle` switched on or off before the open project's plugins
  * were restored, oldest choice first, with the `projectLoadCount` they belong
- * to. Saving one right away would make the few plugins that are on so far the
- * project's whole list.
+ * to and whether they were switched on. Saving one right away would make the few
+ * plugins that are on so far the project's whole list.
  */
-const heldChoices = new Map<string, number>();
+const heldChoices = new Map<string, { project: number; on: boolean }>();
 
 /**
  * The plugins the user switched on or off in the open project that the project
  * does not know about yet: those still loading, and those that settled before
  * the project's plugins were restored. A restore has to be told to keep them.
  * One still loading whose map was replaced is left out: it may have started on
- * the old map.
+ * the old map. So is one that was switched on and then displaced by a newer
+ * choice of its exclusive group: the user never switched it off, so it must stay
+ * available as the fallback if that newer choice fails to load.
  *
  * @param appApi - The app API of the primary map engine.
  * @returns The ids of those plugins.
@@ -799,8 +801,8 @@ const heldChoices = new Map<string, number>();
 export function unsavedPluginChoices(appApi: ReturnType<typeof createAppAPI>): string[] {
   const { projectLoadCount } = useAppStore.getState();
   const map = getControlMap(appApi);
-  const held = [...heldChoices].flatMap(([id, project]) =>
-    project === projectLoadCount ? [id] : [],
+  const held = [...heldChoices].flatMap(([id, { project, on }]) =>
+    project === projectLoadCount && on === manager.isActive(id) ? [id] : [],
   );
   const loading = manager.list().flatMap(({ id }) => {
     const pending = manager.pendingActivation(id);
@@ -818,7 +820,7 @@ export function unsavedPluginChoices(appApi: ReturnType<typeof createAppAPI>): s
 export function savePluginChoicesAfterRestore(): void {
   const { projectLoadCount, setProjectPlugins } = useAppStore.getState();
   restoredProject = projectLoadCount;
-  const waiting = [...heldChoices.values()].includes(projectLoadCount);
+  const waiting = [...heldChoices.values()].some(({ project }) => project === projectLoadCount);
   heldChoices.clear();
   if (waiting) setProjectPlugins(projectPluginStateSnapshot());
 }
@@ -856,7 +858,7 @@ export function usePluginRegistry() {
         } else if (JSON.stringify(projectPluginStateSnapshot()) !== before) {
           // Delete first, so the newest choice comes last.
           heldChoices.delete(id);
-          heldChoices.set(id, projectLoadCount);
+          heldChoices.set(id, { project: projectLoadCount, on: manager.isActive(id) });
         }
       };
       // Plugin controls are imperative MapLibre code, so a throw here escapes

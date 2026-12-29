@@ -1230,7 +1230,8 @@ export class PluginManager {
       ...(state?.activePluginIds ??
         Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
       ...pendingSessions,
-      // Last, so the newest choice wins its exclusive group.
+      // Last, so the newest choice wins its exclusive group. Asked again here,
+      // because the swap above drops a choice that was still loading.
       ...switchedOn.filter((id) => mounted.has(id) || this.activationResults.has(id)),
     ];
     const targetActive = new Set<string>();

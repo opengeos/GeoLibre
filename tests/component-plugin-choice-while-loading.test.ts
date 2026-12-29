@@ -34,9 +34,12 @@ let projectLoadCount = 0;
 /**
  * Renders the app's plugin toggle beside its restore hook, with a made-up
  * plugin that loads on demand. The first restore waits for `restore`, the
- * plugin's code for `arrive`.
+ * plugin's code for `arrive`, or fails to load then with `fails`.
  */
-function renderPlugins(projectPlugins: ProjectPluginState | null = NO_PLUGINS) {
+function renderPlugins(
+  projectPlugins: ProjectPluginState | null = NO_PLUGINS,
+  { exclusiveGroup, fails = false }: { exclusiveGroup?: string; fails?: boolean } = {},
+) {
   let deliver!: () => void;
   const code = new Promise<void>((resolve) => {
     deliver = resolve;
@@ -47,10 +50,12 @@ function renderPlugins(projectPlugins: ProjectPluginState | null = NO_PLUGINS) {
       name: "Made-up Catalog",
       version: "1.0.0",
       category: "web-services",
+      exclusiveGroup,
       hooks: [],
     },
     load: async () => {
       await code;
+      if (fails) throw new Error("The plugin's code is gone.");
       return {
         id: ID,
         name: "Made-up Catalog",
@@ -197,7 +202,7 @@ describe("a plugin chosen while its code is still loading", () => {
 });
 
 describe("a plugin chosen and mounted before the project's plugins are restored", () => {
-  const registerOwn = (patch: { sessionScoped?: boolean } = {}) =>
+  const registerOwn = (patch: { sessionScoped?: boolean; exclusiveGroup?: string } = {}) =>
     manager.register({
       id: OWN,
       name: "Made-up Grid",
@@ -280,6 +285,34 @@ describe("a plugin chosen and mounted before the project's plugins are restored"
     plugins.restore();
     assert.equal(manager.isActive(ID), false);
     assert.deepEqual(saved(), [OWN]);
+  });
+
+  it("leaves the project's plugin as the fallback of a newer choice that fails", async () => {
+    registerOwn({ exclusiveGroup: "catalogs" });
+    const plugins = renderPlugins(listing(OWN), { exclusiveGroup: "catalogs", fails: true });
+    plugins.toggle(OWN);
+    plugins.toggle();
+    plugins.restore();
+    assert.equal(manager.isActive(ID), true);
+    assert.equal(manager.isActive(OWN), false);
+
+    await plugins.arrive();
+    assert.equal(manager.isActive(ID), false);
+    assert.equal(manager.isActive(OWN), true);
+    assert.deepEqual(manager.getProjectState().activePluginIds, [OWN]);
+  });
+
+  it("keeps the settings that the project stores for its own plugins", async () => {
+    const plugins = renderPlugins({
+      ...NO_PLUGINS,
+      settings: { [EFFECTS]: { haloOpacity: 0.25 } },
+    });
+    plugins.toggle();
+    await plugins.arrive();
+    plugins.restore();
+    assert.deepEqual(saved(), [ID]);
+    const effects = useAppStore.getState().projectPlugins?.settings[EFFECTS];
+    assert.equal((effects as { haloOpacity: number }).haloOpacity, 0.25);
   });
 
   it("is switched off by a project opened afterwards", async () => {
