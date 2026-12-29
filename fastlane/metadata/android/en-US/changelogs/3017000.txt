@@ -1,0 +1,7 @@
+GeoLibre v3.17.0:
+- Small multiples: split a layer into a map per category or year
+- Save a STAC search as a Python, R, Rust, or bash script
+- KML, GPX, and zipped shapefiles import more faithfully
+- Plugin choices made while the app starts are kept
+- Story map handouts print text in any script
+- Security updates
