@@ -1111,10 +1111,14 @@ export class MapControllerLayers extends MapControllerStyle {
       this.removeTerrainListener();
       return;
     }
+    let syncQueued = false;
     const handler = () => {
       // Replacing the DEM switches terrain off and on again in one go. Sync once
       // that is over, or the layers' tiles would be dropped and built again.
+      if (syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (this.terrainHandler !== handler) return;
         this.syncLayers(this.syncedLayers);
       });

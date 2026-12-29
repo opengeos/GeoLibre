@@ -1214,19 +1214,31 @@ describe("geoarrow-deck-layer", () => {
 
   it("keeps a large layer's tiles when terrain changes but stays on", async () => {
     clearVectorDatasets();
-    const { controller, layer, sources, drawnBy } = createLargeLayerController();
+    const { controller, layer, map, sources, drawnBy } = createLargeLayerController();
     controller.setTerrainEnabled(true);
     controller.syncLayers([layer]);
     const tiles = sources.get("source-large");
     assert.ok(tiles);
 
-    controller.setTerrainExaggeration(2);
+    let syncs = 0;
+    const syncLayers = controller.syncLayers.bind(controller);
+    controller.syncLayers = (next) => {
+      syncs += 1;
+      syncLayers(next);
+    };
+    // The terrain control sets a new exaggeration on the map itself.
+    const terrain = map.getTerrain();
+    assert.ok(terrain);
+    map.setTerrain({ ...terrain, exaggeration: 2 });
     await Promise.resolve();
+    assert.equal(syncs, 1);
     assert.equal(sources.get("source-large"), tiles);
 
     // Replacing the elevation source switches terrain off and back on.
+    syncs = 0;
     await controller.setTerrainCogSource(null);
     await Promise.resolve();
+    assert.equal(syncs, 1);
     assert.equal(controller.isTerrainEnabled(), true);
     assert.equal(sources.get("source-large"), tiles);
     assert.deepEqual(drawnBy().deck, []);
