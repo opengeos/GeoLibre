@@ -72,6 +72,7 @@ def test_python_constants_match_schema():
     network = props["network"]["properties"]
     assert tuple(network["mode"]["enum"]) == dp.NETWORK_MODES
     assert network["remoteDatasetHosts"]["items"]["pattern"] == dp.REMOTE_DATASET_HOST_PATTERN
+    assert network["databaseHosts"]["items"]["pattern"] == dp.DATABASE_HOST_PATTERN
 
 
 @pytest.mark.parametrize("whitespace", [" ", "\t", "\ufeff", "\u00a0", "\u3000"])
@@ -387,6 +388,7 @@ def test_deployment_policy_uses_shared_canonical_validator_constants():
     assert dp.JS_TRIM_WHITESPACE == gp.JS_TRIM_WHITESPACE
     assert dp.OVERPASS_URL_PATTERN == gp.OVERPASS_URL_PATTERN_STR
     assert dp.FIELD_KINDS == gp.CONTAINER_FIELD_KINDS
+    assert dp.DATABASE_HOST_PATTERN == gp.DATABASE_HOST_PATTERN_STR
     assert dp.SECTION_KEYS == gp.SECTION_KEYS
 
 

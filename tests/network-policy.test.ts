@@ -116,6 +116,44 @@ describe("network policy: resolution", () => {
     });
   });
 
+  it("database hosts are carried only when the deployment lists them", () => {
+    // Absent: the sidecar keeps its build default; the key is not even present.
+    assert.equal(
+      "databaseHosts" in resolveNetworkPolicy({ deployment: { mode: "online" } }),
+      false,
+    );
+    assert.equal("databaseHosts" in resolveNetworkPolicy({ settingsStrictOffline: true }), false);
+    // Present: trimmed, lower-cased, de-duplicated; an empty list stays an empty list (disabled).
+    assert.deepEqual(
+      resolveNetworkPolicy({
+        deployment: {
+          mode: "institutional",
+          databaseHosts: [" DB.example.com:5432 ", "db.example.com:5432", "*"],
+        },
+      }).databaseHosts,
+      ["db.example.com:5432", "*"],
+    );
+    assert.deepEqual(resolveNetworkPolicy({ deployment: { databaseHosts: [] } }).databaseHosts, []);
+    resetNetworkPolicyForTests();
+    try {
+      let notified = 0;
+      const unsubscribe = subscribeNetworkPolicy(() => {
+        notified += 1;
+      });
+      const base: NetworkPolicy = { mode: "online", allowedOrigins: [], source: "deployment" };
+      setNetworkPolicy({ ...base, databaseHosts: ["db.example.com:5432"] });
+      setNetworkPolicy({ ...base, databaseHosts: ["db.example.com:5432"] });
+      setNetworkPolicy({ ...base, databaseHosts: [] });
+      setNetworkPolicy({ ...base });
+      unsubscribe();
+      // Set, unchanged (no notice), narrowed to empty, then removed: three changes.
+      assert.equal(notified, 3);
+      assert.equal(getNetworkPolicy().databaseHosts, undefined);
+    } finally {
+      resetNetworkPolicyForTests();
+    }
+  });
+
   it("without a deployment mode the setting decides", () => {
     assert.equal(resolveNetworkPolicy({ settingsStrictOffline: true }).mode, "strict-offline");
     assert.equal(resolveNetworkPolicy({ settingsStrictOffline: false }).mode, "online");

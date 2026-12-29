@@ -124,6 +124,13 @@ export interface NetworkDeploymentPolicy {
    * remote datasets (`/vsicurl/`, `s3://` …) from. Absent or empty: none.
    */
   remoteDatasetHosts?: string[];
+  /**
+   * Database servers the sidecar may open editable PostGIS / SQL Server
+   * connections to (`host`, `host:port`, `[ipv6]:port`, or `*` alone), handed
+   * to it as `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. An
+   * empty list disables database connections; absent keeps the build default.
+   */
+  databaseHosts?: string[];
 }
 
 export type NetworkDeploymentMode = (typeof NETWORK_DEPLOYMENT_MODES)[number];
@@ -179,6 +186,15 @@ const NETWORK_ORIGIN = /^https?:\/\/[^/\s?#@]+$/;
  * A remote dataset host entry: `host`, `host:port`, `*.suffix` or `*`. Same
  * source as the JSON Schema and the Python validators; tests fail on drift.
  */
+/**
+ * `network.databaseHosts` entry: the exact-host format the sidecar's database
+ * allowlists accept (`db_common.parse_host_allowlist`): host, host:port,
+ * bracketed IPv6 with port, or `*`. Same source as the schema and
+ * `group_policies.DATABASE_HOST_PATTERN_STR`; tests fail on drift.
+ */
+export const DATABASE_HOST_PATTERN = new RegExp(
+  "^(\\*|(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?)$",
+);
 export const REMOTE_DATASET_HOST_PATTERN = new RegExp(
   "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$",
 );
@@ -475,7 +491,7 @@ function readAi(v: unknown): Result<AiPolicy> {
 }
 
 function readNetwork(v: unknown): Result<NetworkDeploymentPolicy> {
-  const obj = readObject(v, ["mode", "allowedOrigins", "remoteDatasetHosts"]);
+  const obj = readObject(v, ["mode", "allowedOrigins", "remoteDatasetHosts", "databaseHosts"]);
   if ("error" in obj) return obj;
   const r = readFields(obj.value, {
     mode: (x) =>
@@ -484,6 +500,14 @@ function readNetwork(v: unknown): Result<NetworkDeploymentPolicy> {
         : err(`'mode' must be one of: ${NETWORK_DEPLOYMENT_MODES.join(", ")}`),
     allowedOrigins: (x) => readIdList(x, "allowedOrigins", NETWORK_ORIGIN),
     remoteDatasetHosts: (x) => readIdList(x, "remoteDatasetHosts", REMOTE_DATASET_HOST_PATTERN),
+    databaseHosts: (x) => {
+      const hosts = readIdList(x, "databaseHosts", DATABASE_HOST_PATTERN);
+      if ("error" in hosts) return hosts;
+      // Mixing `*` with hosts looks like a narrowing but disables the restriction (db_common).
+      return hosts.value.includes("*") && hosts.value.length > 1
+        ? err("'databaseHosts' must list '*' alone or exact host[:port] entries, not both")
+        : hosts;
+    },
   });
   return "error" in r ? r : { value: r.value as NetworkDeploymentPolicy };
 }

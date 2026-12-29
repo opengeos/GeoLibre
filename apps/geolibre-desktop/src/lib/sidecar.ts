@@ -30,13 +30,16 @@ export async function startGeoLibreSidecar(): Promise<SidecarServerInfo> {
   const generation = stopGeneration;
   let info: SidecarServerInfo;
   try {
-    // Network policy: the sidecar is launched with the same
-    // mode the webview enforces (GEOLIBRE_NETWORK_MODE) and the hosts it may
-    // read remote datasets from (GEOLIBRE_REMOTE_DATASET_HOSTS).
+    // Network policy: the sidecar is launched with
+    // the same mode the webview enforces (GEOLIBRE_NETWORK_MODE), the hosts it
+    // may read remote datasets from (GEOLIBRE_REMOTE_DATASET_HOSTS) and, when
+    // the deployment lists them, the database servers it may connect to
+    // (GEOLIBRE_POSTGIS_HOSTS / GEOLIBRE_MSSQL_HOSTS; null keeps the default).
     const policy = getNetworkPolicy();
     info = await invoke<SidecarServerInfo>("start_geolibre_sidecar", {
       networkMode: policy.mode,
       remoteDatasetHosts: [...(policy.remoteDatasetHosts ?? [])],
+      databaseHosts: policy.databaseHosts ? [...policy.databaseHosts] : null,
     });
   } catch (error) {
     // Tauri rejects with the command's error string, not an Error; wrap it so

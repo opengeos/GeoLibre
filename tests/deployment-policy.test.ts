@@ -16,6 +16,7 @@ import {
   loadDeploymentPolicy,
   parseDeploymentPolicy,
   OVERPASS_URL_PATTERN as POLICY_OVERPASS_URL_PATTERN,
+  DATABASE_HOST_PATTERN,
   REMOTE_DATASET_HOST_PATTERN,
   resolveDeploymentPolicy,
 } from "../apps/geolibre-desktop/src/lib/deployment-policy";
@@ -105,6 +106,48 @@ interface BadCase {
   container: string;
   parser: "null" | { dropped: string[] };
 }
+
+test("network.databaseHosts matches the sidecar allowlist format", (t) => {
+  captureWarnings(t);
+  const pattern = schema.properties.network.properties.databaseHosts.items.pattern;
+  assert.equal(pattern, DATABASE_HOST_PATTERN.source, "schema and parser pattern drift");
+  for (const host of [
+    "db.example.com",
+    "db.example.com:5432",
+    "10.0.0.5:5433",
+    "[2001:db8::1]:1433",
+    "*",
+  ]) {
+    assert.ok(DATABASE_HOST_PATTERN.test(host), host);
+  }
+  for (const host of [
+    "*.example.com",
+    "https://db.example.com",
+    "db example",
+    "2001:db8::1:5432",
+    "db.example.com:",
+  ]) {
+    assert.equal(DATABASE_HOST_PATTERN.test(host), false, host);
+  }
+  const parsed = parseDeploymentPolicy(
+    JSON.stringify({
+      version: 1,
+      network: { databaseHosts: ["db.example.com:5432", "[2001:db8::1]:1433"] },
+    }),
+  );
+  assert.deepEqual(parsed?.network?.databaseHosts, ["db.example.com:5432", "[2001:db8::1]:1433"]);
+  // An explicit empty list is kept (it disables database connections) and `*` alone is allowed.
+  assert.deepEqual(
+    parseDeploymentPolicy(JSON.stringify({ version: 1, network: { databaseHosts: [] } }))?.network
+      ?.databaseHosts,
+    [],
+  );
+  assert.deepEqual(
+    parseDeploymentPolicy(JSON.stringify({ version: 1, network: { databaseHosts: ["*"] } }))
+      ?.network?.databaseHosts,
+    ["*"],
+  );
+});
 
 test("bad cases match expected schema and parser results", (t) => {
   const cases = JSON.parse(readFixture("bad-cases.json")) as Record<string, BadCase>;

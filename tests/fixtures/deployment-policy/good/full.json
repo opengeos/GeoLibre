@@ -81,7 +81,8 @@
   "network": {
     "mode": "strict-offline",
     "allowedOrigins": ["https://tiles.example.com"],
-    "remoteDatasetHosts": ["data.example.com:8443", "*.s3.amazonaws.com"]
+    "remoteDatasetHosts": ["data.example.com:8443", "*.s3.amazonaws.com"],
+    "databaseHosts": ["db.example.com:5432", "[2001:db8::1]:1433"]
   },
   "branding": {
     "appName": "Acme Maps",

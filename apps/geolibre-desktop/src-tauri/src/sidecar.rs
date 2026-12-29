@@ -125,6 +125,8 @@ pub(crate) async fn start_geolibre_sidecar(
     _app: tauri::AppHandle,
     _network_mode: Option<String>,
     _remote_dataset_hosts: Option<Vec<String>>,
+    _database_hosts: Option<Vec<String>>,
+    _database_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
 }
@@ -135,12 +137,42 @@ pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), 
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
 }
 
+/// The database host allowlist the sidecar is launched with,
+/// for both `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`.
+///
+/// A non-blank value already in the environment wins (operator override).
+/// Otherwise the deployment's `network.databaseHosts` list is trimmed, blanks
+/// dropped and comma-joined; an explicit empty list becomes the empty string,
+/// which the sidecar treats as "database access disabled". When the deployment
+/// did not say (`None`) the build's default applies (the desktop's `*`).
+#[cfg_attr(feature = "mas", allow(dead_code))]
+fn resolve_sidecar_database_hosts(
+    requested: Option<&[String]>,
+    env_value: Option<String>,
+    default: &str,
+) -> String {
+    if let Some(value) = env_value.filter(|value| !value.trim().is_empty()) {
+        return value;
+    }
+    match requested {
+        Some(hosts) => hosts
+            .iter()
+            .map(|host| host.trim())
+            .filter(|host| !host.is_empty())
+            .collect::<Vec<_>>()
+            .join(","),
+        None => default.to_string(),
+    }
+}
+
+
 #[cfg(not(feature = "mas"))]
 #[tauri::command]
 pub(crate) async fn start_geolibre_sidecar(
     app: tauri::AppHandle,
     network_mode: Option<String>,
     remote_dataset_hosts: Option<Vec<String>>,
+    database_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
     // Network policy: the webview's mode travels to
     // the sidecar as GEOLIBRE_NETWORK_MODE; anything but "strict-offline" or
@@ -168,12 +200,30 @@ pub(crate) async fn start_geolibre_sidecar(
                 .collect::<Vec<_>>()
                 .join(",")
         });
+    // The deployment may narrow the database servers the sidecar connects to.
+    let postgis_hosts = resolve_sidecar_database_hosts(
+        database_hosts.as_deref(),
+        env::var(POSTGIS_HOSTS_ENV).ok(),
+        POSTGIS_HOSTS_DESKTOP_DEFAULT,
+    );
+    let mssql_hosts = resolve_sidecar_database_hosts(
+        database_hosts.as_deref(),
+        env::var(MSSQL_HOSTS_ENV).ok(),
+        MSSQL_HOSTS_DESKTOP_DEFAULT,
+    );
     let start_gen = app
         .state::<SidecarServerState>()
         .generation
         .load(std::sync::atomic::Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
-        start_geolibre_sidecar_blocking(app, start_gen, network_mode, remote_dataset_hosts)
+        start_geolibre_sidecar_blocking(
+            app,
+            start_gen,
+            network_mode,
+            remote_dataset_hosts,
+            postgis_hosts,
+            mssql_hosts,
+        )
     })
     .await
     .map_err(|error| format!("Could not join sidecar startup task: {error}"))?
@@ -211,6 +261,8 @@ fn start_geolibre_sidecar_blocking(
     start_gen: u64,
     network_mode: String,
     remote_dataset_hosts: String,
+    postgis_hosts: String,
+    mssql_hosts: String,
 ) -> Result<SidecarServerInfo, String> {
     let base_url = sidecar_base_url();
     let state = app.state::<SidecarServerState>();
@@ -279,16 +331,8 @@ fn start_geolibre_sidecar_blocking(
     let uv = ensure_managed_uv(&app)?;
     let project_dir = sidecar_project_dir(&app)?;
     let runtime_dir = app_runtime_dir(&app)?;
-    // A value already in the environment wins, so a desktop user who does want
-    // the allowlist can narrow it by launching the app with it set.
-    let postgis_hosts = env::var(POSTGIS_HOSTS_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| POSTGIS_HOSTS_DESKTOP_DEFAULT.to_string());
-    let mssql_hosts = env::var(MSSQL_HOSTS_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| MSSQL_HOSTS_DESKTOP_DEFAULT.to_string());
+    // The database allowlists were resolved by the caller (deployment policy,
+    // then the operator's environment, then the desktop default).
 
     let mut command = Command::new(&uv);
     command
@@ -771,6 +815,7 @@ fn is_executable(_path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::resolve_sidecar_database_hosts;
     #[cfg(not(feature = "mas"))]
     use crate::test_support::{ScratchDir, ENV_LOCK};
     // Everything these imports feed is compiled out of the `mas` build, so the
@@ -788,6 +833,33 @@ mod tests {
     use std::io::Write;
     #[cfg(not(feature = "mas"))]
     use std::process::Command;
+
+    #[test]
+    fn database_hosts_follow_the_policy_then_the_operator_then_the_default() {
+        // No policy → the build default (desktop: any host).
+        assert_eq!(resolve_sidecar_database_hosts(None, None, "*"), "*");
+        // A policy list is trimmed, blanks dropped and comma-joined.
+        let hosts = vec![
+            " db.example.com:5432 ".to_string(),
+            String::new(),
+            "[2001:db8::1]:1433".to_string(),
+        ];
+        assert_eq!(
+            resolve_sidecar_database_hosts(Some(&hosts), None, "*"),
+            "db.example.com:5432,[2001:db8::1]:1433"
+        );
+        // An explicit empty list disables database connections (empty allowlist).
+        assert_eq!(resolve_sidecar_database_hosts(Some(&[]), None, "*"), "");
+        // The operator's environment wins; a blank value does not count.
+        assert_eq!(
+            resolve_sidecar_database_hosts(Some(&hosts), Some("ops-db.internal".to_string()), "*"),
+            "ops-db.internal"
+        );
+        assert_eq!(
+            resolve_sidecar_database_hosts(Some(&hosts), Some("  ".to_string()), "*"),
+            "db.example.com:5432,[2001:db8::1]:1433"
+        );
+    }
 
     #[cfg(not(feature = "mas"))]
     #[test]

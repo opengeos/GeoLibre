@@ -47,6 +47,8 @@ export interface NetworkPolicySection {
   allowedOrigins?: string[];
   /** Hosts the processing sidecar may read remote datasets from. */
   remoteDatasetHosts?: string[];
+  /** Database servers the sidecar may connect to; absent keeps the build default. */
+  databaseHosts?: string[];
 }
 
 export interface NetworkPolicy {
@@ -60,6 +62,14 @@ export interface NetworkPolicy {
    * `GEOLIBRE_REMOTE_DATASET_HOSTS`. Empty means no remote dataset at all.
    */
   remoteDatasetHosts?: readonly string[];
+  /**
+   * Database servers (`host[:port]`, `[ipv6]:port` or `*`) the sidecar may
+   * open editable PostGIS / SQL Server connections to; handed to it at launch
+   * as `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. `undefined` means
+   * the deployment did not say (the desktop keeps its default), an empty list
+   * disables database connections.
+   */
+  databaseHosts?: readonly string[];
 }
 
 export type BlockedRequestKind =
@@ -248,7 +258,8 @@ export function setNetworkPolicy(next: NetworkPolicy): void {
     next.mode === currentPolicy.mode &&
     next.source === currentPolicy.source &&
     sameList(next.allowedOrigins, currentPolicy.allowedOrigins) &&
-    sameList(next.remoteDatasetHosts ?? [], currentPolicy.remoteDatasetHosts ?? [])
+    sameList(next.remoteDatasetHosts ?? [], currentPolicy.remoteDatasetHosts ?? []) &&
+    sameOptionalList(next.databaseHosts, currentPolicy.databaseHosts)
   ) {
     return;
   }
@@ -256,6 +267,7 @@ export function setNetworkPolicy(next: NetworkPolicy): void {
     ...next,
     allowedOrigins: [...next.allowedOrigins],
     remoteDatasetHosts: [...(next.remoteDatasetHosts ?? [])],
+    ...(next.databaseHosts ? { databaseHosts: [...next.databaseHosts] } : {}),
   };
   for (const listener of policyListeners) {
     try {
@@ -295,18 +307,41 @@ export function resolveNetworkPolicy(inputs: {
 }): NetworkPolicy {
   const allowedOrigins = normalizeOrigins(inputs.deployment?.allowedOrigins);
   const remoteDatasetHosts = normalizeHosts(inputs.deployment?.remoteDatasetHosts);
+  // Unlike the dataset list, "not set" and "empty" differ here: absent keeps
+  // the build default, an empty list disables database connections.
+  const databaseHosts = inputs.deployment?.databaseHosts
+    ? { databaseHosts: normalizeHosts(inputs.deployment.databaseHosts) }
+    : {};
   if (inputs.deployment?.mode) {
     return {
       mode: inputs.deployment.mode,
       allowedOrigins,
       source: "deployment",
       remoteDatasetHosts,
+      ...databaseHosts,
     };
   }
   if (inputs.settingsStrictOffline) {
-    return { mode: "strict-offline", allowedOrigins, source: "settings", remoteDatasetHosts };
+    return {
+      mode: "strict-offline",
+      allowedOrigins,
+      source: "settings",
+      remoteDatasetHosts,
+      ...databaseHosts,
+    };
   }
-  return { mode: "online", allowedOrigins, source: "default", remoteDatasetHosts };
+  return {
+    mode: "online",
+    allowedOrigins,
+    source: "default",
+    remoteDatasetHosts,
+    ...databaseHosts,
+  };
+}
+
+function sameOptionalList(a: readonly string[] | undefined, b: readonly string[] | undefined) {
+  if (a === undefined || b === undefined) return a === b;
+  return sameList(a, b);
 }
 
 /** Lower-cased, trimmed, deduplicated host entries; blanks dropped. */

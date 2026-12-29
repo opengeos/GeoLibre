@@ -143,6 +143,7 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
         "mode": "network_mode",
         "allowedOrigins": "network_origins",
         "remoteDatasetHosts": "network_hosts",
+        "databaseHosts": "database_hosts",
     },
     "branding": {"appName": "appname", "welcome": "bool"},
 }
@@ -156,6 +157,14 @@ REMOTE_DATASET_HOST_PATTERN_STR = (
     r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$"
 )
 REMOTE_DATASET_HOST_PATTERN = re.compile(REMOTE_DATASET_HOST_PATTERN_STR)
+# A database host entry (network.databaseHosts): host, host:port, [ipv6]:port or *,
+# the exact-host format the sidecar's GEOLIBRE_POSTGIS_HOSTS / GEOLIBRE_MSSQL_HOSTS accept
+# (db_common.parse_host_allowlist): no *.suffix wildcard, and * must stand alone.
+DATABASE_HOST_PATTERN_STR = (
+    r"^(\*|(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?)$"
+)
+DATABASE_HOST_PATTERN = re.compile(DATABASE_HOST_PATTERN_STR)
 
 # Section -> {field: value kind} for group deployment policies (server-assigned).
 FIELD_KINDS: dict[str, dict[str, str]] = {
@@ -564,6 +573,24 @@ def validate_deployment_policy(
             out.append(item)
         return out
 
+    def validate_database_hosts(path: str, value: Any) -> list[str]:
+        """Database hosts the sidecar may connect to: host[:port], [ipv6]:port or *."""
+        if not isinstance(value, list):
+            fail(path, "must be a list")
+        out: list[str] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str) or not DATABASE_HOST_PATTERN.fullmatch(item):
+                fail(
+                    f"{path}[{index}]",
+                    "must be a database host such as db.example.com:5432, [2001:db8::1]:5432 or *",
+                )
+            if item in out:
+                fail(f"{path}[{index}]", "is a duplicate")
+            out.append(item)
+        if "*" in out and len(out) > 1:
+            fail(path, "must list '*' alone or exact host[:port] entries, not both")
+        return out
+
     def validate_file_access(path: str, value: Any) -> dict[str, list[str]]:
         if not isinstance(value, Mapping):
             fail(path, "must be an object")
@@ -612,6 +639,8 @@ def validate_deployment_policy(
             return validate_network_origins(path, value)
         if kind == "network_hosts":
             return validate_network_hosts(path, value)
+        if kind == "database_hosts":
+            return validate_database_hosts(path, value)
         if kind == "appname":
             if not isinstance(value, str) or not value.strip(JS_TRIM_WHITESPACE):
                 fail(path, "must be a nonblank string")

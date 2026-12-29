@@ -669,5 +669,33 @@
     "parser": {
       "dropped": ["network"]
     }
+  },
+  "network-database-host-url": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "databaseHosts": ["https://db.example.com"]
+      }
+    },
+    "container": "network.databaseHosts[0] must be a database host",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-database-host-wildcard-mixed": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "databaseHosts": ["db.example.com", "*"]
+      }
+    },
+    "container": "network.databaseHosts must list '*' alone",
+    "schema": "accept",
+    "parser": {
+      "dropped": ["network"]
+    }
   }
 }

@@ -6,6 +6,10 @@ import {
   StaleSidecarError,
   stopGeoLibreSidecar,
 } from "../apps/geolibre-desktop/src/lib/sidecar";
+import {
+  resetNetworkPolicyForTests,
+  setNetworkPolicy,
+} from "../apps/geolibre-desktop/src/lib/network-policy";
 import { checkSidecarHealth, setSidecarFetch } from "../packages/processing/src/sidecar-client";
 
 /**
@@ -67,6 +71,49 @@ afterEach(() => {
   if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
   else Reflect.deleteProperty(globalThis, "localStorage");
   globals.window = previousWindow;
+});
+
+describe("startGeoLibreSidecar launch arguments", () => {
+  afterEach(() => resetNetworkPolicyForTests());
+
+  it("passes the network mode, dataset hosts and database hosts to the backend", async () => {
+    const info = { baseUrl: "http://127.0.0.1:8765", port: 8765, token: "args" };
+    let seen: Record<string, unknown> | undefined;
+    globals.window = {
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args?: Record<string, unknown>) => {
+          if (command === "start_geolibre_sidecar") seen = args;
+          return info;
+        },
+      },
+    };
+    setNetworkPolicy({
+      mode: "institutional",
+      allowedOrigins: [],
+      source: "deployment",
+      remoteDatasetHosts: ["data.example.com"],
+      databaseHosts: ["db.example.com:5432"],
+    });
+    try {
+      await startGeoLibreSidecar();
+      assert.deepEqual(seen, {
+        networkMode: "institutional",
+        remoteDatasetHosts: ["data.example.com"],
+        databaseHosts: ["db.example.com:5432"],
+      });
+      await stopGeoLibreSidecar();
+      // Without a deployment list the backend keeps its default (null, not an empty list).
+      setNetworkPolicy({ mode: "online", allowedOrigins: [], source: "default" });
+      await startGeoLibreSidecar();
+      assert.deepEqual(seen, {
+        networkMode: "online",
+        remoteDatasetHosts: [],
+        databaseHosts: null,
+      });
+    } finally {
+      await stopGeoLibreSidecar();
+    }
+  });
 });
 
 describe("startGeoLibreSidecar failures", () => {
