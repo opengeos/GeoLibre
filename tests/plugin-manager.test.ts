@@ -8,7 +8,10 @@ import {
 } from "../packages/plugins/src/toolbar-menu-registry";
 import {
   __resetRightPanelRegistryForTests,
+  collapseRightPanel,
   getRightPanel,
+  getRightPanelSnapshot,
+  openRightPanel,
   registerRightPanel,
 } from "../packages/plugins/src/right-panel-registry";
 import {
@@ -876,7 +879,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
     });
 
     const activation = manager.activate("catalog", app);
-    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    manager.restoreProjectState(null, app, { keepChoices: ["catalog"] });
     finish(true);
 
     assert.equal(await activation, true);
@@ -893,7 +896,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
     manager.restoreProjectState(
       { manifestUrls: [], activePluginIds: ["sibling"], mapControlPositions: {}, settings: {} },
       app,
-      { keepLoading: ["catalog"] },
+      { keepChoices: ["catalog"] },
     );
     finish(true);
 
@@ -916,7 +919,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
         manager.register(testPlugin({ id, exclusiveGroup: "stac-browser" }));
       }
       const activation = manager.activate("catalog", app);
-      manager.restoreProjectState(listing("sibling"), app, { keepLoading: ["catalog"] });
+      manager.restoreProjectState(listing("sibling"), app, { keepChoices: ["catalog"] });
       return { manager, finish, activation };
     }
 
@@ -929,7 +932,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
 
     it("follows the newest restore", async () => {
       const { manager, finish, activation } = displaceSibling();
-      manager.restoreProjectState(listing("other-sibling"), app, { keepLoading: ["catalog"] });
+      manager.restoreProjectState(listing("other-sibling"), app, { keepChoices: ["catalog"] });
       finish(false);
       await activation;
       assert.deepEqual(manager.getProjectState().activePluginIds, ["other-sibling"]);
@@ -938,7 +941,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
     it("leaves that plugin off when a newer restore no longer lists it", async () => {
       const { manager, finish, activation } = displaceSibling();
       manager.restoreProjectState({ ...listing("sibling"), activePluginIds: [] }, app, {
-        keepLoading: ["catalog"],
+        keepChoices: ["catalog"],
       });
       finish(false);
       await activation;
@@ -952,7 +955,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
       manager.activate("sibling", app);
       const activation = manager.activate("catalog", app);
       manager.restoreProjectState({ ...listing("sibling"), activePluginIds: [] }, app, {
-        keepLoading: ["catalog"],
+        keepChoices: ["catalog"],
       });
       finish(false);
       await activation;
@@ -982,7 +985,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
       );
       manager.register(testPlugin({ id: "sibling", exclusiveGroup: "stac-browser" }));
       const first = manager.activate("catalog", app);
-      manager.restoreProjectState(listing("sibling"), app, { keepLoading: ["catalog"] });
+      manager.restoreProjectState(listing("sibling"), app, { keepChoices: ["catalog"] });
       assert.equal(await first, true);
 
       manager.deactivate("catalog", app);
@@ -1004,7 +1007,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
     const finish = loadingCatalog(manager);
 
     const activation = manager.activate("catalog", app);
-    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    manager.restoreProjectState(null, app, { keepChoices: ["catalog"] });
     assert.equal(manager.isActive("catalog"), true);
     finish(false);
 
@@ -1023,7 +1026,7 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
 
       const activation = manager.activate("catalog", app);
       const nextApp = { getMapRenderer: () => engine } as GeoLibreAppAPI;
-      manager.restoreProjectState(null, nextApp, { mapReplaced, keepLoading: ["catalog"] });
+      manager.restoreProjectState(null, nextApp, { mapReplaced, keepChoices: ["catalog"] });
       finish(true);
 
       assert.equal(await activation, false);
@@ -1037,11 +1040,99 @@ describe("PluginManager restore while a chosen plugin is loading", () => {
 
     const activation = manager.activate("catalog", app);
     manager.setDisabledPlugins(["catalog"], app);
-    manager.restoreProjectState(null, app, { keepLoading: ["catalog"] });
+    manager.restoreProjectState(null, app, { keepChoices: ["catalog"] });
     finish(true);
 
     assert.equal(await activation, false);
     assert.equal(manager.isActive("catalog"), false);
+  });
+});
+
+describe("PluginManager restore after a choice the project does not know", () => {
+  const listing = (...activePluginIds: string[]) => ({
+    manifestUrls: [],
+    activePluginIds,
+    mapControlPositions: {},
+    settings: {},
+  });
+  const activeIds = (manager: PluginManager) => manager.getProjectState().activePluginIds;
+
+  it("keeps a mounted plugin on without mounting it again", () => {
+    const manager = new PluginManager();
+    let mounts = 0;
+    manager.register(testPlugin({ id: "layer-control", activeByDefault: true }));
+    manager.register(testPlugin({ id: "catalog", activate: () => void (mounts += 1) }));
+    manager.activate("catalog", app);
+    manager.restoreProjectState(null, app, { keepChoices: ["catalog"] });
+    assert.equal(mounts, 1);
+    assert.deepEqual(activeIds(manager), ["layer-control", "catalog"]);
+  });
+
+  it("mounts it again on a new map", () => {
+    const manager = new PluginManager();
+    let mounts = 0;
+    manager.register(testPlugin({ id: "catalog", activate: () => void (mounts += 1) }));
+    manager.restoreProjectState(listing(), app);
+    manager.activate("catalog", app);
+    manager.restoreProjectState(listing(), app, { mapReplaced: true, keepChoices: ["catalog"] });
+    assert.equal(mounts, 2);
+    assert.deepEqual(activeIds(manager), ["catalog"]);
+  });
+
+  it("leaves a plugin off that was switched off, also a default one", () => {
+    for (const state of [null, listing("layer-control")]) {
+      const manager = new PluginManager();
+      manager.register(testPlugin({ id: "layer-control", activeByDefault: true }));
+      manager.toggle("layer-control", app);
+      manager.restoreProjectState(state, app, { keepChoices: ["layer-control"] });
+      assert.deepEqual(activeIds(manager), []);
+    }
+  });
+
+  it("keeps the project's entry for one that a policy disabled since", () => {
+    const manager = new PluginManager();
+    manager.register(testPlugin({ id: "catalog" }));
+    manager.activate("catalog", app);
+    manager.setDisabledPlugins(["catalog"], app);
+    manager.restoreProjectState(listing("catalog"), app, { keepChoices: ["catalog"] });
+    assert.equal(manager.isActive("catalog"), false);
+    assert.deepEqual(activeIds(manager), ["catalog"]);
+  });
+
+  it("keeps its panel open and puts the panels of restored plugins in the rail", () => {
+    const host = { registerRightPanel, openRightPanel, collapseRightPanel };
+    const withPanel = (id: string) =>
+      testPlugin({
+        id,
+        activate: (api) => {
+          api.registerRightPanel?.({ id: `${id}-panel`, title: id, render: () => {} });
+          api.openRightPanel?.(`${id}-panel`);
+        },
+      });
+    for (const chosen of [true, false]) {
+      __resetRightPanelRegistryForTests();
+      const manager = new PluginManager();
+      manager.register(withPanel("grid"));
+      manager.register(withPanel("catalog"));
+      const api = host as unknown as GeoLibreAppAPI;
+      if (chosen) manager.activate("catalog", api);
+      const state = chosen ? listing("grid") : listing("grid", "catalog");
+      manager.restoreProjectState(state, api, { keepChoices: chosen ? ["catalog"] : [] });
+      const { activeId, collapsed, visibleIds } = getRightPanelSnapshot();
+      assert.deepEqual([activeId, collapsed], ["catalog-panel", !chosen]);
+      assert.deepEqual([...visibleIds].toSorted(), ["catalog-panel", "grid-panel"]);
+    }
+    __resetRightPanelRegistryForTests();
+  });
+
+  it("lets the newest choice win its exclusive group", () => {
+    const manager = new PluginManager();
+    for (const id of ["project", "first", "second"])
+      manager.register(testPlugin({ id, exclusiveGroup: "catalogs" }));
+    manager.activate("first", app);
+    manager.activate("second", app);
+    manager.restoreProjectState(listing("project"), app, { keepChoices: ["first", "second"] });
+    assert.deepEqual(activeIds(manager), ["second"]);
   });
 });
 

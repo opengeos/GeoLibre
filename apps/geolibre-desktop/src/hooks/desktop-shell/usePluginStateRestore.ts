@@ -53,9 +53,10 @@ import { hasReverseGeocodeConsent } from "../../lib/reverse-geocode-consent";
 import {
   createAppAPI,
   getPluginManager,
-  loadingPluginChoices,
   markPluginActivationSettled,
   reportPluginError,
+  savePluginChoicesAfterRestore,
+  unsavedPluginChoices,
 } from "../usePlugins";
 
 /** Saved point clouds that could not be reloaded vanish from the map otherwise. */
@@ -190,7 +191,7 @@ export function usePluginStateRestore({
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       mapReplaced: restoredPluginEngine.current !== null && !sameEngine,
       styleReloaded,
-      keepLoading: loadingPluginChoices(appAPI),
+      keepChoices: unsavedPluginChoices(appAPI),
     });
     // MapController.init mounts the on-map layer control by default, so hide it
     // explicitly when policy disables the layer-control built-in plugin.
@@ -255,6 +256,8 @@ export function usePluginStateRestore({
           reportPluginError(EFFECTS_PLUGIN_ID, "restore", error);
         });
     }
+    // Not before the reset above, or it would save the previous project's look.
+    savePluginChoicesAfterRestore();
     // The sun simulation reads/writes native map layers, so it must re-bind to
     // the (possibly new) map instance after a map re-init or basemap change.
     // Reattach only — it must NOT derive open/closed state here, which would

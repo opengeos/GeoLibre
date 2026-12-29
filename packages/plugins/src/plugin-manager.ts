@@ -20,7 +20,11 @@ import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
 import { unregisterMenuContributionsByOwner } from "./menu-contribution-registry";
-import { unregisterRightPanelsByOwner } from "./right-panel-registry";
+import {
+  addRightPanelToRail,
+  getExpandedRightPanelOwner,
+  unregisterRightPanelsByOwner,
+} from "./right-panel-registry";
 import { unregisterToolbarMenusByOwner } from "./toolbar-menu-registry";
 import type { MapRendererKind, ProjectPluginState } from "@geolibre/core";
 import type { IControl } from "maplibre-gl";
@@ -1165,16 +1169,20 @@ export class PluginManager {
        */
       styleReloaded?: boolean;
       /**
-       * Plugins switched on in this project that `state` does not list yet,
-       * because they are still loading. They stay on, unless the map was
-       * replaced or changed its engine under them.
+       * Plugins switched on or off in this project since `state` was saved.
+       * Each stays as it is now, whatever `state` says, except one that was
+       * still loading when the map was replaced or changed its engine under it.
        */
-      keepLoading?: readonly string[];
+      keepChoices?: readonly string[];
     } = {},
   ): void {
     const restorePass = ++this.restorePass;
     const renderer = app.getMapRenderer?.() ?? "maplibre";
     const pendingSessions = new Set<string>();
+    const choices = options.keepChoices ?? [];
+    const switchedOff = new Set(choices.filter((id) => !this.active.has(id)));
+    const switchedOn = choices.filter((id) => this.active.has(id));
+    const mounted = new Set(switchedOn.filter((id) => !this.activationResults.has(id)));
     // A new map took down every live control with the old one, so reactivate
     // from scratch. A swap and back (MapLibre to Mapbox to MapLibre) before
     // the middle map restored lands on the same renderer kind, so the kind
@@ -1222,8 +1230,9 @@ export class PluginManager {
       ...(state?.activePluginIds ??
         Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
       ...pendingSessions,
-      // Last, so the newest choice wins its exclusive group.
-      ...(options.keepLoading ?? []).filter((id) => this.activationResults.has(id)),
+      // Last, so the newest choice wins its exclusive group. Asked again here,
+      // because the swap above drops a choice that was still loading.
+      ...switchedOn.filter((id) => mounted.has(id) || this.activationResults.has(id)),
     ];
     const targetActive = new Set<string>();
     const exclusiveTargets = new Map<string, string>();
@@ -1238,6 +1247,7 @@ export class PluginManager {
         }
         continue;
       }
+      if (switchedOff.has(id)) continue;
       if (!this.supportsEngine(id, app)) {
         this.deferredActive.add(id);
         continue;
@@ -1318,6 +1328,12 @@ export class PluginManager {
     const collapseRestoredRightPanel = (panelId: string): void => {
       app.collapseRightPanel?.(panelId);
     };
+    // The panel of a plugin the user just chose stays open: a restored one waits
+    // in the rail instead of taking its place.
+    const chosenPanelIsOpen = (): boolean => {
+      const owner = getExpandedRightPanelOwner();
+      return owner !== null && switchedOn.includes(owner);
+    };
     // A plugin that persists its own collapsed state is exempt: the saved
     // project already says whether its panel should be open, and collapsing it
     // here would both override that and (since collapse() mutates the control)
@@ -1332,6 +1348,7 @@ export class PluginManager {
               assistantTools,
               onControlAdded: collapseRestoredPanel,
               onRightPanelOpened: collapseRestoredRightPanel,
+              keepRightPanelInRail: chosenPanelIsOpen,
             },
             restorePass,
           );
@@ -1511,6 +1528,8 @@ interface ScopeAppOptions {
   onControlAdded?: (control: IControl) => void;
   /** Called when a plugin opens a native right panel during project restore. */
   onRightPanelOpened?: (panelId: string) => void;
+  /** Whether a panel the plugin opens now goes to the rail behind the open one. */
+  keepRightPanelInRail?: () => boolean;
   /**
    * Expose assistant tool registration. Only activation scopes set this: a
    * tool lives for exactly one activation, and the manager only tears down
@@ -1543,6 +1562,7 @@ function scopeAppToPlugin(
   const {
     onControlAdded,
     onRightPanelOpened,
+    keepRightPanelInRail,
     assistantTools = false,
     canAddControl,
     pluginName,
@@ -1854,6 +1874,7 @@ function scopeAppToPlugin(
   if (onRightPanelOpened && app.openRightPanel) {
     const openRightPanel = app.openRightPanel;
     scoped.openRightPanel = (panelId) => {
+      if (keepRightPanelInRail?.()) return addRightPanelToRail(panelId);
       const opened = openRightPanel(panelId);
       if (opened) onRightPanelOpened(panelId);
       return opened;
