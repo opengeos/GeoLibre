@@ -189,7 +189,8 @@ function parseFeature(
 ): Feature<Geometry | null> {
   const properties: Record<string, unknown> = {};
   let geometry: Geometry | null = null;
-  let nestedGeometry: Element | null = null;
+  let hasOwnGeometry = false;
+  const nestedGeometries: Element[] = [];
 
   for (const child of childElements(element)) {
     const name = localName(child);
@@ -199,17 +200,24 @@ function parseFeature(
     if (geometryElement) {
       // The first geometry property is the feature's geometry; later ones
       // (a label point next to a polygon, say) have no GeoJSON slot.
+      hasOwnGeometry = true;
       if (!geometry) geometry = parseGeometry(geometryElement, defaultSrsName, resolve);
       continue;
     }
-    if (!geometry) nestedGeometry ??= findNestedGeometry(child);
+    if (!hasOwnGeometry) nestedGeometries.push(...findNestedGeometries(child));
     properties[name] = propertyValue(child);
   }
   // INSPIRE puts the geometry of an address or a building into an object of its
-  // own (position / GeographicPosition / geometry / Point). A geometry of the
-  // feature itself goes first: a nested one can be that of a related feature.
-  if (!geometry && nestedGeometry) {
-    geometry = parseGeometry(nestedGeometry, defaultSrsName, resolve);
+  // own (position / GeographicPosition / geometry / Point). Only a feature with
+  // no geometry property, not even an empty one, takes a nested geometry. That
+  // can be the geometry of a related feature it embeds, which GDAL uses as well.
+  // Of several nested ones, the one marked as the main one goes first.
+  if (!hasOwnGeometry) {
+    const main = nestedGeometries.find(isMainGeometry);
+    for (const nested of main ? [main, ...nestedGeometries] : nestedGeometries) {
+      geometry = parseGeometry(nested, defaultSrsName, resolve);
+      if (geometry) break;
+    }
   }
 
   // A feature with no (or an empty) geometry keeps a null geometry, as GeoJSON
@@ -227,24 +235,42 @@ function featureId(element: Element): string | undefined {
   return attributeByLocalName(element, "id") || element.getAttribute("fid") || undefined;
 }
 
-// The first geometry at any depth below a property.
-function findNestedGeometry(element: Element): Element | null {
-  for (const child of childElements(element)) {
-    if (localName(child) === "boundedBy") continue;
-    const geometry = isNestedGeometry(child) ? child : findNestedGeometry(child);
-    if (geometry) return geometry;
-  }
-  return null;
+// The geometries at any depth below a property, in document order. A bounding
+// box is not the shape of anything, so it does not count.
+function findNestedGeometries(element: Element): Element[] {
+  return childElements(element).flatMap((child) => {
+    if (!isNestedGeometry(child)) return findNestedGeometries(child);
+    return ["Envelope", "Box"].includes(localName(child)) ? [] : [child];
+  });
+}
+
+// Whether INSPIRE marks a nested geometry as the main one of its feature: an
+// address can have several positions, one with `default` set to true, and a
+// building several geometries, one with `referenceGeometry` set to true.
+function isMainGeometry(geometry: Element): boolean {
+  const owner = geometry.parentElement?.parentElement;
+  return (
+    !!owner &&
+    childElements(owner).some(
+      (child) =>
+        ["default", "referenceGeometry"].includes(localName(child)) &&
+        child.textContent?.trim() === "true",
+    )
+  );
 }
 
 // The text of an element and of the values nested in it, without the
-// coordinates of a nested geometry.
+// coordinates of a nested geometry. Values are set apart by a space, but markup
+// inside running text is not, as that would split a word.
 function nestedText(element: Element): string {
-  return Array.from(element.childNodes)
+  const nodes = Array.from(element.childNodes);
+  const isText = (node: Node) => node.nodeType === 3 || node.nodeType === 4;
+  const separator = nodes.some((node) => isText(node) && node.nodeValue?.trim()) ? "" : " ";
+  return nodes
     .map((node) => {
-      if (node.nodeType === 1)
-        return isNestedGeometry(node as Element) ? " " : ` ${nestedText(node as Element)} `;
-      return node.nodeType === 3 || node.nodeType === 4 ? node.nodeValue : "";
+      if (isText(node)) return node.nodeValue ?? "";
+      if (node.nodeType !== 1 || isNestedGeometry(node as Element)) return separator;
+      return separator + nestedText(node as Element) + separator;
     })
     .join("");
 }
