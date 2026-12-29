@@ -46,6 +46,13 @@ import {
   promptRetryLocalArchiveScopeCheck,
 } from "../../lib/local-archive-reauth";
 import { isTauri } from "../../lib/is-tauri";
+import {
+  rewriteLayerLocalPaths,
+  takePendingLocalRelocation,
+  type LocalPathRelocation,
+} from "../../lib/file-io/project-local-references";
+import { promptRelocateLocalFiles } from "../../lib/file-io/relocate-local-files";
+import { localPathExists } from "../../lib/file-io/local-fs";
 import { startupActivationSettled } from "../../lib/settle-gate";
 import { restoreLocalFileLayers } from "../../lib/restore-local-layers";
 import { restoreRemoteGeoJsonLayers } from "../../lib/restore-remote-geojson-layers";
@@ -321,6 +328,12 @@ export function usePluginStateRestore({
     const runWithLocalReauthGate = () => {
       const layers = useAppStore.getState().layers;
       const projectLocalPaths = extractProjectLocalPaths(layers);
+      // Files the project opener found at neither their recorded nor their
+      // relative location. Their layers are kept out of the
+      // first restore pass, which would otherwise drop them as unreadable, and
+      // a "Locate folder…" prompt repoints them.
+      const pendingRelocation = takePendingLocalRelocation(useAppStore.getState().projectPath);
+      const relocationMissing = new Set(pendingRelocation?.missing ?? []);
       // Single per-project pending set so runtime scope denials (e.g. symlinked
       // TIFFs rejected on read) merge into earlier unresolved paths rather than
       // replacing the active prompt and stranding them.
@@ -407,6 +420,29 @@ export function usePluginStateRestore({
           void restoreLidarLayers(appAPI, { keepCamera: true }).catch(notifyLidarRestoreFailed);
         }
       };
+      const handleRelocated = (relocations: LocalPathRelocation[]) => {
+        if (!current || relocations.length === 0) return;
+        const mapping = new Map(relocations.map((item) => [item.from, item.to]));
+        for (const layer of useAppStore.getState().layers) {
+          const rewritten = rewriteLayerLocalPaths(layer, mapping);
+          if (rewritten === layer) continue;
+          useAppStore.getState().updateLayer(layer.id, {
+            sourcePath: rewritten.sourcePath,
+            source: rewritten.source,
+            metadata: rewritten.metadata,
+          });
+        }
+        for (const item of relocations) relocationMissing.delete(item.from);
+        handleAuthorizedPaths(relocations.map((item) => item.to));
+      };
+      if (pendingRelocation && relocationMissing.size > 0) {
+        promptRelocateLocalFiles(
+          [...relocationMissing],
+          pendingRelocation.references,
+          handleRelocated,
+          { isCancelled: () => !current, exists: localPathExists },
+        );
+      }
       if (!isTauri() || projectLocalPaths.length === 0) {
         restoreLocalAndRasters(undefined, isTauri() ? handleRuntimeScopeDenied : undefined);
         return;
@@ -422,8 +458,8 @@ export function usePluginStateRestore({
               reauthOptions,
             );
           }
-          const skipPaths = unauthorized.length > 0 ? new Set(unauthorized) : undefined;
-          restoreLocalAndRasters(skipPaths, handleRuntimeScopeDenied);
+          const skipSet = new Set([...unauthorized, ...relocationMissing]);
+          restoreLocalAndRasters(skipSet.size > 0 ? skipSet : undefined, handleRuntimeScopeDenied);
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] Could not verify local archive scope authorization", error);

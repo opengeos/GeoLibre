@@ -29,6 +29,7 @@ import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { confirmDiscardAttributeDrafts } from "../lib/attribute-draft-guard";
+import { extractProjectLocalPaths } from "../lib/local-archive-reauth";
 import { flushActiveStylePreviews } from "../lib/style-preview-registry";
 import {
   registerUnsavedProjectConfirmHandler,
@@ -2075,10 +2076,13 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       try {
         path =
           !options?.saveAs && existingLocalPath
-            ? await saveProjectFileToPath(contentToSave, existingLocalPath, saveName)
+            ? await saveProjectFileToPath(contentToSave, existingLocalPath, saveName, {
+                localPaths: extractProjectLocalPaths(projectToEgress.layers),
+              })
             : await saveProjectFile(
                 contentToSave,
                 promptForName ? saveName : (existingLocalPath ?? saveName),
+                { localPaths: extractProjectLocalPaths(projectToEgress.layers) },
               );
       } catch (error) {
         console.error("Failed to save project", error);

@@ -24,8 +24,16 @@ import {
   type BrowserFilePickerType,
   type BrowserFilePickerWindow,
 } from "./file-dialogs";
+import {
+  buildProjectLocalReferences,
+  injectProjectLocalReferences,
+  readProjectLocalReferences,
+  resolveProjectLocalReferences,
+  setPendingLocalRelocation,
+} from "./project-local-references";
 import { writeProjectTextFile } from "./atomic-project-write";
-import { ensureGeoLibreProjectExtension, isHttpUrl } from "./paths";
+import { localPathExists } from "./local-fs";
+import { ensureGeoLibreProjectExtension, isAbsoluteLocalPath, isHttpUrl } from "./paths";
 import { isAbortError } from "./shared";
 
 const GEOLIBRE_PROJECT_FILE_TYPES: BrowserFilePickerType[] = [
@@ -36,6 +44,57 @@ const GEOLIBRE_PROJECT_FILE_TYPES: BrowserFilePickerType[] = [
     },
   },
 ];
+
+/** Options for the project writers. */
+export interface SaveProjectFileOptions {
+  /**
+   * Absolute local paths the project's layers reference, so the desktop can
+   * record them relative to the file; see `project-local-references.ts`.
+   */
+  localPaths?: readonly string[];
+}
+
+/** The serialized project, with its `localReferences` block when it will be written to a local path. */
+function withLocalReferences(
+  content: string,
+  projectPath: string,
+  options?: SaveProjectFileOptions,
+): string {
+  if (!options?.localPaths?.length || !isAbsoluteLocalPath(projectPath)) return content;
+  return injectProjectLocalReferences(
+    content,
+    buildProjectLocalReferences(options.localPaths, projectPath),
+  );
+}
+
+/**
+ * Point a just-parsed desktop project at files that moved with its folder
+ * and hand any still-missing ones to the shell's restore
+ * pass, which offers the "Locate folder…" prompt. Browser, URL and Android
+ * document projects have no folder to be relative to.
+ */
+async function resolveOpenedProjectReferences(
+  project: GeoLibreProject,
+  path: string,
+  text: string,
+): Promise<void> {
+  if (!isTauri() || isHttpUrl(path) || isAndroidContentUri(path) || !isAbsoluteLocalPath(path)) {
+    setPendingLocalRelocation(null);
+    return;
+  }
+  const references = readProjectLocalReferences(text);
+  if (!references) {
+    setPendingLocalRelocation(null);
+    return;
+  }
+  const outcome = await resolveProjectLocalReferences(project, path, references, localPathExists);
+  if (outcome.relocated.length > 0) {
+    console.info(
+      `[GeoLibre] ${outcome.relocated.length} local file reference(s) followed the project folder.`,
+    );
+  }
+  setPendingLocalRelocation({ projectPath: path, references, ...outcome });
+}
 
 export interface OpenedProjectFile {
   project: GeoLibreProject;
@@ -98,6 +157,7 @@ export async function openProjectFile(): Promise<OpenedProjectFile | null> {
   if (!selected || typeof selected !== "string") return null;
   const text = await readTextFile(selected);
   const project = parseProject(text);
+  await resolveOpenedProjectReferences(project, selected, text);
   return { project, path: selected, text };
 }
 
@@ -337,12 +397,15 @@ export async function openRecentProjectFile(
     throw error;
   }
 
-  return { project: parseProject(text), path, text };
+  const project = parseProject(text);
+  await resolveOpenedProjectReferences(project, path, text);
+  return { project, path, text };
 }
 
 export async function saveProjectFile(
   content: string,
   defaultName?: string,
+  options?: SaveProjectFileOptions,
 ): Promise<string | null> {
   if (!isTauri()) {
     return saveTextFileBrowser(content, {
@@ -360,7 +423,7 @@ export async function saveProjectFile(
   if (!path) return null;
   const projectPath = ensureGeoLibreProjectExtension(path);
   // Temp file + rename on the desktop; see atomic-project-write.ts.
-  await writeProjectTextFile(projectPath, content);
+  await writeProjectTextFile(projectPath, withLocalReferences(content, projectPath, options));
   return projectPath;
 }
 
@@ -382,19 +445,27 @@ export async function saveProjectFileToPath(
   content: string,
   path: string,
   fallbackName?: string,
+  options?: SaveProjectFileOptions,
 ): Promise<string | null> {
   if (!isTauri() || isHttpUrl(path)) {
-    return saveProjectFile(content, path);
+    return saveProjectFile(content, path, options);
   }
   // On Android a project opened through the document picker carries a read-only
   // `content://` grant, so writing back to it is refused and Save fails outright
   // (GeoLibre#1833). The save dialog asks Android to *create* the document,
   // which does grant write, so the fallback below recovers; see
   // `writeInPlaceWithAndroidFallback` for why it cannot lose data.
-  return writeInPlaceWithAndroidFallback(content, path, fallbackName, {
-    write: async (target, text) => {
-      await writeProjectTextFile(target, text);
+  return writeInPlaceWithAndroidFallback(
+    withLocalReferences(content, path, options),
+    path,
+    fallbackName,
+    {
+      write: async (target, text) => {
+        await writeProjectTextFile(target, text);
+      },
+      // The dialog picks a new path, so its references are built from the
+      // original content for that path rather than carried over.
+      saveAs: (_written, name) => saveProjectFile(content, name, options),
     },
-    saveAs: saveProjectFile,
-  });
+  );
 }

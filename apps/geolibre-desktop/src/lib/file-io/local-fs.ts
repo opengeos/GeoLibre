@@ -190,3 +190,27 @@ export async function readLocalFileRange(
     await handle.close();
   }
 }
+
+/**
+ * Whether a local file exists, for the project opener's relative-reference
+ * check. `false` only for a definite "no such file";
+ * `undefined` when the check could not be made, typically because the path is
+ * outside the desktop's filesystem scope until the user authorizes its folder.
+ */
+export async function localPathExists(path: string): Promise<boolean | undefined> {
+  if (!isTauri()) return undefined;
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      /no such file|os error 2\b|\benoent\b|cannot find the file|file not found|does not exist/i.test(
+        message,
+      )
+    ) {
+      return false;
+    }
+    return undefined;
+  }
+}
