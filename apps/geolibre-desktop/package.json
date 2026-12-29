@@ -39,7 +39,7 @@
     "@electric-sql/pglite-postgis": "^0.3.3",
     "@fontsource-variable/ibm-plex-sans": "^5.3.1",
     "@fontsource-variable/vazirmatn": "^5.3.1",
-    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-mono": "^6.0.0",
     "@geolibre/collab-core": "*",
     "@geolibre/core": "*",
     "@geolibre/embed": "*",
