@@ -103,8 +103,29 @@ function pypiName(name) {
 
 // --- the three ecosystems ------------------------------------------------------------
 
-/** Production npm components of a lockfile v2/v3 (`dev: true` entries omitted). */
+/**
+ * @typedef {{ alg: string, content: string }} ComponentHash
+ * @typedef {{ name: string, value: string }} ComponentProperty
+ * @typedef {{
+ *   type: string,
+ *   "bom-ref"?: string,
+ *   name: string,
+ *   version: string,
+ *   purl?: string,
+ *   hashes?: ComponentHash[],
+ *   licenses?: unknown[],
+ *   properties?: ComponentProperty[],
+ * }} Component
+ * @typedef {{ file: string, components: number, sha256: string }} SbomIndexFile
+ * @typedef {{ generatedAt: string, version: string, files: SbomIndexFile[] }} SbomIndex
+ */
+
+/**
+ * Production npm components of a lockfile v2/v3 (`dev: true` entries omitted).
+ * @returns {Component[]}
+ */
 export function npmComponents(lock) {
+  /** @type {Component[]} */
   const out = [];
   for (const [path, pkg] of Object.entries(lock.packages ?? {})) {
     if (path === "" || pkg.dev || pkg.link || !pkg.version) continue;
@@ -127,7 +148,10 @@ export function npmComponents(lock) {
   return out;
 }
 
-/** Components of the sidecar's uv.lock (registry packages; the project itself is skipped). */
+/**
+ * Components of the sidecar's uv.lock (registry packages; the project itself is skipped).
+ * @returns {Component[]}
+ */
 export function pypiComponents(text) {
   return readLockPackages(text)
     .filter((p) => p.source?.startsWith("registry+"))
@@ -146,10 +170,14 @@ export function pypiComponents(text) {
     });
 }
 
-/** Components of Cargo.lock: registry crates with a purl, path/vendored crates marked as such. */
+/**
+ * Components of Cargo.lock: registry crates with a purl, path/vendored crates marked as such.
+ * @returns {Component[]}
+ */
 export function cargoComponents(text) {
   return readLockPackages(text).map((p) => {
     const registry = p.source?.startsWith("registry+");
+    /** @type {Component} */
     const c = { type: "library", name: p.name, version: p.version };
     if (registry) {
       c["bom-ref"] = `pkg:cargo/${p.name}@${p.version}`;
@@ -190,7 +218,10 @@ export function pinnedRequirements(text) {
     .concat("\n");
 }
 
-/** Generate every SBOM into `outDir`; returns the index that was written. */
+/**
+ * Generate every SBOM into `outDir`; returns the index that was written.
+ * @returns {SbomIndex}
+ */
 export function generateSboms(outDir, root = REPO_ROOT) {
   const rootPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
@@ -221,6 +252,7 @@ export function generateSboms(outDir, root = REPO_ROOT) {
     ],
   ];
   mkdirSync(outDir, { recursive: true });
+  /** @type {SbomIndex} */
   const index = { generatedAt: new Date().toISOString(), version: rootPkg.version, files: [] };
   for (const [file, doc] of docs) {
     const json = `${JSON.stringify(doc, null, 2)}\n`;
