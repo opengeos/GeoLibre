@@ -1454,6 +1454,8 @@ const DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS = new Set([
   "pragma",
   "table",
   "describe",
+  "desc",
+  "force",
   "summarize",
   "pivot",
   "unpivot",

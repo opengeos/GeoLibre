@@ -321,4 +321,62 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       document.createElementNS = origCreateElementNS;
     }
   });
+
+  it("does not consume remote-model budget slots for rejected private-host URLs", async () => {
+    const prevFetch = globalThis.fetch;
+    const fetchedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchedUrls.push(String(input));
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const hrefs = [
+        ...Array.from({ length: 16 }, (_, i) => `http://127.0.0.1:8765/blocked-${i}.dae`),
+        "https://example.com/models/legitimate.dae",
+      ];
+      await modelsFromKml(kmlWithModels(hrefs), "interleaved.kml");
+      assert.deepEqual(fetchedUrls, ["https://example.com/models/legitimate.dae"]);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it("blocks private texture URLs when convertDaeToGlb is called directly without resolveTexture", async () => {
+    const privateDae = TEXTURED_DAE.replace(
+      "https://attacker.example/beacon.png",
+      "http://127.0.0.1:8765/private-direct.png",
+    );
+    const origCreateElementNS = document.createElementNS.bind(document);
+    const assignedSrcs: string[] = [];
+    document.createElementNS = ((namespace: string | null, qualifiedName: string) => {
+      const el = origCreateElementNS(namespace, qualifiedName);
+      if (qualifiedName === "img") {
+        let currentSrc = "";
+        Object.defineProperty(el, "src", {
+          get() {
+            return currentSrc;
+          },
+          set(value: string) {
+            currentSrc = value;
+            assignedSrcs.push(value);
+            queueMicrotask(() => el.dispatchEvent(new Event("error")));
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElementNS;
+    try {
+      await convertDaeToGlb(privateDae, undefined, "https://example.com/models/", 200).catch(
+        () => {},
+      );
+      assert.ok(assignedSrcs.length > 0);
+      for (const src of assignedSrcs) {
+        assert.equal(src.includes("127.0.0.1"), false, `private URL leaked: ${src}`);
+        assert.ok(src.startsWith("data:image/png;base64,"), `expected inline fallback, got ${src}`);
+      }
+    } finally {
+      document.createElementNS = origCreateElementNS;
+    }
+  });
 });

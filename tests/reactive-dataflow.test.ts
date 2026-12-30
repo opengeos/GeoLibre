@@ -1543,6 +1543,9 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "CHECKPOINT",
       "VACUUM",
       "ANALYZE airports",
+      "FORCE INSTALL httpfs",
+      "DESC 'secret.parquet'",
+      "DESC airports",
     ];
     for (const sql of hardenedBlockedCases) {
       assert.equal(hasDisallowedAutomaticSqlAccess(sql), true, `Expected blocked: ${sql}`);
