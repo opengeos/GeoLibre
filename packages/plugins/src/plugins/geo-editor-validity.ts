@@ -184,6 +184,15 @@ export function validateRing(
   if (open.length > 1 && samePosition(open[0], open[open.length - 1])) open.pop();
   const n = open.length;
   if (n < 3 || n > MAX_CHECKED_RING_VERTICES) return issues;
+  // A vertex touching an edge is found from each of the edges that meet
+  // there; report one problem per location.
+  const reported = new Set<string>();
+  const selfIntersection = (location: Position): void => {
+    const at = `${location[0]},${location[1]}`;
+    if (reported.has(at)) return;
+    reported.add(at);
+    issues.push({ code: "self-intersection", part, ring: ringIndex, location });
+  };
   for (let i = 0; i < n; i += 1) {
     const a = open[i];
     const b = open[(i + 1) % n];
@@ -194,7 +203,7 @@ export function validateRing(
         cross(a, b, c2) === 0 &&
         (c2[0] - b[0]) * (a[0] - b[0]) + (c2[1] - b[1]) * (a[1] - b[1]) > 0
       ) {
-        issues.push({ code: "self-intersection", part, ring: ringIndex, location: b });
+        selfIntersection(b);
       }
     }
     for (let j = i + 2; j < n; j += 1) {
@@ -202,7 +211,7 @@ export function validateRing(
       const c = open[j];
       const d = open[(j + 1) % n];
       const hit = segmentIntersection(a, b, c, d);
-      if (hit) issues.push({ code: "self-intersection", part, ring: ringIndex, location: hit });
+      if (hit) selfIntersection(hit);
     }
   }
   return issues;

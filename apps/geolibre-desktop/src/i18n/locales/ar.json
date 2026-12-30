@@ -14070,7 +14070,7 @@
       "tooFewPoints": "عدد النقاط غير كافٍ",
       "duplicateVertex": "رأس مكرر",
       "invalidCoordinate": "إحداثي غير صالح",
-      "ringCrossing": "فجوة تتقاطع مع الحلقة الخارجية"
+      "ringCrossing": "حلقة تتقاطع مع حلقة أخرى في المضلع"
     }
   },
   "attributeForm": {

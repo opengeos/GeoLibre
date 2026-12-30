@@ -199,7 +199,11 @@ describe("geometry validity", () => {
       [0, 2],
       [0, 0],
     ]);
-    assert.ok(touch.some((issue) => issue.code === "self-intersection"));
+    assert.deepEqual(
+      touch.map((issue) => [issue.code, issue.location]),
+      [["self-intersection", [1, 0]]],
+      "one problem per location, not one per edge pair that meets there",
+    );
     assert.deepEqual(
       validateRing([
         [0, 0],

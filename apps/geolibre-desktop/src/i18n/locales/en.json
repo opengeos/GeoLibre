@@ -13226,7 +13226,7 @@
       "tooFewPoints": "too few points",
       "duplicateVertex": "repeated vertex",
       "invalidCoordinate": "invalid coordinate",
-      "ringCrossing": "a hole crosses the outer ring"
+      "ringCrossing": "a ring crosses another ring of the polygon"
     }
   },
   "attributeForm": {
