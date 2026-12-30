@@ -167,7 +167,10 @@ export async function routeCollabRequest(request: Request, env: RouterEnv): Prom
   const logMatch = url.pathname.match(/^\/sessions\/([^/]+)\/log$/);
   if (logMatch && (request.method === "GET" || request.method === "DELETE")) {
     const sessionId = logMatch[1];
-    if (!extractBearerToken(request.headers.get("Authorization")) || !SESSION_ID_RE.test(sessionId)) {
+    if (
+      !extractBearerToken(request.headers.get("Authorization")) ||
+      !SESSION_ID_RE.test(sessionId)
+    ) {
       return json({ error: "Forbidden" }, 403);
     }
     const stub = env.getSessionStub(sessionId);

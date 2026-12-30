@@ -310,7 +310,11 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
       assert.equal(badIdWithAuth.headers.get("Access-Control-Allow-Origin"), "*");
     }
 
-    assert.deepEqual(stubCalls, [], "malformed or unauthenticated requests must not call getSessionStub");
+    assert.deepEqual(
+      stubCalls,
+      [],
+      "malformed or unauthenticated requests must not call getSessionStub",
+    );
 
     // Valid requests still reach the Durable Object stub.
     const validWs = await routeCollabRequest(

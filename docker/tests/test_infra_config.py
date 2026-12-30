@@ -28,7 +28,9 @@ def test_pages_workflow_scopes_permissions_and_disables_persisted_credentials() 
     assert workflow["permissions"] == {"contents": "read"}
 
     build_steps = workflow["jobs"]["build"]["steps"]
-    checkout = next(s for s in build_steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    checkout = next(
+        s for s in build_steps if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
     assert checkout.get("with", {}).get("persist-credentials") is False
 
     deploy_perms = workflow["jobs"]["deploy"]["permissions"]
