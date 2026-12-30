@@ -214,6 +214,129 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     assert.equal(chunkedRes.status, 413);
   });
 
+  it("routeCollabRequest rejects malformed session IDs, non-WebSocket /ws, and unauthenticated host endpoints before touching Durable Objects", async () => {
+    const stubCalls: string[] = [];
+    const env = {
+      getSessionStub(sessionId: string) {
+        stubCalls.push(sessionId);
+        return {
+          fetch: async () =>
+            new Response(JSON.stringify({ ok: true, sessionId }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+        };
+      },
+    };
+
+    // /ws without Upgrade: websocket -> 426 without touching stub.
+    const noUpgrade = await routeCollabRequest(
+      new Request("https://collab.geolibre.app/sessions/ABCD2345/ws", { method: "GET" }),
+      env,
+    );
+    assert.equal(noUpgrade.status, 426);
+
+    // /ws with malformed session IDs (wrong length, disallowed 0/1/O/I, lowercase) -> 404 without touching stub.
+    for (const badId of ["SHORT", "ABCD23456", "ABCD0123", "ABCDOI23", "abcd2345"]) {
+      const res = await routeCollabRequest(
+        new Request(`https://collab.geolibre.app/sessions/${badId}/ws`, {
+          method: "GET",
+          headers: { Upgrade: "websocket" },
+        }),
+        env,
+      );
+      assert.equal(res.status, 404, `expected 404 for /ws with bad sessionId ${badId}`);
+    }
+
+    // /log GET and DELETE without Bearer token or with malformed session ID -> 403 without touching stub.
+    for (const method of ["GET", "DELETE"] as const) {
+      const noAuth = await routeCollabRequest(
+        new Request("https://collab.geolibre.app/sessions/ABCD2345/log", { method }),
+        env,
+      );
+      assert.equal(noAuth.status, 403);
+      assert.equal(noAuth.headers.get("Access-Control-Allow-Origin"), "*");
+
+      const badScheme = await routeCollabRequest(
+        new Request("https://collab.geolibre.app/sessions/ABCD2345/log", {
+          method,
+          headers: { Authorization: "Basic dXNlcjpwYXNz" },
+        }),
+        env,
+      );
+      assert.equal(badScheme.status, 403);
+
+      const badId = await routeCollabRequest(
+        new Request("https://collab.geolibre.app/sessions/bad-id/log", {
+          method,
+          headers: { Authorization: "Bearer host-secret" },
+        }),
+        env,
+      );
+      assert.equal(badId.status, 403);
+      assert.equal(badId.headers.get("Access-Control-Allow-Origin"), "*");
+    }
+
+    // /snapshot and /stats without Bearer token -> 401 with WWW-Authenticate: Bearer, no stub call.
+    // With Bearer token but malformed session ID -> 403, no stub call.
+    for (const endpoint of ["snapshot", "stats"] as const) {
+      const noAuth = await routeCollabRequest(
+        new Request(`https://collab.geolibre.app/sessions/ABCD2345/${endpoint}`, {
+          method: "GET",
+        }),
+        env,
+      );
+      assert.equal(noAuth.status, 401);
+      assert.equal(noAuth.headers.get("WWW-Authenticate"), "Bearer");
+      assert.equal(noAuth.headers.get("Access-Control-Allow-Origin"), "*");
+
+      const badIdNoAuth = await routeCollabRequest(
+        new Request(`https://collab.geolibre.app/sessions/bad-id/${endpoint}`, {
+          method: "GET",
+        }),
+        env,
+      );
+      assert.equal(badIdNoAuth.status, 401);
+      assert.equal(badIdNoAuth.headers.get("WWW-Authenticate"), "Bearer");
+
+      const badIdWithAuth = await routeCollabRequest(
+        new Request(`https://collab.geolibre.app/sessions/bad-id/${endpoint}`, {
+          method: "GET",
+          headers: { Authorization: "Bearer host-secret" },
+        }),
+        env,
+      );
+      assert.equal(badIdWithAuth.status, 403);
+      assert.equal(badIdWithAuth.headers.get("Access-Control-Allow-Origin"), "*");
+    }
+
+    assert.deepEqual(
+      stubCalls,
+      [],
+      "malformed or unauthenticated requests must not call getSessionStub",
+    );
+
+    // Valid requests still reach the Durable Object stub.
+    const validWs = await routeCollabRequest(
+      new Request("https://collab.geolibre.app/sessions/ABCD2345/ws", {
+        method: "GET",
+        headers: { Upgrade: "WebSocket" },
+      }),
+      env,
+    );
+    assert.equal(validWs.status, 200);
+
+    const validLog = await routeCollabRequest(
+      new Request("https://collab.geolibre.app/sessions/ABCD2345/log", {
+        method: "GET",
+        headers: { Authorization: "Bearer host-secret" },
+      }),
+      env,
+    );
+    assert.equal(validLog.status, 200);
+    assert.deepEqual(stubCalls, ["ABCD2345", "ABCD2345"]);
+  });
+
   it("SessionEngine enforces pre-join/post-join frame caps, peer/invite limits, deadlines, and queue budgets", () => {
     const engine = new SessionEngine({
       maxSnapshotBytes: 1_000_000,

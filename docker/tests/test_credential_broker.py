@@ -121,6 +121,8 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
     )
     assert "proxy_ssl_verify on;" in proxy_text
     assert "proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;" in proxy_text
+    assert "proxy_ssl_verify_depth 3;" in proxy_text
+    assert "proxy_ssl_verify_depth 2;" not in proxy_text
     assert "proxy_redirect off;" in proxy_text
     assert "proxy_intercept_errors on;" in proxy_text
     assert "error_page 301 302 303 307 308 = @geolibre_broker_redirect_blocked;" in proxy_text
@@ -246,3 +248,33 @@ def test_allows_single_terminal_dns_root_dot_in_origin():
         cb._validate_origin("https://maps.example.org..")
     with pytest.raises(ValueError, match="ERROR:"):
         cb._validate_origin("https://.")
+
+
+def test_credential_env_names_and_cli_flag(tmp_path, monkeypatch, capsys):
+    routes = [
+        _sample_route(id="r1", credentialEnv="MAPBOX_SECRET"),
+        _sample_route(id="r2", credentialEnv="GOOGLE_KEY"),
+        _sample_route(id="r3", credentialEnv="MAPBOX_SECRET"),
+        _sample_route(id="r4", credential="inline-secret", credentialEnv=None),
+    ]
+    cfg_file = tmp_path / "broker.json"
+    cfg_file.write_text(json.dumps(routes), encoding="utf-8")
+
+    env = {
+        "GEOLIBRE_CREDENTIAL_BROKER_FILE": str(cfg_file),
+        "MAPBOX_SECRET": "mapbox-tok",
+        "GOOGLE_KEY": "google-tok",
+    }
+    loaded = cb.load_broker_routes(env)
+    assert cb.credential_env_names(loaded) == ["GOOGLE_KEY", "MAPBOX_SECRET"]
+
+    monkeypatch.delenv("GEOLIBRE_CREDENTIAL_BROKER", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    rc = cb.main(["--print-credential-envs"])
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines() == ["GOOGLE_KEY", "MAPBOX_SECRET"]
+
+    monkeypatch.delenv("GEOLIBRE_CREDENTIAL_BROKER_FILE", raising=False)
+    assert cb.main(["--print-credential-envs"]) == 0
+    assert capsys.readouterr().out == ""

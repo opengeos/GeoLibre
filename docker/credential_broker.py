@@ -293,6 +293,7 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
         "authName": auth_name,
         "authPrefix": auth_prefix,
         "secret": secret,
+        "credentialEnv": env_name if has_env else None,
         "allowedMethods": methods,
         "allowedOrigins": origins,
         "rateLimitPerMinute": rate_limit,
@@ -327,6 +328,17 @@ def load_broker_routes(env: dict[str, str] | None = None) -> list[dict[str, Any]
 
     seen_ids: set[str] = set()
     return [_validate_route(entry, source_env, seen_ids) for entry in parsed]
+
+
+def credential_env_names(routes: list[dict[str, Any]]) -> list[str]:
+    """Return sorted unique environment variable names referenced via credentialEnv."""
+    return sorted(
+        {
+            route["credentialEnv"]
+            for route in routes
+            if isinstance(route.get("credentialEnv"), str) and route["credentialEnv"]
+        }
+    )
 
 
 def public_route_manifest(routes: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -529,7 +541,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 f"    proxy_ssl_name {host};",
                 "    proxy_ssl_verify on;",
                 "    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;",
-                "    proxy_ssl_verify_depth 2;",
+                "    proxy_ssl_verify_depth 3;",
                 f"    proxy_set_header Host {host_authority};",
                 '    proxy_set_header Authorization "";',
                 '    proxy_set_header Cookie "";',
@@ -614,7 +626,20 @@ def write_broker_configs(
     return public_route_manifest(routes)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--print-credential-envs"]:
+        try:
+            routes = load_broker_routes()
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        for env_name in credential_env_names(routes):
+            print(env_name)
+        return 0
+    if args:
+        print(f"ERROR: unsupported arguments: {' '.join(args)}", file=sys.stderr)
+        return 2
     try:
         manifest = write_broker_configs()
     except ValueError as exc:
