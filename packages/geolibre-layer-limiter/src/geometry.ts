@@ -29,14 +29,19 @@ export function computeRingAreaHectares(coords: number[][]): number {
   return areaSqMeters / 10000.0; // In hectares
 }
 
+export interface GeometryLike {
+  type?: string;
+  coordinates?: unknown;
+  geometries?: GeometryLike[] | null;
+}
+
 export interface FeatureLike {
   type?: string;
   properties?: Record<string, unknown> | null;
-  geometry?: {
-    type?: string;
-    coordinates?: unknown;
-  } | null;
+  geometry?: GeometryLike | null;
 }
+
+const MAX_GEOMETRY_COLLECTION_DEPTH = 32;
 
 /**
  * Polygon area in hectares: the exterior ring minus any hole rings
@@ -47,6 +52,31 @@ function polygonAreaHectares(rings: number[][][]): number {
     ha -= computeRingAreaHectares(rings[i]);
   }
   return Math.max(0.0, ha);
+}
+
+function geometryAreaHectares(geom: GeometryLike | null | undefined, depth = 0): number {
+  if (!geom || depth > MAX_GEOMETRY_COLLECTION_DEPTH) return 0.0;
+  if (geom.type === "GeometryCollection" && Array.isArray(geom.geometries)) {
+    let totalHa = 0.0;
+    for (let i = 0; i < geom.geometries.length; i++) {
+      totalHa += geometryAreaHectares(geom.geometries[i], depth + 1);
+    }
+    return totalHa;
+  }
+  if (!geom.coordinates) return 0.0;
+
+  let totalHa = 0.0;
+  if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
+    totalHa += polygonAreaHectares(geom.coordinates as number[][][]);
+  } else if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
+    for (let i = 0; i < geom.coordinates.length; i++) {
+      const poly = geom.coordinates[i];
+      if (Array.isArray(poly)) {
+        totalHa += polygonAreaHectares(poly as number[][][]);
+      }
+    }
+  }
+  return Number.isFinite(totalHa) ? totalHa : 0.0;
 }
 
 /**
@@ -73,7 +103,7 @@ export function getFeatureArea(feature: FeatureLike, sortProperty: string = "are
       ) {
         const rawVal = feature.properties[prop];
         const val = typeof rawVal === "number" ? rawVal : parseFloat(String(rawVal));
-        if (!isNaN(val) && val > 0) {
+        if (Number.isFinite(val) && val > 0) {
           if (prop === "shape_area" || prop === "Shape__Area" || prop === "st_area") {
             // These properties are assumed to store square meters
             return val / 10000.0;
@@ -84,21 +114,7 @@ export function getFeatureArea(feature: FeatureLike, sortProperty: string = "are
     }
   }
 
-  const geom = feature.geometry;
-  if (!geom || !geom.coordinates) return 0.0;
-
-  let totalHa = 0.0;
-  if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
-    totalHa += polygonAreaHectares(geom.coordinates as number[][][]);
-  } else if (geom.type === "MultiPolygon" && Array.isArray(geom.coordinates)) {
-    for (let i = 0; i < geom.coordinates.length; i++) {
-      const poly = geom.coordinates[i];
-      if (Array.isArray(poly)) {
-        totalHa += polygonAreaHectares(poly as number[][][]);
-      }
-    }
-  }
-  return totalHa;
+  return geometryAreaHectares(feature.geometry);
 }
 
 /**
@@ -111,7 +127,7 @@ export function isFeatureInBBox(
   if (!bbox) return true;
   const [minX, minY, maxX, maxY] = bbox;
   const geom = feature.geometry;
-  if (!geom || !geom.coordinates) return false;
+  if (!geom) return false;
 
   let fMinX = Infinity;
   let fMinY = Infinity;
@@ -131,8 +147,19 @@ export function isFeatureInBBox(
     }
   }
 
-  expand(geom.coordinates);
-  if (fMaxY < minY || fMinY > maxY) return false;
+  function expandGeometry(g: GeometryLike | null | undefined, depth = 0): void {
+    if (!g || depth > MAX_GEOMETRY_COLLECTION_DEPTH) return;
+    if (g.type === "GeometryCollection" && Array.isArray(g.geometries)) {
+      for (let i = 0; i < g.geometries.length; i++) {
+        expandGeometry(g.geometries[i], depth + 1);
+      }
+    } else if (g.coordinates) {
+      expand(g.coordinates);
+    }
+  }
+
+  expandGeometry(geom);
+  if (fMinX === Infinity || fMaxY < minY || fMinY > maxY) return false;
   // Map viewport longitudes can run past ±180°, so also test the feature shifted by whole turns
   for (const shift of [-360, 0, 360]) {
     if (fMaxX >= minX + shift && fMinX <= maxX + shift) return true;

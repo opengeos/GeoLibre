@@ -116,6 +116,87 @@ describe("geometry area and bbox", () => {
     assert.equal(getFeatureArea({ properties: { shape_area: 800 }, geometry: null }), 0.08);
     assert.equal(getFeatureArea({ properties: { shape_area: 250000 }, geometry: null }), 25);
   });
+
+  it("rejects non-finite area properties so Infinity cannot corrupt sorting or heaps", () => {
+    const poly = [
+      [
+        [140.0, -30.0],
+        [140.01, -30.0],
+        [140.01, -30.01],
+        [140.0, -30.01],
+        [140.0, -30.0],
+      ],
+    ];
+    assert.equal(getFeatureArea({ properties: { area_ha: Infinity }, geometry: null }), 0);
+    assert.equal(getFeatureArea({ properties: { area_ha: "Infinity" }, geometry: null }), 0);
+    const fallbackArea = getFeatureArea({
+      properties: { area_ha: Infinity },
+      geometry: { type: "Polygon", coordinates: poly },
+    });
+    assert.ok(Number.isFinite(fallbackArea) && fallbackArea > 50);
+
+    const fc = {
+      type: "FeatureCollection",
+      features: [
+        { type: "Feature", properties: { id: 1, area_ha: Infinity }, geometry: null },
+        { type: "Feature", properties: { id: 2, area_ha: 50 }, geometry: null },
+        { type: "Feature", properties: { id: 3, area_ha: 10 }, geometry: null },
+        { type: "Feature", properties: { id: 4, area_ha: 30 }, geometry: null },
+      ],
+    };
+    const limited = optimizeFeatureCollection(fc, { maxFeatures: 2 });
+    assert.deepEqual(
+      limited.optimizedGeoJSON.features.map((f) => f.properties?.id),
+      [2, 4],
+    );
+  });
+
+  it("supports GeoJSON GeometryCollection recursively for area and bbox checks", () => {
+    const squareA = [
+      [
+        [140.0, -30.0],
+        [140.01, -30.0],
+        [140.01, -30.01],
+        [140.0, -30.01],
+        [140.0, -30.0],
+      ],
+    ];
+    const squareB = [
+      [
+        [140.02, -30.0],
+        [140.03, -30.0],
+        [140.03, -30.01],
+        [140.02, -30.01],
+        [140.02, -30.0],
+      ],
+    ];
+    const singleArea = getFeatureArea({ geometry: { type: "Polygon", coordinates: squareA } });
+    const collectionFeature = {
+      type: "Feature",
+      geometry: {
+        type: "GeometryCollection",
+        geometries: [
+          { type: "Polygon", coordinates: squareA },
+          {
+            type: "GeometryCollection",
+            geometries: [{ type: "Polygon", coordinates: squareB }],
+          },
+        ],
+      },
+    };
+    const combinedArea = getFeatureArea(collectionFeature);
+    assert.ok(
+      Math.abs(combinedArea - singleArea * 2) < singleArea * 0.01,
+      `expected ~${singleArea * 2}, got ${combinedArea}`,
+    );
+    assert.equal(isFeatureInBBox(collectionFeature, [139.9, -30.1, 140.005, -29.9]), true);
+    assert.equal(isFeatureInBBox(collectionFeature, [140.025, -30.1, 140.1, -29.9]), true);
+    assert.equal(isFeatureInBBox(collectionFeature, [150.0, -35.0, 151.0, -34.0]), false);
+    assert.equal(
+      isFeatureInBBox({ geometry: { type: "GeometryCollection", geometries: [] } }, [0, 0, 10, 10]),
+      false,
+    );
+  });
 });
 
 describe("optimizeFeatureCollection", () => {

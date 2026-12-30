@@ -276,6 +276,31 @@ export interface ConditionEvaluationOptions {
   parameters?: Record<string, unknown>;
 }
 
+function toComparableNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isNaN(value) ? null : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+}
+
+function areConditionValuesEqual(left: unknown, targetVal: unknown): boolean {
+  const leftNum = toComparableNumber(left);
+  const targetNum = toComparableNumber(targetVal);
+  if (leftNum !== null && targetNum !== null) {
+    return leftNum === targetNum;
+  }
+  if (typeof left === "number" || typeof targetVal === "number") {
+    return false;
+  }
+  return String(left ?? "") === String(targetVal ?? "");
+}
+
 /**
  * Safely evaluate a conditional switch's condition without arbitrary code execution.
  *
@@ -378,28 +403,34 @@ export function evaluateCondition(options: ConditionEvaluationOptions): boolean 
   switch (operator) {
     case "==":
     case "eq":
-      if (typeof left === "number" || typeof targetVal === "number") {
-        return Number(left) === Number(targetVal);
-      }
-      return String(left ?? "") === String(targetVal ?? "");
+      return areConditionValuesEqual(left, targetVal);
     case "!=":
     case "neq":
-      if (typeof left === "number" || typeof targetVal === "number") {
-        return Number(left) !== Number(targetVal);
-      }
-      return String(left ?? "") !== String(targetVal ?? "");
+      return !areConditionValuesEqual(left, targetVal);
     case "<":
-    case "lt":
-      return Number(left) < Number(targetVal);
+    case "lt": {
+      const leftNum = toComparableNumber(left);
+      const targetNum = toComparableNumber(targetVal);
+      return leftNum !== null && targetNum !== null && leftNum < targetNum;
+    }
     case "<=":
-    case "lte":
-      return Number(left) <= Number(targetVal);
+    case "lte": {
+      const leftNum = toComparableNumber(left);
+      const targetNum = toComparableNumber(targetVal);
+      return leftNum !== null && targetNum !== null && leftNum <= targetNum;
+    }
     case ">":
-    case "gt":
-      return Number(left) > Number(targetVal);
+    case "gt": {
+      const leftNum = toComparableNumber(left);
+      const targetNum = toComparableNumber(targetVal);
+      return leftNum !== null && targetNum !== null && leftNum > targetNum;
+    }
     case ">=":
-    case "gte":
-      return Number(left) >= Number(targetVal);
+    case "gte": {
+      const leftNum = toComparableNumber(left);
+      const targetNum = toComparableNumber(targetVal);
+      return leftNum !== null && targetNum !== null && leftNum >= targetNum;
+    }
     case "contains":
       if (Array.isArray(left)) return left.includes(targetVal);
       return String(left ?? "").includes(String(targetVal ?? ""));
