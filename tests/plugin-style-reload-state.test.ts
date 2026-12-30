@@ -14,6 +14,7 @@ import {
   setRouteAnimationRoute,
   setRouteAnimationSettings,
 } from "../packages/plugins/src/plugins/maplibre-route-animation";
+import { setTimelineRange } from "../packages/plugins/src/time-slider-state";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../packages/plugins/src/types";
 
@@ -99,8 +100,8 @@ describe("a basemap change leaves what a plugin is doing alone", () => {
     const control = getActiveTimeSliderControl()!;
     control.setRange(new Date("2020-01-01"), new Date("2024-01-01"), undefined, "year");
     control.goTo(new Date("2022-01-01"));
-    const window = { startMs: Date.UTC(2022, 0, 1), endMs: Date.UTC(2023, 0, 1) };
-    __setActiveTimeWindowForTests(control, window);
+    const timeWindow = { startMs: Date.UTC(2022, 0, 1), endMs: Date.UTC(2023, 0, 1) };
+    __setActiveTimeWindowForTests(control, timeWindow);
     control.play();
     const before = control.getConfig();
 
@@ -112,7 +113,7 @@ describe("a basemap change leaves what a plugin is doing alone", () => {
     };
     reloadStyle(maplibreTimeSliderPlugin);
     assert.equal(applied, 1, "the sources are added to the new style");
-    assert.deepEqual(__getActiveTimeWindowForTests(), window);
+    assert.deepEqual(__getActiveTimeWindowForTests(), timeWindow);
     assert.equal(control.getState().isPlaying, true);
     // Among them the range, and the date it plays on from.
     assert.deepEqual(control.getConfig(), before);
@@ -121,6 +122,19 @@ describe("a basemap change leaves what a plugin is doing alone", () => {
     maplibreTimeSliderPlugin.applyProjectState?.(app, maplibreTimeSliderPlugin.getProjectState?.());
     assert.equal(__getActiveTimeWindowForTests(), null);
     assert.equal(control.getState().isPlaying, false);
+  });
+
+  it("keeps the time range that a plugin set, but not for a project", () => {
+    maplibreTimeSliderPlugin.activate(app);
+    const control = getActiveTimeSliderControl()!;
+    control.setRange(new Date("2020-01-01"), new Date("2024-01-01"), undefined, "year");
+    const [start, end] = [new Date("2022-03-01"), new Date("2022-04-01")];
+    assert.equal(setTimelineRange({ start, end }), true);
+    reloadStyle(maplibreTimeSliderPlugin);
+    assert.deepEqual([control.getState().startDate, control.getState().endDate], [start, end]);
+
+    maplibreTimeSliderPlugin.applyProjectState?.(app, maplibreTimeSliderPlugin.getProjectState?.());
+    assert.deepEqual(control.getState().startDate, new Date("2020-01-01"));
   });
 
   it("does not start a time slider again that closed while its sources were added", () => {
