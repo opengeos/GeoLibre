@@ -368,10 +368,10 @@ describe("runPostgisQuery", () => {
       },
     });
 
-    const result = await runPostgisQuery(
-      "SELECT id, ST_SRID(geom) AS srid, geom FROM pts_3d",
-      [layer3d, layer2d],
-    );
+    const result = await runPostgisQuery("SELECT id, ST_SRID(geom) AS srid, geom FROM pts_3d", [
+      layer3d,
+      layer2d,
+    ]);
     assert.equal(result.rowCount, 1);
     assert.equal(result.rows[0].srid, 4326);
     assert.equal(result.rows[0].geom, "POINT Z (1 2 3)");
