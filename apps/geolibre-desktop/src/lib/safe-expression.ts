@@ -84,6 +84,52 @@ const PUNCTUATORS = [
   ".",
   ",",
 ];
+/** Single-character escapes, as JavaScript reads them. */
+const SIMPLE_ESCAPES: Record<string, string> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  b: "\b",
+  f: "\f",
+  v: "\v",
+  "0": "\0",
+  "\\": "\\",
+  '"': '"',
+  "'": "'",
+  "/": "/",
+};
+const HEX_RE = /^[0-9A-Fa-f]+$/;
+
+/**
+ * Decode the escape at `source[at]` (a backslash). Returns the character and
+ * the index after the escape; throws for an escape JavaScript would not read
+ * the same way, instead of guessing.
+ */
+function readEscape(source: string, at: number): [string, number] {
+  const next = source[at + 1];
+  if (next === undefined) throw new SyntaxError(`Unterminated string at position ${at}.`);
+  const simple = SIMPLE_ESCAPES[next];
+  if (simple !== undefined) return [simple, at + 2];
+  if (next === "x" || next === "u") {
+    if (next === "u" && source[at + 2] === "{") {
+      const close = source.indexOf("}", at + 3);
+      const digits = close < 0 ? "" : source.slice(at + 3, close);
+      const codePoint = HEX_RE.test(digits) ? Number.parseInt(digits, 16) : Number.NaN;
+      if (!(codePoint <= 0x10ffff)) {
+        throw new SyntaxError(`Invalid \\u{…} escape at position ${at}.`);
+      }
+      return [String.fromCodePoint(codePoint), close + 1];
+    }
+    const length = next === "x" ? 2 : 4;
+    const digits = source.slice(at + 2, at + 2 + length);
+    if (digits.length !== length || !HEX_RE.test(digits)) {
+      throw new SyntaxError(`Invalid \\${next} escape at position ${at}.`);
+    }
+    return [String.fromCharCode(Number.parseInt(digits, 16)), at + 2 + length];
+  }
+  throw new SyntaxError(`Unknown escape \\${next} at position ${at}.`);
+}
+
 const IDENT_START = /[A-Za-z_$\p{L}]/u;
 const IDENT_PART = /[A-Za-z0-9_$\p{L}\p{N}]/u;
 
@@ -107,18 +153,9 @@ function tokenize(source: string): Token[] {
       let value = "";
       while (j < source.length && source[j] !== ch) {
         if (source[j] === "\\") {
-          const next = source[j + 1];
-          const escapes: Record<string, string> = {
-            n: "\n",
-            t: "\t",
-            r: "\r",
-            "\\": "\\",
-            '"': '"',
-            "'": "'",
-          };
-          if (next === undefined) throw new SyntaxError(`Unterminated string at position ${i}.`);
-          value += escapes[next] ?? next;
-          j += 2;
+          const [decoded, after] = readEscape(source, j);
+          value += decoded;
+          j = after;
           continue;
         }
         value += source[j];

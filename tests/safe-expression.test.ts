@@ -136,6 +136,17 @@ describe("safe expression engine", () => {
     assert.equal(Number.isNaN(run("NaN") as number), true);
   });
 
+  it("decodes string escapes like JavaScript and refuses unknown ones", () => {
+    const run = (expression: string) =>
+      compileExpression(expression, FIELDS, { engine: "safe" }).evaluate(ROW, 0, null);
+    assert.equal(run('"\\u0041\\x42\\u{1F600}"'), "AB😀");
+    assert.equal(run('"a\\tb\\nc\\\\d\\"e\\0"'), 'a\tb\nc\\d"e\0');
+    assert.equal(run("'it\\'s'"), "it's");
+    for (const bad of ['"\\q"', '"\\u00"', '"\\xZZ"', '"\\u{110000}"', '"\\u{41"', '"abc\\']) {
+      assert.throws(() => compileExpression(bad, FIELDS, { engine: "safe" }), SyntaxError, bad);
+    }
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);
