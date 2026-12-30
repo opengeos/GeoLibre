@@ -180,7 +180,9 @@ describe("archive and gzip bounds", () => {
     assert.throws(
       () => readArchiveModel(archive, 1024),
       (e) =>
-        e instanceof CityJsonError && e.code === "zip" && /holds no city model/.test(e.message),
+        e instanceof CityJsonError &&
+        e.code === "zipNoModel" &&
+        /holds no city model/.test(e.message),
     );
   });
 
