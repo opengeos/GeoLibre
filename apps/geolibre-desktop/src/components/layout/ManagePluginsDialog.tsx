@@ -481,6 +481,9 @@ export function ManagePluginsDialog({
         message: error instanceof Error ? error.message : t("managePlugins.errorInstall"),
         ...policyDenialForError(error),
       });
+      // The archive is already in the plugins folder if only loading it failed:
+      // list it, so that it can be removed.
+      await refreshWebPlugins();
     } finally {
       setInstalling(false);
     }

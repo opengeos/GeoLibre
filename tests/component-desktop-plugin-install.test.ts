@@ -1,14 +1,19 @@
-import "./helpers/dom";
+import { fireEvent, mockFetch, render, screen, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { createElement } from "react";
 import type { MapEngine } from "@geolibre/map";
 
 const { getPluginManager, installPluginArchive } =
   await import("../apps/geolibre-desktop/src/hooks/usePlugins");
 
+const { ManagePluginsDialog } =
+  await import("../apps/geolibre-desktop/src/components/layout/ManagePluginsDialog");
+
 const SOURCE = "/downloads/tides.zip";
-const INSTALLED = "/app-data/plugins/tides.zip";
-const MANIFEST = { id: "tides", name: "Tides", version: "1.0.0", entry: "index.js" };
+// The Rust side replaces characters that a file name cannot have.
+const INSTALLED = "/app-data/plugins/my_tides.zip";
+const MANIFEST = { id: "my/tides", name: "Tides", version: "1.0.0", entry: "index.js" };
 const mapControllerRef = { current: null as MapEngine | null };
 
 /**
@@ -24,6 +29,11 @@ function fakeDesktop(manifest: object, entrySource: string) {
         installs.push(args);
         return MANIFEST.id;
       }
+      if (command === "plugin:dialog|open") return SOURCE;
+      if (command === "list_installed_plugin_archives") {
+        const { id, name, version } = MANIFEST;
+        return installs.length ? [{ id, name, version, archiveName: INSTALLED }] : [];
+      }
       if (command === "load_external_plugin_bundles") {
         const bundles = installs.length
           ? [{ archiveName: INSTALLED, manifest, entrySource, styleSource: null }]
@@ -36,14 +46,34 @@ function fakeDesktop(manifest: object, entrySource: string) {
   return installs;
 }
 
+const isLoaded = () =>
+  getPluginManager()
+    .list()
+    .some(({ id }) => id === MANIFEST.id);
+
 describe("installing a plugin zip on desktop", () => {
   const { warn, info } = console;
+  const { Blob } = globalThis;
+  const { createObjectURL, revokeObjectURL } = URL;
   beforeEach(() => {
+    // Node imports a data URL, but not a blob one.
+    class SourceBlob {
+      readonly source: string;
+      constructor(parts: string[]) {
+        this.source = parts.join("");
+      }
+    }
+    globalThis.Blob = SourceBlob as unknown as typeof Blob;
+    URL.createObjectURL = (blob) =>
+      `data:text/javascript;base64,${Buffer.from((blob as unknown as SourceBlob).source).toString("base64")}`;
+    URL.revokeObjectURL = () => {};
     console.warn = () => {};
     console.info = () => {};
   });
   afterEach(() => {
     Object.assign(console, { warn, info });
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    globalThis.Blob = Blob;
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
@@ -58,18 +88,35 @@ describe("installing a plugin zip on desktop", () => {
     });
   }
 
-  it("does not report a plugin that failed to load as installed", async () => {
+  it("says why a plugin that was installed did not load", async () => {
     const installs = fakeDesktop(MANIFEST, "throw new Error('broken entry')");
     await assert.rejects(
       installPluginArchive(SOURCE, mapControllerRef),
-      /“tides” was installed but could not be loaded\. ./,
+      /“my\/tides” was installed but could not be loaded\. broken entry/,
     );
     assert.deepEqual(installs, [{ sourcePath: SOURCE }]);
-    assert.equal(
-      getPluginManager()
-        .list()
-        .some(({ id }) => id === "tides"),
-      false,
+    assert.equal(isLoaded(), false);
+  });
+
+  it("lists a plugin that did not load, so that it can be removed", async () => {
+    fakeDesktop(MANIFEST, "throw new Error('broken entry')");
+    mockFetch(async () => new Response(JSON.stringify({ plugins: [] })));
+    render(
+      createElement(ManagePluginsDialog, { open: true, onOpenChange: () => {}, mapControllerRef }),
     );
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: /zip/i }));
+    const text = () => document.body.textContent ?? "";
+    await waitFor(() => assert.match(text(), /could not be loaded\. broken entry/));
+    await waitFor(() => assert.ok(screen.getByRole("button", { name: /Uninstall.*tides/i })));
+  });
+
+  it("installs one that loads", async () => {
+    fakeDesktop(
+      MANIFEST,
+      `export default { ...${JSON.stringify(MANIFEST)}, activate() {}, deactivate() {} };`,
+    );
+    assert.equal(await installPluginArchive(SOURCE, mapControllerRef), MANIFEST.id);
+    assert.equal(isLoaded(), true);
   });
 });
