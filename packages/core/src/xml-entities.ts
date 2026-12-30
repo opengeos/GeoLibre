@@ -1,3 +1,5 @@
+const PREDEFINED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
 /**
  * Decode the five predefined XML entities and numeric character references, each once: `&amp;lt;`
  * is the text `&lt;`. For XML read without a parser, or with a parser whose entity handling is off
@@ -17,5 +19,3 @@ export function decodeXmlEntities(value: string): string {
     },
   );
 }
-
-const PREDEFINED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
