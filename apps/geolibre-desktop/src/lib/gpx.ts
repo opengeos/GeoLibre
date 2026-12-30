@@ -143,7 +143,9 @@ export function parseGpxLayer(text: string, options: GpxParseOptions = {}): GpxL
         route_index: index + 1,
       }),
     );
-    routePointFeatures.push(...pointFeatures);
+    for (const pointFeature of pointFeatures) {
+      routePointFeatures.push(pointFeature);
+    }
     validRoutePointCount += coordinates.length;
     if (coordinates.length < 2) continue;
     routeFeatures.push({
@@ -176,7 +178,9 @@ export function parseGpxLayer(text: string, options: GpxParseOptions = {}): GpxL
           segment_index: segmentIndex + 1,
         }),
       );
-      trackPointFeatures.push(...pointFeatures);
+      for (const pointFeature of pointFeatures) {
+        trackPointFeatures.push(pointFeature);
+      }
       validTrackPointCount += coordinates.length;
       if (coordinates.length < 2) continue;
       trackFeatures.push({

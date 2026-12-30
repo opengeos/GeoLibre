@@ -407,7 +407,9 @@ function parseAlignment(
     warnings.push(`Alignment ${alignmentIndex + 1}: no usable horizontal geometry was found.`);
     return { feature: null, profileCount: profiles.length };
   }
-  allCoordinates.push(...coordinates);
+  for (const coordinate of coordinates) {
+    allCoordinates.push(coordinate);
+  }
 
   const name = alignment.getAttribute("name")?.trim() || `Alignment ${alignmentIndex + 1}`;
   const properties: NonNullable<GeoJsonProperties> = {

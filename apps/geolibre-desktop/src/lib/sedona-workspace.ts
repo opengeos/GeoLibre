@@ -1,9 +1,9 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import { fetchSqlStatus, runSedonaSql } from "@geolibre/processing";
-import type { FeatureCollection } from "geojson";
 import { tableFromIPC } from "apache-arrow";
 import { IS_MAS_BUILD } from "./build-flags";
 import { loadCereusDb, type CereusInstance } from "./cereus-loader";
+import { buildGeometryProjectionQuery } from "./pglite-sql";
 import {
   assignTableNames,
   cleanStatement,
@@ -117,7 +117,9 @@ async function registerLayerTables(
 
   const registered: SqlWorkspaceTable[] = [];
   for (const { layer, tableName } of assignTableNames(layers)) {
-    const featureCount = (layer.geojson as FeatureCollection).features?.length ?? 0;
+    const geojson = materializeLayerGeoJson(layer);
+    if (!geojson) continue;
+    const featureCount = geojson.features?.length ?? 0;
     if (featureCount > MAX_CEREUS_FEATURES) {
       throw new Error(
         `Layer "${layer.name}" has ${featureCount} features, exceeding the ` +
@@ -126,7 +128,7 @@ async function registerLayerTables(
       );
     }
     const sourceName = `${tableName}${VIEW_SOURCE_SUFFIX}`;
-    db.registerGeoJSON(sourceName, layer.geojson as object);
+    db.registerGeoJSON(sourceName, geojson);
     const geom = quoteIdentifier(RAW_GEOMETRY_COLUMN);
     const props = quoteIdentifier(PROPERTIES_COLUMN);
     await db.sqlJSON(
@@ -199,7 +201,7 @@ function flattenProperties(
 
 interface DescribedQuery {
   columnNames: string[];
-  geometryColumn: string | null;
+  geometryColumnIndex: number;
 }
 
 /**
@@ -223,19 +225,17 @@ async function describeQuery(
     const ipc = await db.sql(statement);
     const fields = tableFromIPC(ipc).schema.fields;
     const columnNames = fields.map((field) => String(field.name));
-    const byExtension = fields.find((field) => {
+    const byExtensionIndex = fields.findIndex((field) => {
       const ext = field.metadata?.get?.("ARROW:extension:name");
       return typeof ext === "string" && ext.toLowerCase().startsWith("geoarrow");
-    })?.name;
-    const geometryColumn =
-      byExtension ??
-      columnNames.find((name) => GEOMETRY_COLUMN_NAMES.has(name.toLowerCase())) ??
-      null;
-    // Keep null as null: stringifying it would yield the literal "null", which
-    // would wrongly trigger the geometry projection and reference `sub."null"`.
+    });
+    const geometryColumnIndex =
+      byExtensionIndex >= 0
+        ? byExtensionIndex
+        : columnNames.findIndex((name) => GEOMETRY_COLUMN_NAMES.has(name.toLowerCase()));
     return {
       columnNames,
-      geometryColumn: geometryColumn == null ? null : String(geometryColumn),
+      geometryColumnIndex,
     };
   } catch {
     return null;
@@ -258,35 +258,30 @@ async function runCereusQuery(statement: string, layers: GeoLibreLayer[]): Promi
     await registerLayerTables(db, layers);
 
     const described = await describeQuery(db, statement);
-    const geometryColumn = described?.geometryColumn ?? null;
 
-    if (described && geometryColumn) {
-      const sub = quoteIdentifier(SQL_SUBQUERY_ALIAS);
-      const geomId = quoteIdentifier(geometryColumn);
-      const hiddenId = quoteIdentifier(GEOMETRY_JSON_COLUMN);
-      // Pass each column through, but render the geometry column as WKT text for
-      // the grid and append the hidden GeoJSON column for the layer/export path.
-      const projection = described.columnNames
-        .filter((name) => name !== GEOMETRY_JSON_COLUMN)
-        .map((name) => {
-          const id = quoteIdentifier(name);
-          return name === geometryColumn
-            ? `ST_AsText(${sub}.${geomId}) AS ${geomId}`
-            : `${sub}.${id} AS ${id}`;
-        });
-      projection.push(`ST_AsGeoJSON(${sub}.${geomId}) AS ${hiddenId}`);
-      const queryRows = await db.sqlJSON(
-        `SELECT ${projection.join(", ")} FROM (${statement}) AS ${sub}`,
+    if (described && described.geometryColumnIndex >= 0) {
+      // Pass each column through via positional subquery aliases so duplicate
+      // JOIN column names never fail as ambiguous, render the geometry column as
+      // WKT text for the grid, and append the hidden GeoJSON column.
+      const projected = buildGeometryProjectionQuery(
+        statement,
+        described.columnNames,
+        described.geometryColumnIndex,
+        {
+          subqueryAlias: SQL_SUBQUERY_ALIAS,
+          hiddenGeometryColumn: GEOMETRY_JSON_COLUMN,
+          disambiguateInnerSubquery: true,
+        },
       );
-      const baseColumns = described.columnNames.filter((name) => name !== GEOMETRY_JSON_COLUMN);
-      const { rows: flatRows, columns } = flattenProperties(queryRows, baseColumns);
-      const geojson = rowsToFeatureCollection(flatRows, geometryColumn);
+      const queryRows = await db.sqlJSON(projected.sql);
+      const { rows: flatRows, columns } = flattenProperties(queryRows, projected.columns);
+      const geojson = rowsToFeatureCollection(flatRows, projected.geometryColumn);
       const rows = flatRows.map((row) => normalizeRow(row, columns));
       return {
         columns,
         rows,
         rowCount: rows.length,
-        geometryColumn,
+        geometryColumn: projected.geometryColumn,
         geojson,
       } satisfies SqlQueryResult;
     }
@@ -320,10 +315,10 @@ async function runSidecarQuery(
 ): Promise<SqlQueryResult> {
   // Send the same sanitised table names the workspace shows the user, so SQL
   // written against the "Queryable layers" names resolves on the sidecar too.
-  const payloadLayers = assignTableNames(layers).map(({ layer, tableName }) => ({
-    name: tableName,
-    geojson: layer.geojson as FeatureCollection,
-  }));
+  const payloadLayers = assignTableNames(layers).flatMap(({ layer, tableName }) => {
+    const geojson = materializeLayerGeoJson(layer);
+    return geojson ? [{ name: tableName, geojson }] : [];
+  });
   const result = await runSedonaSql({ sql: statement, layers: payloadLayers });
   return {
     columns: result.columns,

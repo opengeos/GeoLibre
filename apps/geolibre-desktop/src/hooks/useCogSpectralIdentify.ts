@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useAppStore } from "@geolibre/core";
+import { isMapClickClaimed, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { engineStyleMap } from "../lib/engine-style-map";
 import { knownCogBandCount, readCogSpectralProfile } from "@geolibre/plugins/cog-spectral-profile";
@@ -62,6 +62,8 @@ export function useCogSpectralIdentify(
     if (!engine || !engineStyleMap(engine) || !activeCogId || !cogUrl) return;
 
     const handleClick = ([lng, lat]: [number, number]) => {
+      // A drawing map tool (Measure, the Geo Editor) owns the click.
+      if (isMapClickClaimed()) return;
       // A single-band raster -- a DEM, a grayscale scene -- has no spectrum, so
       // every click on one would add a marker and take it away again a moment
       // later. Once the first read has told us the band count, skip the marker
@@ -95,18 +97,22 @@ export function useCogSpectralIdentify(
         // the native HTTP path, and without this the layer would display while
         // every click on it silently produced no profile.
         fetchBytes: fetchRemoteArrayBuffer,
-      }).then((profile) => {
-        if (profile) {
-          setNetcdfProfileSampleProfile(sampleId, profile);
-          return;
-        }
-        // Nothing to chart here: a single-band raster, a click outside the
-        // raster, an all-nodata pixel, or a failed read. Drop only this sample,
-        // not the layer's whole session -- an all-nodata pixel sits right beside
-        // valid data on any cloud-masked or rotated scene, and wiping the
-        // comparison the user just built would be a poor answer to one stray click.
-        removeNetcdfProfileSample(sampleId);
-      });
+      })
+        .then((profile) => {
+          if (profile) {
+            setNetcdfProfileSampleProfile(sampleId, profile);
+            return;
+          }
+          // Nothing to chart here: a single-band raster, a click outside the
+          // raster, an all-nodata pixel, or a failed read. Drop only this sample,
+          // not the layer's whole session -- an all-nodata pixel sits right beside
+          // valid data on any cloud-masked or rotated scene, and wiping the
+          // comparison the user just built would be a poor answer to one stray click.
+          removeNetcdfProfileSample(sampleId);
+        })
+        .catch(() => {
+          removeNetcdfProfileSample(sampleId);
+        });
     };
 
     return engine.onMapClick(handleClick);
