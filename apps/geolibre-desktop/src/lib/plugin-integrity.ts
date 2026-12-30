@@ -247,14 +247,14 @@ export function isPluginBundlePinRegistryReviewed(url: string): boolean {
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
  * @param pluginId - The plugin id the pin belongs to, when known.
- * @param registryReviewed - Whether the registry announced this hash. A pin
- *   learnt from the first download never is.
  */
 export function pinPluginBundle(
   url: string,
   hash: string,
   version?: string,
   pluginId?: string,
+  // Whether the registry announced this hash (see PinRecord.registryReviewed);
+  // a pin learnt from the first download never did.
   registryReviewed?: boolean,
 ): void {
   const pins = readPins();
