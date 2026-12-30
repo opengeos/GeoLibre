@@ -1,7 +1,8 @@
 //! Local file access outside the webview's fs scope: the path guards shared
 //! across the crate (absolute, non-UNC, no traversal, vector extensions), the
-//! `read_local_file`, `write_local_geojson_file` and `read_shapefile_siblings`
-//! commands, GeoTIFF asset-scope grants, and Flatpak drop-path checks.
+//! `read_local_file`, `write_local_geojson_file`, `read_shapefile_siblings` and
+//! portable-snapshot commands, GeoTIFF asset-scope grants, and Flatpak
+//! drop-path checks.
 
 mod geojson_io;
 mod import_project;
@@ -9,6 +10,7 @@ mod paths;
 mod project_io;
 mod scope;
 mod shapefile;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +37,11 @@ use scope::{
     hidden_drop_paths, running_in_flatpak, scope_allows_lexical, unauthorized_local_paths,
 };
 use shapefile::read_shapefile_siblings_bounded;
+use snapshot::{
+    snapshot_begin_blocking, snapshot_copy_file_blocking, snapshot_discard_blocking,
+    snapshot_finish_blocking, snapshot_stat_source_blocking, snapshot_write_text_blocking,
+    SnapshotSourceStat, SnapshotWritten,
+};
 
 /// Maximum bytes `read_local_file` will transfer across the IPC bridge.
 /// Larger vector files should stream through DuckDB or the local-vector tile protocol.
@@ -155,4 +162,64 @@ pub(crate) async fn read_shapefile_siblings(path: String) -> Result<Vec<Shapefil
     })
     .await
     .map_err(|error| format!("Could not read shapefile siblings: {error}"))?
+}
+
+/// Create the staging folder of a portable snapshot; see `snapshot.rs`.
+#[tauri::command]
+pub(crate) async fn snapshot_begin(destination_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot_begin_blocking(&destination_dir))
+        .await
+        .map_err(|error| format!("Could not create the snapshot folder: {error}"))?
+}
+
+/// Kind and size of a file a project references, for the snapshot's plan.
+#[tauri::command]
+pub(crate) async fn snapshot_stat_source(path: String) -> Result<SnapshotSourceStat, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot_stat_source_blocking(&path))
+        .await
+        .map_err(|error| format!("Could not inspect the source file: {error}"))?
+}
+
+/// Stream one data file into the staging folder, returning its size and SHA-256.
+#[tauri::command]
+pub(crate) async fn snapshot_copy_file(
+    staging_dir: String,
+    source_path: String,
+    relative_file: String,
+) -> Result<SnapshotWritten, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshot_copy_file_blocking(&staging_dir, &source_path, &relative_file)
+    })
+    .await
+    .map_err(|error| format!("Could not copy the source file: {error}"))?
+}
+
+/// Write the snapshot's project or manifest text into the staging folder.
+#[tauri::command]
+pub(crate) async fn snapshot_write_text(
+    staging_dir: String,
+    relative_file: String,
+    contents: String,
+) -> Result<SnapshotWritten, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshot_write_text_blocking(&staging_dir, &relative_file, &contents)
+    })
+    .await
+    .map_err(|error| format!("Could not write the snapshot file: {error}"))?
+}
+
+/// Rename the staging folder to its final name; returns that path.
+#[tauri::command]
+pub(crate) async fn snapshot_finish(staging_dir: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot_finish_blocking(&staging_dir))
+        .await
+        .map_err(|error| format!("Could not finish the snapshot folder: {error}"))?
+}
+
+/// Remove an incomplete staging folder after a failed export.
+#[tauri::command]
+pub(crate) async fn snapshot_discard(staging_dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot_discard_blocking(&staging_dir))
+        .await
+        .map_err(|error| format!("Could not remove the incomplete snapshot folder: {error}"))?
 }

@@ -28,10 +28,6 @@
     "fs:allow-read-text-file",
     "fs:allow-write-file",
     "fs:allow-write-text-file",
-    {
-      "comment": "Folders of a portable snapshot (lib/file-io/portable-snapshot.ts): <picked>/<name>.geolibre-snapshot/data. The folder picker grants the picked folder recursively, so this only adds the command; the scope stays what the user picked.",
-      "identifier": "fs:allow-mkdir"
-    },
     "fs:allow-watch",
     "fs:allow-unwatch",
     "geolocation:allow-check-permissions",

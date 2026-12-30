@@ -4,9 +4,11 @@ use super::paths::*;
 use super::project_io::*;
 use super::scope::*;
 use super::shapefile::*;
+use super::snapshot::*;
 use super::*;
 use std::env;
 use std::fs;
+use std::path::Path;
 
 #[test]
 fn allows_absolute_vector_paths() {
@@ -1406,4 +1408,168 @@ async fn write_project_file_creates_replaces_and_refuses_safely() {
     // A relative path is refused before touching the disk.
     assert!(write_project_file("relative.geolibre".into(), first.into()).await.is_err());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn snapshot_guards_accept_only_geodata_sources_and_snapshot_folders() {
+    for path in [
+        "/gis/site/roads.geojson",
+        "/gis/site/roads.SHP",
+        "/gis/site/roads.dbf",
+        "/gis/site/dem.tif",
+        "/gis/site/dem.tif.aux.xml",
+        "/gis/site/dem.ovr",
+        "/gis/shared/tiles.mbtiles",
+        "C:\\gis\\cloud.copc.laz",
+        "/gis/site/parcels.gdb",
+    ] {
+        assert!(is_allowed_snapshot_source_path(path), "{path}");
+    }
+    for path in [
+        "/etc/passwd",
+        "/home/u/.ssh/id_rsa",
+        "/home/u/.config/app/settings.xml",
+        "roads.geojson",
+        "/gis/../etc/roads.geojson",
+        "\\\\host\\share\\roads.geojson",
+        "/gis/site/notes.txt",
+    ] {
+        assert!(!is_allowed_snapshot_source_path(path), "{path}");
+    }
+    // A folder-backed source may be inspected but never copied.
+    assert!(!has_snapshot_source_extension("/gis/site/parcels.gdb"));
+
+    assert!(is_allowed_snapshot_destination("/out/Sample.geolibre-snapshot"));
+    assert!(is_allowed_snapshot_destination("C:\\out\\Sample.GeoLibre-Snapshot"));
+    assert!(!is_allowed_snapshot_destination("/out/.geolibre-snapshot"));
+    assert!(!is_allowed_snapshot_destination("/out/Sample"));
+    assert!(!is_allowed_snapshot_destination("/out/../Sample.geolibre-snapshot"));
+    assert!(!is_allowed_snapshot_destination("out/Sample.geolibre-snapshot"));
+}
+
+#[test]
+fn snapshot_commands_stage_copy_and_finish_a_bundle_without_leftovers() {
+    use sha2::Digest;
+    let scratch = crate::test_support::ScratchDir::new("snapshot-bundle");
+    let root = scratch.path();
+    let source_dir = root.join("src");
+    fs::create_dir_all(&source_dir).unwrap();
+    let roads = source_dir.join("roads.geojson");
+    fs::write(&roads, br#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let notes = source_dir.join("notes.txt");
+    fs::write(&notes, b"private").unwrap();
+    let gdb = source_dir.join("parcels.gdb");
+    fs::create_dir_all(&gdb).unwrap();
+    let out = root.join("out");
+    fs::create_dir_all(&out).unwrap();
+    let destination = out.join("Sample.geolibre-snapshot");
+    let destination_str = destination.to_string_lossy().into_owned();
+
+    // The plan inspects sources without reading them.
+    let roads_str = roads.to_string_lossy().into_owned();
+    assert_eq!(
+        snapshot_stat_source_blocking(&roads_str).unwrap(),
+        SnapshotSourceStat {
+            kind: "file",
+            bytes: 42
+        }
+    );
+    assert_eq!(
+        snapshot_stat_source_blocking(&gdb.to_string_lossy()).unwrap().kind,
+        "directory"
+    );
+    assert_eq!(
+        snapshot_stat_source_blocking(&source_dir.join("gone.geojson").to_string_lossy())
+            .unwrap()
+            .kind,
+        "missing"
+    );
+    assert_eq!(
+        snapshot_stat_source_blocking(&source_dir.join("gone").join("x.geojson").to_string_lossy())
+            .unwrap()
+            .kind,
+        "missing"
+    );
+    assert!(snapshot_stat_source_blocking(&notes.to_string_lossy()).is_err());
+
+    // Begin creates only the staging folder.
+    let staging = snapshot_begin_blocking(&destination_str).unwrap();
+    assert!(staging.ends_with(".geolibre-snapshot.partial"));
+    assert!(Path::new(&staging).join("data").is_dir());
+    assert!(!destination.exists());
+    // ...and a second begin is refused while it exists.
+    assert!(snapshot_begin_blocking(&destination_str)
+        .unwrap_err()
+        .contains("leftover"));
+
+    // Copies stream into data/<name> with the right hash, never over a file.
+    let copied = snapshot_copy_file_blocking(&staging, &roads_str, "data/roads.geojson").unwrap();
+    assert_eq!(copied.bytes, 42);
+    assert_eq!(
+        copied.sha256,
+        hex(&sha2::Sha256::digest(
+            br#"{"type":"FeatureCollection","features":[]}"#
+        ))
+    );
+    assert!(snapshot_copy_file_blocking(&staging, &roads_str, "data/roads.geojson").is_err());
+    // Refused: a non-geodata file, a folder, a traversing or nested target, a
+    // source inside the staging folder, an unknown staging folder.
+    assert!(snapshot_copy_file_blocking(&staging, &notes.to_string_lossy(), "data/notes.txt").is_err());
+    assert!(snapshot_copy_file_blocking(&staging, &gdb.to_string_lossy(), "data/parcels.gdb").is_err());
+    assert!(snapshot_copy_file_blocking(&staging, &roads_str, "data/../roads.geojson").is_err());
+    assert!(snapshot_copy_file_blocking(&staging, &roads_str, "data/sub/roads.geojson").is_err());
+    assert!(snapshot_copy_file_blocking(&staging, &roads_str, "roads.geojson").is_err());
+    let inside = Path::new(&staging).join("data").join("roads.geojson");
+    assert!(snapshot_copy_file_blocking(&staging, &inside.to_string_lossy(), "data/again.geojson").is_err());
+    assert!(snapshot_copy_file_blocking(
+        &out.join("other.geolibre-snapshot.partial").to_string_lossy(),
+        &roads_str,
+        "data/roads.geojson"
+    )
+    .is_err());
+    assert!(snapshot_copy_file_blocking(&out.to_string_lossy(), &roads_str, "data/roads.geojson").is_err());
+    assert_eq!(fs::read_dir(Path::new(&staging).join("data")).unwrap().count(), 1);
+
+    // Only the project and manifest are written as text.
+    let project = r#"{"version":"0.2.0","projectName":"Sample","layers":[]}"#;
+    let written = snapshot_write_text_blocking(&staging, "project.geolibre.json", project).unwrap();
+    assert_eq!(written.bytes, project.len() as u64);
+    assert_eq!(written.sha256, hex(&sha2::Sha256::digest(project.as_bytes())));
+    assert!(snapshot_write_text_blocking(&staging, "project.geolibre.json", project).is_err());
+    assert!(snapshot_write_text_blocking(&staging, "other.json", "{}").is_err());
+    assert!(snapshot_write_text_blocking(&staging, "data/x.geojson", "{}").is_err());
+    snapshot_write_text_blocking(&staging, "manifest.json", "{}").unwrap();
+
+    // Finish renames the staging folder; nothing else is left in the parent.
+    let finished = snapshot_finish_blocking(&staging).unwrap();
+    assert_eq!(Path::new(&finished).file_name().unwrap(), "Sample.geolibre-snapshot");
+    assert!(destination.join("data").join("roads.geojson").is_file());
+    assert!(destination.join("project.geolibre.json").is_file());
+    assert!(!Path::new(&staging).exists());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    assert!(snapshot_finish_blocking(&staging).is_err());
+    // The destination now exists, so a new export of the same name is refused
+    // before anything is created.
+    assert!(snapshot_begin_blocking(&destination_str)
+        .unwrap_err()
+        .contains("already exists"));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+
+    // Discard removes a staging folder and only a staging folder.
+    let second = out.join("Second.geolibre-snapshot");
+    let staging2 = snapshot_begin_blocking(&second.to_string_lossy()).unwrap();
+    snapshot_copy_file_blocking(&staging2, &roads_str, "data/roads.geojson").unwrap();
+    assert!(snapshot_discard_blocking(&destination_str).is_err());
+    assert!(snapshot_discard_blocking(&out.to_string_lossy()).is_err());
+    snapshot_discard_blocking(&staging2).unwrap();
+    assert!(!Path::new(&staging2).exists());
+    assert!(destination.is_dir());
+
+    // A finish whose final name was taken meanwhile fails and keeps the staging folder.
+    let third = out.join("Third.geolibre-snapshot");
+    let staging3 = snapshot_begin_blocking(&third.to_string_lossy()).unwrap();
+    fs::create_dir(&third).unwrap();
+    assert!(snapshot_finish_blocking(&staging3).is_err());
+    assert!(Path::new(&staging3).is_dir());
+    snapshot_discard_blocking(&staging3).unwrap();
 }
