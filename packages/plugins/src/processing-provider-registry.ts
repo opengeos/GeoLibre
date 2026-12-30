@@ -83,9 +83,11 @@ function validateProvider(provider: ProcessingToolProvider): void {
 
 /**
  * Register a processing provider. Returns a disposer (call it from the plugin's
- * `deactivate`). Re-registering the same id replaces the provider; replacing
- * another owner's provider is reported because it is almost always an accidental
- * id collision. `ownerPluginId` is injected by the host; plugins pass one argument.
+ * `deactivate`). Re-registering the same id from the same owner replaces the
+ * provider; a different owner is refused, so a plugin can neither take over
+ * the host's providers nor another plugin's (ids are global: prefix them with
+ * the plugin id). `ownerPluginId` is injected by the host; plugins pass one
+ * argument.
  */
 export function registerProcessingProvider(
   provider: ProcessingToolProvider,
@@ -95,9 +97,9 @@ export function registerProcessingProvider(
   const entry: ProcessingProviderEntry = { provider, ownerPluginId };
   const previous = registry.get(provider.id);
   if (previous && previous.ownerPluginId !== ownerPluginId) {
-    console.warn(
-      `Processing provider "${provider.id}" from "${ownerPluginId ?? "the host"}" replaces one ` +
-        `registered by "${previous.ownerPluginId ?? "the host"}"; prefix provider ids with your plugin id.`,
+    throw new Error(
+      `Processing provider "${provider.id}" is already registered by ` +
+        `"${previous.ownerPluginId ?? "the host"}"; prefix provider ids with your plugin id.`,
     );
   }
   registry.set(provider.id, entry);

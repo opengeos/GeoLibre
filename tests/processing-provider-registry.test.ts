@@ -94,21 +94,39 @@ describe("processing provider registry", () => {
     assert.equal(listProcessingProviders().length, 0);
   });
 
+  it("refuses a provider id owned by someone else, host ids included", () => {
+    registerProcessingProvider(provider("host-vector")); // the host owns it
+    assert.throws(
+      () => registerProcessingProvider(provider("host-vector", ["hijack"]), "plugin-b"),
+      /already registered by "the host"/,
+    );
+    assert.equal(getProcessingProvider("host-vector")?.tools[0].id, "buffer");
+    registerProcessingProvider(provider("p"), "plugin-a");
+    assert.throws(
+      () => registerProcessingProvider(provider("p", ["other"]), "plugin-b"),
+      /already registered by "plugin-a"/,
+    );
+    assert.equal(getProcessingProvider("p")?.tools[0].id, "buffer");
+    assert.equal(
+      listProcessingProviders().find((e) => e.provider.id === "p")?.ownerPluginId,
+      "plugin-a",
+    );
+    // The same owner may replace its own registration.
+    registerProcessingProvider(provider("p", ["other"]), "plugin-a");
+    assert.equal(getProcessingProvider("p")?.tools[0].id, "other");
+  });
+
   it("a disposer only removes its own registration, and owner removal is scoped", () => {
     const first = registerProcessingProvider(provider("p"), "plugin-a");
-    registerProcessingProvider(provider("p", ["other"]), "plugin-b"); // replaces, warns
-    first(); // stale: must not remove plugin-b's provider
+    const second = registerProcessingProvider(provider("p", ["other"]), "plugin-a"); // same owner replaces
+    first(); // stale: must not remove the replacement
     assert.equal(getProcessingProvider("p")?.tools[0].id, "other");
-    unregisterProcessingProvider("p", "plugin-a"); // wrong owner: no-op
+    unregisterProcessingProvider("p", "plugin-b"); // wrong owner: no-op
     assert.ok(getProcessingProvider("p"));
     registerProcessingProvider(provider("q"), "plugin-a");
     unregisterProcessingProvidersByOwner("plugin-a");
-    assert.deepEqual(
-      listProcessingProviders().map((e) => e.provider.id),
-      ["p"],
-    );
-    unregisterProcessingProvider("p", "plugin-b");
     assert.equal(listProcessingProviders().length, 0);
+    second(); // stale after owner removal: no throw, nothing to remove
   });
 });
 
