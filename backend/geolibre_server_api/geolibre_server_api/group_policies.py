@@ -174,7 +174,7 @@ NETWORK_MODES = ("online", "strict-offline", "institutional")
 # Same source as the JSON Schema and deployment-policy.ts; docker/tests checks the drift.
 REMOTE_DATASET_HOST_PATTERN_STR = (
     r"^(\*|(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
 )
 REMOTE_DATASET_HOST_PATTERN = re.compile(REMOTE_DATASET_HOST_PATTERN_STR)
 # A database host entry (network.databaseHosts): host, host:port, [ipv6]:port or *,
@@ -182,7 +182,7 @@ REMOTE_DATASET_HOST_PATTERN = re.compile(REMOTE_DATASET_HOST_PATTERN_STR)
 # (db_common.parse_host_allowlist): no *.suffix wildcard, and * must stand alone.
 DATABASE_HOST_PATTERN_STR = (
     r"^(\*|(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?)$"
+    r"(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
 )
 DATABASE_HOST_PATTERN = re.compile(DATABASE_HOST_PATTERN_STR)
 

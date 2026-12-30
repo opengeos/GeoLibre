@@ -364,3 +364,10 @@ def test_gdal_http_driver_is_off_until_a_dataset_host_is_trusted(monkeypatch):
     monkeypatch.delenv(np.REMOTE_DATASET_HOSTS_ENV)
     np.apply_gdal_environment()
     assert os.environ["CPL_VSIL_CURL_ALLOWED_EXTENSIONS"] == "tif"
+
+
+def test_dataset_host_entries_need_a_real_port(monkeypatch):
+    monkeypatch.setenv(
+        np.REMOTE_DATASET_HOSTS_ENV, "a.example.com:0, b.example.com:99999, c.example.com:65535"
+    )
+    assert np.remote_dataset_hosts() == ("c.example.com:65535",)

@@ -323,7 +323,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?)$"
+            "pattern": "^(\\*|(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
           },
           "uniqueItems": true,
           "description": "Hosts the processing sidecar may read remote datasets (/vsicurl/, /vsis3/, https://, s3:// …) from: host, host:port, *.suffix (subdomains only) or * for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path (/vsis3/bucket, s3://bucket) the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled."
@@ -332,7 +332,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(\\*|(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?)$"
+            "pattern": "^(\\*|(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
           },
           "uniqueItems": true,
           "description": "Database servers the processing sidecar may open editable PostGIS and SQL Server connections to: host, host:port, [ipv6]:port, or * alone for any host. The desktop passes the list to the sidecar as GEOLIBRE_POSTGIS_HOSTS and GEOLIBRE_MSSQL_HOSTS; an empty list disables database connections; absent keeps the build's default (desktop: any host; container: whatever the operator set). A value already in the sidecar's environment wins."

@@ -723,5 +723,33 @@
     "parser": {
       "dropped": ["ai"]
     }
+  },
+  "network-database-host-port-out-of-range": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "databaseHosts": ["db.example.com:99999"]
+      }
+    },
+    "container": "network.databaseHosts[0] must be a database host",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
+  },
+  "network-remote-dataset-host-port-zero": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "network": {
+        "remoteDatasetHosts": ["data.example.com:0"]
+      }
+    },
+    "container": "network.remoteDatasetHosts[0] must be a host name",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["network"]
+    }
   }
 }

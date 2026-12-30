@@ -53,7 +53,7 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 # Entries of GEOLIBRE_REMOTE_DATASET_HOSTS: ``host``, ``host:port``, ``*.suffix`` or ``*``.
 _HOST_ENTRY = re.compile(
     r"^(?:\*|(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
-    r"(?::[0-9]{1,5})?)$"
+    r"(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)$"
 )
 
 Resolver = Callable[[str], list[str]]

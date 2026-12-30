@@ -116,6 +116,8 @@ test("network.databaseHosts matches the sidecar allowlist format", (t) => {
     "db.example.com:5432",
     "10.0.0.5:5433",
     "[2001:db8::1]:1433",
+    "db.example.com:1",
+    "db.example.com:65535",
     "*",
   ]) {
     assert.ok(DATABASE_HOST_PATTERN.test(host), host);
@@ -126,6 +128,10 @@ test("network.databaseHosts matches the sidecar allowlist format", (t) => {
     "db example",
     "2001:db8::1:5432",
     "db.example.com:",
+    // The sidecar's parse_host_allowlist rejects these ports at start-up.
+    "db.example.com:0",
+    "db.example.com:65536",
+    "db.example.com:99999",
   ]) {
     assert.equal(DATABASE_HOST_PATTERN.test(host), false, host);
   }
