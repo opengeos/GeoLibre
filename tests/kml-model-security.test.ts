@@ -403,7 +403,10 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       );
       const { TGALoader } = await import("three/examples/jsm/loaders/TGALoader.js");
       const rawBytes = Buffer.from(requestedUrls[0].split(",", 2)[1], "base64");
-      const ab = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
+      const ab = rawBytes.buffer.slice(
+        rawBytes.byteOffset,
+        rawBytes.byteOffset + rawBytes.byteLength,
+      );
       const parsed = new TGALoader().parse(ab) as unknown as {
         width: number;
         height: number;

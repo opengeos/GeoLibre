@@ -61,7 +61,8 @@ describe("bounded-inflate", () => {
       DecompressionLimitError,
     );
     assert.throws(
-      () => gunzipBounded(buildGzipWithFname(new Uint8Array([1, 2]), MAX_GZIP_HEADER_BYTES + 16), 4096),
+      () =>
+        gunzipBounded(buildGzipWithFname(new Uint8Array([1, 2]), MAX_GZIP_HEADER_BYTES + 16), 4096),
       DecompressionLimitError,
     );
   });
