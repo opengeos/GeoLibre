@@ -7,6 +7,7 @@
 import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geolibre/core";
 import { MAX_PLUGIN_API_VERSION_LENGTH } from "@geolibre/plugins/runtime";
 import { getDeploymentPolicy } from "./deployment-env";
+import type { HeldBackPluginBundle } from "./external-plugins";
 import {
   acceptPluginInstall,
   getPluginBundlePin,
@@ -382,6 +383,27 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   }
   // Equal numeric cores: only a pre-release -> stable transition is an upgrade.
   return hasPreRelease(current) && !hasPreRelease(candidate);
+}
+
+/**
+ * Returns true when the bundle the SHA-256 pin held back is an update the
+ * registry announces: exactly the version now served, and newer than the pinned
+ * one. A pin written before versions were recorded has none to compare, so the
+ * match with the registry stands in. Any other change stays a failure.
+ *
+ * @param entry - The registry entry for the installed plugin.
+ * @param held - What the pin held back at the entry's manifest URL, if anything.
+ */
+export function isHeldBackUpdate(
+  entry: Pick<PluginRegistryEntry, "id" | "version">,
+  held: HeldBackPluginBundle | undefined,
+): boolean {
+  return (
+    held !== undefined &&
+    held.pluginId === entry.id &&
+    held.version === entry.version &&
+    (held.pinnedVersion === null || isNewerVersion(entry.version, held.pinnedVersion))
+  );
 }
 
 // A version carries a pre-release suffix when a `-` segment precedes any `+`

@@ -62,6 +62,7 @@ import {
 } from "../../lib/external-plugins";
 import {
   fetchPluginRegistry,
+  isHeldBackUpdate,
   isNewerVersion,
   pinRegistryEntryBundle,
   satisfiesMinVersion,
@@ -261,25 +262,15 @@ export function ManagePluginsDialog({
   // than the loaded one (directional, not any mismatch). isNewerVersion orders
   // a pre-release below its release, so an rc user is offered the GA build.
   // A bundle the SHA-256 pin held back is also an update when the registry
-  // announces exactly the version now served and it is newer than the pinned one
-  // (a pin written before versions were recorded has none to compare, so the
-  // match with the registry stands in). Any other change stays a failure.
-  const isHeldBackUpdate = useCallback(
-    (entry: PluginRegistryEntry) => {
-      const held = heldBack.get(entry.manifestUrl);
-      return (
-        isInstalled(entry) &&
-        held !== undefined &&
-        held.pluginId === entry.id &&
-        held.version === entry.version &&
-        (held.pinnedVersion === null || isNewerVersion(entry.version, held.pinnedVersion))
-      );
-    },
+  // announces it (see isHeldBackUpdate in plugin-registry.ts).
+  const isInstalledHeldBackUpdate = useCallback(
+    (entry: PluginRegistryEntry) =>
+      isInstalled(entry) && isHeldBackUpdate(entry, heldBack.get(entry.manifestUrl)),
     [heldBack, isInstalled],
   );
   const isUpgradeable = useCallback(
     (entry: PluginRegistryEntry) => {
-      if (isHeldBackUpdate(entry)) return true;
+      if (isInstalledHeldBackUpdate(entry)) return true;
       const loaded = loadedVersions.get(entry.id);
       const ownsLoadedPlugin = pluginManifestUrlsForIds([entry.id]).includes(entry.manifestUrl);
       return (
@@ -289,7 +280,7 @@ export function ManagePluginsDialog({
         isNewerVersion(entry.version, loaded)
       );
     },
-    [isHeldBackUpdate, isInstalled, loadedVersions],
+    [isInstalledHeldBackUpdate, isInstalled, loadedVersions],
   );
 
   // True when the entry is in settings (so the badge reads "Installed") but the
@@ -341,7 +332,7 @@ export function ManagePluginsDialog({
       setBusyId(entry.id);
       try {
         // A held-back bundle is consented to at the version the card showed.
-        const expectedVersion = isHeldBackUpdate(entry) ? entry.version : undefined;
+        const expectedVersion = isInstalledHeldBackUpdate(entry) ? entry.version : undefined;
         await upgradeExternalPlugin(
           entry.manifestUrl,
           mapControllerRef,
@@ -358,7 +349,7 @@ export function ManagePluginsDialog({
         setBusyId(null);
       }
     },
-    [isHeldBackUpdate, mapControllerRef, t],
+    [isInstalledHeldBackUpdate, mapControllerRef, t],
   );
 
   const addDirectory = useCallback(
@@ -759,7 +750,7 @@ export function ManagePluginsDialog({
                     const compatible = appVersionCompatible && apiCompatibility.compatible;
                     const updateAvailable = isUpgradeable(entry);
                     const loadPending = isLoadPending(entry);
-                    const heldBackUpdate = isHeldBackUpdate(entry);
+                    const heldBackUpdate = isInstalledHeldBackUpdate(entry);
                     // A release the registry announces is an update, not a failure.
                     const loadIssue = heldBackUpdate
                       ? undefined

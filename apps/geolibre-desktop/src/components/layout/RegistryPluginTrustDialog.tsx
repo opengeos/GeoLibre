@@ -8,8 +8,10 @@ import {
 } from "@geolibre/ui";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import type { RegistryPluginDeepLinkState } from "../../hooks/desktop-shell/usePluginDeepLink";
-import type { PluginRegistryEntry } from "../../lib/plugin-registry";
+import type {
+  PendingRegistryPlugin,
+  RegistryPluginDeepLinkState,
+} from "../../hooks/desktop-shell/usePluginDeepLink";
 
 interface RegistryPluginTrustDialogProps {
   link: RegistryPluginDeepLinkState;
@@ -17,21 +19,25 @@ interface RegistryPluginTrustDialogProps {
 
 /**
  * Prompts before a `?plugin=<registry id>` link installs a plugin from the
- * official registry. The link only names the plugin, so the dialog shows what
- * the registry knows about it (name, author, description, homepage) and where
- * its code is fetched from, and requires an explicit decision. Dismissing
- * installs nothing.
+ * official registry, or updates an installed one whose new version is held back.
+ * The link only names the plugin, so the dialog shows what the registry knows
+ * about it (name, author, description, homepage) and where its code is fetched
+ * from, and requires an explicit decision. Dismissing installs and updates
+ * nothing.
  */
 export function RegistryPluginTrustDialog({ link }: RegistryPluginTrustDialogProps) {
   const { t } = useTranslation();
 
   // Trusting/dismissing empties `pending` before the exit animation finishes;
   // keep the last non-empty list rendered through the close transition.
-  const lastPending = useRef<PluginRegistryEntry[]>([]);
+  const lastPending = useRef<PendingRegistryPlugin[]>([]);
   useEffect(() => {
     if (link.pending.length > 0) lastPending.current = link.pending;
   }, [link.pending]);
-  const entries = link.pending.length > 0 ? link.pending : lastPending.current;
+  const plugins = link.pending.length > 0 ? link.pending : lastPending.current;
+  const count = plugins.length;
+  const updates = plugins.filter((plugin) => plugin.heldBack).length;
+  const updatesOnly = updates > 0 && updates === count;
 
   return (
     <Dialog
@@ -43,17 +49,29 @@ export function RegistryPluginTrustDialog({ link }: RegistryPluginTrustDialogPro
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {t("managePlugins.registryTrust.title", { count: entries.length })}
+            {updatesOnly
+              ? t("managePlugins.registryTrust.updateTitle", { count })
+              : updates > 0
+                ? t("managePlugins.registryTrust.mixedTitle")
+                : t("managePlugins.registryTrust.title", { count })}
           </DialogTitle>
           <DialogDescription>
-            {t("managePlugins.registryTrust.description", { count: entries.length })}
+            {updatesOnly
+              ? t("managePlugins.registryTrust.updateDescription", { count })
+              : updates > 0
+                ? t("managePlugins.registryTrust.mixedDescription", { count })
+                : t("managePlugins.registryTrust.description", { count })}
           </DialogDescription>
         </DialogHeader>
         <ul className="max-h-64 space-y-2 overflow-y-auto rounded-md border border-border bg-muted/40 p-3">
-          {entries.map((entry) => (
+          {plugins.map(({ entry, heldBack }) => (
             <li key={entry.id} className="text-sm">
               <span className="font-medium">{entry.name}</span>
-              <span className="ms-2 text-xs text-muted-foreground">v{entry.version}</span>
+              <span className="ms-2 text-xs text-muted-foreground">
+                {heldBack?.pinnedVersion
+                  ? `v${heldBack.pinnedVersion} → v${entry.version}`
+                  : `v${entry.version}`}
+              </span>
               {entry.author ? (
                 <span className="block text-xs text-muted-foreground">
                   {t("managePlugins.byAuthor", { author: entry.author })}
@@ -81,7 +99,11 @@ export function RegistryPluginTrustDialog({ link }: RegistryPluginTrustDialogPro
           <Button variant="outline" onClick={() => link.dismiss()}>
             {t("managePlugins.trust.dismissButton")}
           </Button>
-          <Button onClick={() => link.trust()}>{t("managePlugins.trust.trustButton")}</Button>
+          <Button onClick={() => link.trust()}>
+            {updatesOnly
+              ? t("managePlugins.registryTrust.updateButton")
+              : t("managePlugins.trust.trustButton")}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

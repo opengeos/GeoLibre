@@ -1035,10 +1035,20 @@ export class PluginManager {
     return true;
   }
 
+  /**
+   * Hands the address's parameters to the plugins that own them, once per context.
+   *
+   * @param params - The address's query parameters.
+   * @param app - The host API.
+   * @param contextKey - Identifies the context; defaults to the parameters.
+   * @param onlyPluginId - Dispatch to this plugin alone, for one that was
+   *   registered after the others handled the context.
+   */
   async handleUrlParameters(
     params: URLSearchParams,
     app: GeoLibreAppAPI,
     contextKey?: string,
+    onlyPluginId?: string,
   ): Promise<void> {
     // An empty serialization means no parameters. params.size would be more
     // direct but is unavailable in older webviews (pre-Safari 17 WKWebView).
@@ -1070,6 +1080,7 @@ export class PluginManager {
 
     try {
       for (const [id, plugin] of this.plugins) {
+        if (onlyPluginId !== undefined && id !== onlyPluginId) continue;
         if (this.disabled.has(id) || !plugin.handleUrlParameters || !this.supportsEngine(id, app)) {
           continue;
         }

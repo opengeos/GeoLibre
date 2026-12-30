@@ -497,7 +497,14 @@
       "title_one": "Install this plugin?",
       "title_other": "Install these plugins?",
       "description_one": "This link opens a plugin from the official GeoLibre plugin registry that is not installed yet. Installing it adds it to your plugins and activates it.",
-      "description_other": "This link opens {{count}} plugins from the official GeoLibre plugin registry that are not installed yet. Installing them adds them to your plugins and activates them."
+      "description_other": "This link opens {{count}} plugins from the official GeoLibre plugin registry that are not installed yet. Installing them adds them to your plugins and activates them.",
+      "updateTitle_one": "Update this plugin?",
+      "updateTitle_other": "Update these plugins?",
+      "updateDescription_one": "This link opens a plugin you have installed, which has a new version in the official GeoLibre plugin registry. It does not load until you accept the update.",
+      "updateDescription_other": "This link opens {{count}} plugins you have installed, which have new versions in the official GeoLibre plugin registry. They do not load until you accept the updates.",
+      "updateButton": "Update and load",
+      "mixedTitle": "Install and update these plugins?",
+      "mixedDescription": "This link opens {{count}} plugins from the official GeoLibre plugin registry. Some are not installed yet, and some have a new version that does not load until you accept it."
     },
     "title": "Manage plugins",
     "searchAria": "Search plugins",
@@ -13394,6 +13401,7 @@
     "remoteGeoJsonNotFetchableDesktop": "{{reference}} is not an http(s) URL.",
     "remoteGeoJsonTimedOut": "{{url}} did not finish downloading within {{seconds}} seconds.",
     "pluginActivateFailed": "Could not start the plugin \"{{id}}\" from the link.",
+    "pluginUpdateFailed": "Could not update the plugin \"{{id}}\" from the link.",
     "pluginMenuActionFailed": "The menu action \"{{name}}\" failed.",
     "recordingOverlaysSkipped": "The map panels could not be captured, so the recording shows only the map.",
     "layerAccessDenied": "Layer \"{{name}}\" was refused by its server",

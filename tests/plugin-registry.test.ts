@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 
-import { fetchPluginRegistryShared } from "../apps/geolibre-desktop/src/lib/plugin-registry";
+import {
+  fetchPluginRegistryShared,
+  isHeldBackUpdate,
+} from "../apps/geolibre-desktop/src/lib/plugin-registry";
 
 const originalFetch = globalThis.fetch;
 
@@ -114,5 +117,29 @@ describe("fetchPluginRegistryShared", () => {
     // A null hash reads as an absent one, so only the three malformed values warn.
     assert.equal(warnings.length, 3);
     assert.match(warnings[0], /"uppercase"/);
+  });
+});
+
+describe("isHeldBackUpdate", () => {
+  const entry = { id: "a-plugin", version: "1.1.0" };
+  const held = { pluginId: "a-plugin", pinnedVersion: "1.0.0", version: "1.1.0" };
+
+  it("accepts the newer version the registry announces", () => {
+    assert.equal(isHeldBackUpdate(entry, held), true);
+  });
+
+  it("accepts a pin that recorded no version", () => {
+    assert.equal(isHeldBackUpdate(entry, { ...held, pinnedVersion: null }), true);
+  });
+
+  it("refuses contents that changed under the same version, and a downgrade", () => {
+    assert.equal(isHeldBackUpdate(entry, { ...held, pinnedVersion: "1.1.0" }), false);
+    assert.equal(isHeldBackUpdate(entry, { ...held, pinnedVersion: "1.2.0" }), false);
+  });
+
+  it("refuses a version the registry does not announce, another plugin, and nothing held", () => {
+    assert.equal(isHeldBackUpdate(entry, { ...held, version: "1.2.0" }), false);
+    assert.equal(isHeldBackUpdate(entry, { ...held, pluginId: "other" }), false);
+    assert.equal(isHeldBackUpdate(entry, undefined), false);
   });
 });
