@@ -395,6 +395,33 @@ describe("network policy: enforcement", () => {
       assert.ok(part.includes("'self'") && part.includes("http://127.0.0.1:*"), part);
       assert.ok(part.includes("https://tiles.example.com"), part);
       assert.ok(part.includes("http://*.localhost"), part);
+      assert.ok(part.includes("https://[::1]:*") && part.includes("wss://[::1]:*"), part);
+    }
+  });
+
+  it("the runtime CSP names every local protocol the request matcher treats as local", () => {
+    // tauri.conf.json allows these in connect-src/img-src; on macOS and Linux
+    // they are served as <scheme>://localhost, so a meta CSP that omits a
+    // scheme would refuse local MBTiles, PMTiles, COG and LiDAR reads.
+    const csp = strictOfflineCspContent(STRICT_ALLOW);
+    for (const scheme of [
+      "mbtiles:",
+      "local-pmtiles:",
+      "local-cog:",
+      "local-lidar:",
+      "local-vector:",
+      "local-media:",
+      "tauri:",
+      "ipc:",
+      "asset:",
+    ]) {
+      for (const part of csp.split("; ")) {
+        assert.ok(part.split(" ").includes(scheme), `${scheme} in ${part.split(" ")[0]}`);
+      }
+      assert.equal(isRequestAllowed(`${scheme}//localhost/x`, STRICT_ALLOW, PAGE), true, scheme);
+    }
+    for (const scheme of ["javascript:", "about:", "file:"]) {
+      assert.equal(csp.includes(scheme), false, scheme);
     }
   });
 });

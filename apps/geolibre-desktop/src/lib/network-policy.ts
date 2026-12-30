@@ -127,8 +127,9 @@ const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   // Tauri serves its custom protocols as http://<scheme>.localhost on Windows
-  // and Linux, so every `*.localhost` name is the local machine by definition
-  // (RFC 6761 reserves the TLD for loopback).
+  // and Android (macOS, Linux and iOS use <scheme>://localhost), so every
+  // `*.localhost` name is the local machine by definition (RFC 6761 reserves
+  // the TLD for loopback).
   return LOOPBACK_HOSTS.has(host) || LOOPBACK_V4.test(host) || host.endsWith(".localhost");
 }
 
@@ -575,6 +576,11 @@ const CSP_FETCH_DIRECTIVES = [
   "child-src",
 ] as const;
 
+/** Local schemes a CSP source list can name (in-page and pseudo schemes excluded). */
+const CSP_LOCAL_SCHEMES = [...LOCAL_SCHEMES].filter(
+  (scheme) => !["blob:", "data:", "about:", "javascript:", "file:"].includes(scheme),
+);
+
 /**
  * Content for a `<meta http-equiv="Content-Security-Policy">` that confines
  * element loads to the page, loopback, local schemes and the allowlist. Only
@@ -596,12 +602,16 @@ export function strictOfflineCspContent(policy: NetworkPolicy): string {
     "ws://127.0.0.1:*",
     "wss://127.0.0.1:*",
     "http://[::1]:*",
+    "https://[::1]:*",
     "ws://[::1]:*",
+    "wss://[::1]:*",
     "http://*.localhost",
     "https://*.localhost",
-    "tauri:",
-    "ipc:",
-    "asset:",
+    // The app's own protocols (MBTiles, local PMTiles/COG/LiDAR/vector/media,
+    // Tauri's asset and IPC schemes): on macOS, Linux and iOS they are served
+    // as <scheme>://localhost, which a meta CSP without the scheme would refuse
+    // even though the build CSP allows it. Same set as the request matcher's.
+    ...CSP_LOCAL_SCHEMES,
     ...policy.allowedOrigins,
   ];
   const list = sources.join(" ");
