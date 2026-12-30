@@ -1531,20 +1531,28 @@ describe("PluginManager panel auto-expand on restore", () => {
       collapseRightPanel,
     } as unknown as GeoLibreAppAPI;
     let open = () => {};
+    const opens = new Map<string, () => void>();
     const withPanel = (id: string) =>
       testPlugin({
         id,
         activate: (api) => {
           api.registerRightPanel?.({ id: `${id}-panel`, title: id, render: () => {} });
           open = () => api.openRightPanel?.(`${id}-panel`);
+          opens.set(id, open);
           open();
         },
       });
     manager.register(withPanel("catalog"));
     manager.activate("catalog", host);
+    manager.register(withPanel("late"));
     manager.register(withPanel("grid"));
     manager.restoreProjectState(
-      { manifestUrls: [], activePluginIds: ["grid"], mapControlPositions: {}, settings: {} },
+      {
+        manifestUrls: [],
+        activePluginIds: ["late", "grid"],
+        mapControlPositions: {},
+        settings: {},
+      },
       host,
       { keepChoices: ["catalog"] },
     );
@@ -1552,6 +1560,9 @@ describe("PluginManager panel auto-expand on restore", () => {
     assert.equal(getRightPanelSnapshot().activeId, "catalog-panel");
     during("click", open);
     assert.equal(getRightPanelSnapshot().activeId, "grid-panel");
+    opens.get("late")?.();
+    assert.equal(getRightPanelSnapshot().activeId, "grid-panel", "now that is the chosen one");
+    assert.equal(getRightPanelSnapshot().collapsed, false);
     __resetRightPanelRegistryForTests();
   });
 
