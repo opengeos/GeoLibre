@@ -178,6 +178,17 @@ describe("safe expression engine", () => {
     assert.equal(safe("2 ** -1").evaluate(ROW, 0, null), 0.5);
   });
 
+  it("reads a name with combining marks as one identifier", () => {
+    assert.throws(
+      () => compileExpression("اسمٌ + 1", FIELDS, { engine: "safe" }),
+      /Unknown name "اسمٌ"/,
+    );
+    assert.equal(
+      compileExpression('props["اسمٌ"]', FIELDS, { engine: "safe" }).evaluate({ اسمٌ: 7 }, 0, null),
+      7,
+    );
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);

@@ -131,7 +131,7 @@ function readEscape(source: string, at: number): [string, number] {
 }
 
 const IDENT_START = /[A-Za-z_$\p{L}]/u;
-const IDENT_PART = /[A-Za-z0-9_$\p{L}\p{N}]/u;
+const IDENT_PART = /[A-Za-z0-9_$\p{L}\p{M}\p{N}]/u;
 
 function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
