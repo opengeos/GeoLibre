@@ -141,7 +141,7 @@ Choose a backend in **Settings → Geocoding**. The provider selection, optional
 | **Mapbox** | Yes | Mapbox access token (`pk.…`). |
 | **[Mapricot](https://mapricot.com/)** | Yes | Capped server key (`mapricot_sk_…`) on desktop or origin-restricted browser key (`mapricot_pk_…`) on web. Endpoint overrides do not apply. If you publish results, include the [data credits](https://mapricot.com/docs/attribution/) their sources require. |
 | **Google** | Yes | Google Maps Geocoding API key. Google does not officially allow browser cross-origin requests to this API, so a same-origin proxy may be required. |
-| **Tianditu (天地图)** | Yes | China's national mapping service (CGCS2000 datum, aligned with WGS 84). Requires a Tianditu developer API key (`tk`); use a browser-type key on web or a server-type key on desktop, or point the endpoints at a same-origin proxy. |
+| **Tianditu (天地图)** | Yes | China's national mapping service (CGCS2000 datum, aligned with WGS 84). Requires a Tianditu developer API key (`tk`); use a server-type key on desktop. Browser cross-origin requests to `api.tianditu.gov.cn` may be restricted, so a same-origin proxy may be required in the web build. |
 
 GeoLibre normally stores geocoding keys in the desktop system keychain or in the web app's browser local storage. The same provider key can be used by projects on that device or in that browser. If local credential storage is unavailable and GeoLibre offers to keep credentials in a saved project file, choose **Strip credentials** to keep API keys out of the file.
 

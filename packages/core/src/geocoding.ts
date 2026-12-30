@@ -443,9 +443,9 @@ export interface GeocodingProvider {
    */
   acceptsApiKey: boolean;
   /**
-   * Whether the provider's API blocks browser cross-origin requests, so it
-   * needs a same-origin proxy to work in the webview. The UI surfaces a hint
-   * when true. Only set for Google's Geocoding API today.
+   * Whether the provider's API blocks or may restrict browser cross-origin
+   * requests, so it may need a same-origin proxy to work in the webview. The UI
+   * surfaces a hint when true. Set for Google and Tianditu today.
    */
   browserCorsRestricted?: boolean;
   /**
@@ -555,6 +555,19 @@ function readString(obj: unknown, key: string): string | undefined {
     if (typeof value === "number") return String(value);
   }
   return undefined;
+}
+
+/**
+ * Read a raw coordinate field as a finite number, or null when the field is
+ * absent, blank, or not numeric (`"NaN"` and `"invalid"` included). Guarding
+ * the raw value matters because `Number(null)` is 0, which would turn a
+ * coordinate-less response into a match in the Gulf of Guinea.
+ */
+function finiteCoordinate(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
@@ -1537,23 +1550,10 @@ interface CartoCiudadResult {
   [key: string]: unknown;
 }
 
-/**
- * Read a CartoCiudad `lat`/`lng` field as a finite number, or null when the
- * field is absent, blank, or not numeric (`"NaN"` and `"invalid"` included).
- * Guarding the raw value matters because `Number(null)` is 0, which would turn
- * a coordinate-less response into a match in the Gulf of Guinea.
- */
-function cartociudadCoordinate(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 /** Validated WGS84 position for a result, or null when it carries none. */
 function cartociudadCoords(r: CartoCiudadResult): { lat: number; lon: number } | null {
-  const lat = cartociudadCoordinate(r.lat);
-  const lon = cartociudadCoordinate(r.lng);
+  const lat = finiteCoordinate(r.lat);
+  const lon = finiteCoordinate(r.lng);
   if (lat === null || lon === null) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   return { lat, lon };
@@ -1792,7 +1792,9 @@ function tiandituServiceError(data: unknown): GeocoderServiceError | null {
   // auth or quota message.
   if (status === "101" && !isAuthMsg && !isQuotaMsg) return null;
 
-  if (status === undefined && (code === undefined || code === "0")) return null;
+  if (status === undefined && (code === undefined || code === "0") && !isAuthMsg && !isQuotaMsg) {
+    return null;
+  }
 
   const rawCode = Number(code ?? status);
   let mappedCode = Number.isFinite(rawCode) ? rawCode : undefined;
@@ -1807,8 +1809,8 @@ function tiandituServiceError(data: unknown): GeocoderServiceError | null {
 
 /** Validated CGCS2000 / WGS84 coordinate pair for a Tianditu result, or null. */
 function tiandituCoords(lonValue: unknown, latValue: unknown): { lat: number; lon: number } | null {
-  const lon = cartociudadCoordinate(lonValue);
-  const lat = cartociudadCoordinate(latValue);
+  const lon = finiteCoordinate(lonValue);
+  const lat = finiteCoordinate(latValue);
   if (lat === null || lon === null) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   return { lat, lon };
@@ -1846,6 +1848,7 @@ const tiandituProvider: GeocodingProvider = {
   supportsBoundsFilter: false,
   requiresApiKey: true,
   acceptsApiKey: true,
+  browserCorsRestricted: true,
   defaultForwardEndpoint: TIANDITU_GEOCODE_ENDPOINT,
   defaultReverseEndpoint: TIANDITU_GEOCODE_ENDPOINT,
   buildForwardUrl: (config, query) =>
@@ -1863,17 +1866,15 @@ const tiandituProvider: GeocodingProvider = {
     const loc = location as Record<string, unknown>;
     const coords = tiandituCoords(loc.lon, loc.lat);
     if (!coords) return [];
-    const displayName =
-      readString(loc, "keyWord")?.trim() ||
-      readString(loc, "name")?.trim() ||
-      readString(loc, "level")?.trim() ||
-      "";
+    const displayName = readString(loc, "keyWord")?.trim() || readString(loc, "name")?.trim() || "";
+    const level = readString(loc, "level")?.trim();
     return [
       {
         lat: coords.lat,
         lon: coords.lon,
         displayName,
         score: coerceScore(loc.score as number | string | undefined),
+        ...(level ? { attributes: { level } } : {}),
       },
     ];
   },

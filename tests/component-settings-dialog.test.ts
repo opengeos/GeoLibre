@@ -268,6 +268,7 @@ describe("SettingsDialog", () => {
 
       fireEvent.change(provider, { target: { value: "tianditu" } });
       assert.match(dialog.textContent ?? "", /sent as query parameters/);
+      assert.match(dialog.textContent ?? "", /same-origin proxy/i);
       assert.equal(
         (within(dialog).getByLabelText(/Forward endpoint/) as HTMLInputElement).placeholder,
         "https://api.tianditu.gov.cn/geocoder",

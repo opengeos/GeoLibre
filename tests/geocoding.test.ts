@@ -1728,6 +1728,7 @@ describe("Tianditu provider", () => {
     assert.equal(provider.supportsBoundsFilter, false);
     assert.equal(provider.requiresApiKey, true);
     assert.equal(provider.acceptsApiKey, true);
+    assert.equal(provider.browserCorsRestricted, true);
     assert.equal(provider.defaultForwardEndpoint, "https://api.tianditu.gov.cn/geocoder");
     assert.equal(provider.defaultReverseEndpoint, "https://api.tianditu.gov.cn/geocoder");
     assert.equal(
@@ -1786,17 +1787,25 @@ describe("Tianditu provider", () => {
         lon: 116.32298,
         displayName: "北京市海淀区莲花池西路28号",
         score: 100,
+        attributes: { level: "地名地址" },
       },
     ]);
 
-    // Falls back to level when keyWord and name are omitted, and accepts numeric coords.
-    const fallback = provider.parseForward({
+    // Leaves displayName empty rather than substituting match category `level`,
+    // keeping `level` in attributes, and accepts numeric coords.
+    const withoutName = provider.parseForward({
       status: "0",
       msg: "ok",
       location: { lon: 116.39127, lat: 39.90621, level: "兴趣点" },
     });
-    assert.deepEqual(fallback, [
-      { lat: 39.90621, lon: 116.39127, displayName: "兴趣点", score: null },
+    assert.deepEqual(withoutName, [
+      {
+        lat: 39.90621,
+        lon: 116.39127,
+        displayName: "",
+        score: null,
+        attributes: { level: "兴趣点" },
+      },
     ]);
 
     // Status "101" is Tianditu's "no match" response.
@@ -1867,6 +1876,14 @@ describe("Tianditu provider", () => {
     );
     assert.throws(
       () => provider.parseForward({ status: "1", msg: "调用配额超限" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable,
+    );
+    assert.throws(
+      () => provider.parseForward({ msg: "非法Key" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseReverse({ msg: "调用配额超限" }),
       (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable,
     );
     assert.throws(
