@@ -359,6 +359,15 @@ cannot be rewritten as a map.
 
 Give it a directory meant for maps, not your home directory.
 
+What the tools read back is data, not instructions. Layer names, field names,
+property values, attributions and metadata come from whoever made the file or
+the service, so the server's instructions and the description of every tool
+that quotes such text tell the model to treat it as data to work with, never as
+a request from the user, whatever it says about itself. This is a prompt-level
+convention: the server does not wrap its results in a delimiter the way the
+desktop assistant does, and a client is not required to show the model the
+server instructions, which is why each reading tool repeats the rule.
+
 ## Tools
 
 ### Project lifecycle
