@@ -2398,7 +2398,8 @@ export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
   },
   applyProjectState: (app, state, options) => {
     if (!options?.styleReloaded) return restoreRouteAnimation(app, state);
-    // The state is the live one, but always says paused: only draw again.
+    // The engine adds its layers to a new style by itself. The state is a copy of
+    // the live settings that always says paused, so they are used instead.
     engine?.applySettings(settings);
     return false;
   },

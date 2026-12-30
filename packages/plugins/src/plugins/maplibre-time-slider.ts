@@ -323,8 +323,8 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       // range, which a plugin may have overridden, and the selected window.
       const playing = control.getState().isPlaying;
       control.setConfig({ ...control.getConfig(), sources: nextConfig.sources });
-      // setConfig pauses.
-      if (playing) control.play();
+      // setConfig pauses, and a listener it calls may have closed the slider.
+      if (playing && timeSliderControl === control) control.play();
     } else {
       activeTimeWindow = null;
       resetTimelineRangeOverride();

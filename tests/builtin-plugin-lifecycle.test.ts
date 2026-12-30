@@ -499,6 +499,23 @@ describe("lazy plugin lifecycle", () => {
     assert.deepEqual(removed.calls, []);
   });
 
+  it("passes on that only the style was reloaded, but not with a state still queued", async () => {
+    const test = harness();
+    const options: unknown[] = [];
+    test.implementation.applyProjectState = (_app, _state, how) => {
+      options.push(how);
+    };
+    const reload = () =>
+      test.adapter.plugin.applyProjectState!(app, { value: 1 }, { styleReloaded: true });
+    test.adapter.plugin.applyProjectState!(app, { value: 1 });
+    reload();
+    test.pending.resolve(test.implementation);
+    await tick();
+    assert.deepEqual(options, [undefined]);
+    reload();
+    assert.deepEqual(options, [undefined, { styleReloaded: true }]);
+  });
+
   it("rejects superseded helper preparation before applying pending settings", async () => {
     const test = harness();
     const preparing = test.adapter.prepare(app);
