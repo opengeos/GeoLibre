@@ -265,6 +265,18 @@ describe("SettingsDialog", () => {
       assert.match(dialog.textContent ?? "", /sent as query parameters/);
       assert.ok(within(dialog).getByLabelText(/Forward endpoint/));
       assert.equal(within(dialog).queryByRole("link", { name: "data sources and licenses" }), null);
+
+      fireEvent.change(provider, { target: { value: "tianditu" } });
+      assert.match(dialog.textContent ?? "", /sent as query parameters/);
+      assert.doesNotMatch(dialog.textContent ?? "", /Google does not officially allow/i);
+      assert.equal(
+        (within(dialog).getByLabelText(/Forward endpoint/) as HTMLInputElement).placeholder,
+        "https://api.tianditu.gov.cn/geocoder",
+      );
+      assert.equal(
+        (within(dialog).getByLabelText(/Reverse endpoint/) as HTMLInputElement).placeholder,
+        "https://api.tianditu.gov.cn/geocoder",
+      );
     } finally {
       setProjectCredentialsWritable(false);
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

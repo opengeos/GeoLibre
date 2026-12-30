@@ -35,6 +35,7 @@ describe("resolveSearchExtent", () => {
       ["google", "Google"],
       ["mapricot", "Mapricot"],
       ["cartociudad", "CartoCiudad (IGN España)"],
+      ["tianditu", "Tianditu (天地图)"],
     ] as const;
     for (const [providerId, label] of expectedLabels) {
       const config = resolveGeocoderConfig({ providerId });

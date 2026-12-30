@@ -286,6 +286,7 @@ describe("provider registry", () => {
       "nominatim",
       "none",
       "pelias",
+      "tianditu",
     ]);
   });
 
@@ -1142,6 +1143,7 @@ describe("provider spatial extent filtering", () => {
       google: false,
       cartociudad: false,
       mapricot: false,
+      tianditu: false,
       none: false,
     };
     for (const provider of GEOCODING_PROVIDERS) {
@@ -1238,7 +1240,7 @@ describe("provider spatial extent filtering", () => {
     );
     assert.equal(mapboxUrl.searchParams.get("bbox"), "-84.5,35.8,-83.5,36.2");
 
-    for (const id of ["google", "cartociudad", "mapricot"] as const) {
+    for (const id of ["google", "cartociudad", "mapricot", "tianditu"] as const) {
       const provider = getGeocodingProvider(id);
       const config = resolveGeocoderConfig({ providerId: id });
       const url = new URL(provider.buildForwardUrl(config, "coffee", { bounds: knoxville }));
@@ -1704,6 +1706,248 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     } finally {
       if (prev === undefined) delete g.__NO_EXTERNAL_CDN__;
       else g.__NO_EXTERNAL_CDN__ = prev;
+      setGeocodingFetch(null);
+    }
+  });
+});
+
+// --- Tianditu provider tests ----------------------------------------------
+
+describe("Tianditu provider", () => {
+  const provider = getGeocodingProvider("tianditu");
+  const config: GeocoderConfig = resolveGeocoderConfig({
+    providerId: "tianditu",
+    apiKeys: { tianditu: "tdt-test-key" },
+  });
+
+  it("is registered with expected metadata", () => {
+    assert.equal(provider.id, "tianditu");
+    assert.equal(provider.label, "Tianditu (天地图)");
+    assert.equal(provider.forward, true);
+    assert.equal(provider.reverse, true);
+    assert.equal(provider.supportsBoundsFilter, false);
+    assert.equal(provider.requiresApiKey, true);
+    assert.equal(provider.acceptsApiKey, true);
+    assert.equal(provider.browserCorsRestricted, undefined);
+    assert.equal(provider.defaultForwardEndpoint, "https://api.tianditu.gov.cn/geocoder");
+    assert.equal(provider.defaultReverseEndpoint, "https://api.tianditu.gov.cn/geocoder");
+    assert.equal(
+      geocoderNeedsApiKey(resolveGeocoderConfig({ providerId: "tianditu", apiKeys: {} })),
+      true,
+    );
+  });
+
+  it("builds forward and reverse URLs for both default and root-relative proxy endpoints", () => {
+    const forward = new URL(provider.buildForwardUrl(config, "北京市海淀区莲花池西路28号", {}));
+    assert.equal(forward.origin, "https://api.tianditu.gov.cn");
+    assert.equal(forward.pathname, "/geocoder");
+    assert.deepEqual(JSON.parse(forward.searchParams.get("ds") ?? "{}"), {
+      keyWord: "北京市海淀区莲花池西路28号",
+    });
+    assert.equal(forward.searchParams.get("tk"), "tdt-test-key");
+
+    const reverse = new URL(provider.buildReverseUrl(config, 116.37304, 39.92594, {}));
+    assert.equal(reverse.origin, "https://api.tianditu.gov.cn");
+    assert.equal(reverse.pathname, "/geocoder");
+    assert.equal(reverse.searchParams.get("type"), "geocode");
+    assert.deepEqual(JSON.parse(reverse.searchParams.get("postStr") ?? "{}"), {
+      lon: 116.37304,
+      lat: 39.92594,
+      ver: 1,
+    });
+    assert.equal(reverse.searchParams.get("tk"), "tdt-test-key");
+
+    const proxyConfig = resolveGeocoderConfig({
+      providerId: "tianditu",
+      forwardEndpoint: "/api/tianditu/geocoder",
+      reverseEndpoint: "/api/tianditu/geocoder",
+      apiKeys: { tianditu: "  tdt-key  " },
+    });
+    const proxyForward = provider.buildForwardUrl(proxyConfig, "天安门", {});
+    assert.ok(proxyForward.startsWith("/api/tianditu/geocoder?"));
+    const parsedProxy = new URL(proxyForward, "http://localhost");
+    assert.equal(parsedProxy.searchParams.get("tk"), "tdt-key");
+  });
+
+  it("parses forward results with string or numeric coordinates and handles empty answers", () => {
+    const matches = provider.parseForward({
+      status: "0",
+      msg: "ok",
+      location: {
+        lon: "116.32298",
+        lat: "39.89342",
+        level: "地名地址",
+        score: 100,
+        keyWord: "北京市海淀区莲花池西路28号",
+      },
+    });
+    assert.deepEqual(matches, [
+      {
+        lat: 39.89342,
+        lon: 116.32298,
+        displayName: "北京市海淀区莲花池西路28号",
+        score: 100,
+        attributes: { level: "地名地址" },
+      },
+    ]);
+
+    // Falls back to formatted coordinates rather than substituting match
+    // category `level`, keeping `level` in attributes, and accepts numeric coords.
+    const withoutName = provider.parseForward({
+      status: "0",
+      msg: "ok",
+      location: { lon: 116.39127, lat: 39.90621, level: "兴趣点" },
+    });
+    assert.deepEqual(withoutName, [
+      {
+        lat: 39.90621,
+        lon: 116.39127,
+        displayName: "39.90621, 116.39127",
+        score: null,
+        attributes: { level: "兴趣点" },
+      },
+    ]);
+
+    // Status "101" is Tianditu's "no match" response.
+    assert.deepEqual(provider.parseForward({ status: "101", msg: "无结果" }), []);
+    assert.deepEqual(provider.parseForward(null), []);
+    assert.deepEqual(provider.parseForward([]), []);
+    assert.deepEqual(
+      provider.parseForward({ status: "0", location: { lon: null, lat: null } }),
+      [],
+    );
+    assert.deepEqual(provider.parseForward({ status: "0", location: { lon: 200, lat: 39.9 } }), []);
+  });
+
+  it("parses reverse results and falls back to addressComponent when formatted_address is blank", () => {
+    const result = provider.parseReverse({
+      status: "0",
+      msg: "ok",
+      result: {
+        formatted_address: "北京市西城区西什库大街31号院",
+        location: { lon: 116.37304, lat: 39.92594 },
+        addressComponent: {
+          nation: "中国",
+          province: "北京市",
+          city: "北京市",
+          county: "西城区",
+          town: "",
+          road: "大红罗厂街",
+          poi: "北京市西城区人民政府",
+          poi_distance: 12,
+        },
+      },
+    });
+    assert.ok(result);
+    assert.equal(result.displayName, "北京市西城区西什库大街31号院");
+    assert.equal(result.parts.province, "北京市");
+    assert.equal(result.parts.county, "西城区");
+    assert.equal(result.parts.poi_distance, "12");
+    assert.equal("town" in result.parts, false);
+
+    // Fallback deduplicates repeated municipality names (province === city).
+    const fallback = provider.parseReverse({
+      status: "0",
+      msg: "ok",
+      result: {
+        formatted_address: "  ",
+        addressComponent: {
+          province: "北京市",
+          city: "北京市",
+          county: "东城区",
+          road: "东长安街",
+        },
+      },
+    });
+    assert.equal(fallback?.displayName, "北京市东城区东长安街");
+
+    assert.equal(provider.parseReverse({ status: "101", msg: "无结果" }), null);
+    assert.equal(provider.parseReverse({ status: "0", result: {} }), null);
+  });
+
+  it("raises GeocoderServiceError for auth, quota, and generic service errors", () => {
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "非法Key" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseReverse({ code: 401, msg: "key invalid" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "调用配额超限" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable,
+    );
+    assert.throws(
+      () => provider.parseForward({ msg: "非法Key" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseReverse({ msg: "调用配额超限" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable,
+    );
+    // Quota/rate-limit messages mentioning tk or 密钥 must map to retryable 429, not 401.
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "密钥调用频率超限" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable && !err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "该tk已限流" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable && !err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseForward({ status: "404", msg: "参数错误" }),
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+    );
+    // Generic parameter errors must not be misclassified as auth failures, and
+    // an error message without status/code or payload still raises.
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "invalid parameter: keyWord too long" }),
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+    );
+    assert.throws(
+      () => provider.parseForward({ msg: "参数错误" }),
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+    );
+  });
+
+  it("executes forward and reverse requests end-to-end through geocodeForward/geocodeReverse", async () => {
+    const seen: URL[] = [];
+    setGeocodingFetch((input) => {
+      const url = new URL(String(input));
+      seen.push(url);
+      if (url.searchParams.get("type") === "geocode") {
+        return Promise.resolve(
+          Response.json({
+            status: "0",
+            msg: "ok",
+            result: {
+              formatted_address: "北京市东城区天安门广场",
+              addressComponent: { province: "北京市", county: "东城区" },
+            },
+          }),
+        );
+      }
+      return Promise.resolve(
+        Response.json({
+          status: "0",
+          msg: "ok",
+          location: { lon: "116.39127", lat: "39.90621", keyWord: "天安门", score: 100 },
+        }),
+      );
+    });
+    try {
+      const matches = await geocodeForward("天安门", { config });
+      assert.equal(matches.length, 1);
+      assert.equal(matches[0]?.displayName, "天安门");
+      assert.deepEqual([matches[0]?.lon, matches[0]?.lat], [116.39127, 39.90621]);
+
+      const reverse = await geocodeReverse(116.39127, 39.90621, { config });
+      assert.equal(reverse?.displayName, "北京市东城区天安门广场");
+      assert.equal(seen.length, 2);
+      assert.equal(seen[0]?.searchParams.get("tk"), "tdt-test-key");
+      assert.equal(seen[1]?.searchParams.get("tk"), "tdt-test-key");
+    } finally {
       setGeocodingFetch(null);
     }
   });

@@ -20,7 +20,7 @@ import type { GeocodingLocator } from "./types";
  *
  * Providers: geocoding is dispatched through a small {@link GeocodingProvider}
  * registry so alternatives to Nominatim (ArcGIS World Geocoder, CartoCiudad, Mapbox,
- * Pelias, Google, organization-hosted ArcGIS GeocodeServer locators) can be
+ * Pelias, Google, Tianditu, organization-hosted ArcGIS GeocodeServer locators) can be
  * selected per project. Each provider builds its own request
  * URLs and normalizes its response into a {@link GeocodeMatch} (forward) or a
  * {@link ReverseGeocodeDisplay} (reverse), so the dialog and plugin stay
@@ -84,6 +84,7 @@ export type GeocodingProviderId =
   | "mapricot"
   | "google"
   | "cartociudad"
+  | "tianditu"
   | "none";
 
 /** The provider used when none is configured. */
@@ -554,6 +555,19 @@ function readString(obj: unknown, key: string): string | undefined {
     if (typeof value === "number") return String(value);
   }
   return undefined;
+}
+
+/**
+ * Read a raw coordinate field as a finite number, or null when the field is
+ * absent, blank, or not numeric (`"NaN"` and `"invalid"` included). Guarding
+ * the raw value matters because `Number(null)` is 0, which would turn a
+ * coordinate-less response into a match in the Gulf of Guinea.
+ */
+function finiteCoordinate(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
@@ -1536,23 +1550,10 @@ interface CartoCiudadResult {
   [key: string]: unknown;
 }
 
-/**
- * Read a CartoCiudad `lat`/`lng` field as a finite number, or null when the
- * field is absent, blank, or not numeric (`"NaN"` and `"invalid"` included).
- * Guarding the raw value matters because `Number(null)` is 0, which would turn
- * a coordinate-less response into a match in the Gulf of Guinea.
- */
-function cartociudadCoordinate(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 /** Validated WGS84 position for a result, or null when it carries none. */
 function cartociudadCoords(r: CartoCiudadResult): { lat: number; lon: number } | null {
-  const lat = cartociudadCoordinate(r.lat);
-  const lon = cartociudadCoordinate(r.lng);
+  const lat = finiteCoordinate(r.lat);
+  const lon = finiteCoordinate(r.lng);
   if (lat === null || lon === null) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   return { lat, lon };
@@ -1760,6 +1761,167 @@ const mapricotProvider: GeocodingProvider = {
   },
 };
 
+// --- Tianditu (天地图: China national geocoder, CGCS2000) ------------------
+
+const TIANDITU_GEOCODE_ENDPOINT = "https://api.tianditu.gov.cn/geocoder";
+
+const TIANDITU_AUTH_ERROR_PATTERN =
+  /(?:(?:invalid|missing|illegal|expired)\s*(?:key|tk|token)|(?:key|tk|token)\s*(?:invalid|missing|illegal|expired|不能为空|无效|错误|缺失)|forbidden|unauthori|白名单|无权限|(?:非法|无效|错误|缺失)\s*(?:key|tk|密钥)|密钥\s*(?:非法|无效|错误|缺失|不能为空|过期))/i;
+const TIANDITU_QUOTA_ERROR_PATTERN =
+  /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率|限流)/i;
+
+/**
+ * Detect a Tianditu error embedded in an HTTP 200 body. Tianditu returns
+ * `status: "0"` on success and `status: "101"` when a query has no match.
+ * Any other non-zero `status` (or `code` when `status` is absent, or an error
+ * `msg` without result payload) is raised as a {@link GeocoderServiceError} so
+ * invalid keys, Referer rejections, or quota limits surface as errors rather
+ * than empty results.
+ */
+function tiandituServiceError(data: unknown): GeocoderServiceError | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const obj = data as Record<string, unknown>;
+  const status = readString(obj, "status")?.trim();
+  const code = readString(obj, "code")?.trim();
+  const msg = (readString(obj, "msg") ?? readString(obj, "message"))?.trim();
+
+  if (status === "0") return null;
+
+  const isAuthMsg = Boolean(msg && TIANDITU_AUTH_ERROR_PATTERN.test(msg));
+  const isQuotaMsg = Boolean(msg && TIANDITU_QUOTA_ERROR_PATTERN.test(msg));
+
+  // Status "101" is Tianditu's "no results" answer unless accompanied by an
+  // auth or quota message.
+  if (status === "101" && !isAuthMsg && !isQuotaMsg) return null;
+
+  const hasPayload = "location" in obj || "result" in obj;
+  if (
+    status === undefined &&
+    (code === undefined || code === "0") &&
+    !isAuthMsg &&
+    !isQuotaMsg &&
+    (!msg || /^ok$/i.test(msg) || hasPayload)
+  ) {
+    return null;
+  }
+
+  const rawCode = Number(code ?? status);
+  let mappedCode = Number.isFinite(rawCode) ? rawCode : undefined;
+  if (isQuotaMsg || rawCode === 429) mappedCode = 429;
+  else if (isAuthMsg || rawCode === 401 || rawCode === 403) mappedCode = 401;
+
+  const detail = msg
+    ? `Tianditu geocoder error: ${msg}`
+    : `Tianditu geocoder error (status ${status ?? code})`;
+  return new GeocoderServiceError(detail, mappedCode);
+}
+
+/** Validated CGCS2000 / WGS84 coordinate pair for a Tianditu result, or null. */
+function tiandituCoords(lonValue: unknown, latValue: unknown): { lat: number; lon: number } | null {
+  const lon = finiteCoordinate(lonValue);
+  const lat = finiteCoordinate(latValue);
+  if (lat === null || lon === null) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { lat, lon };
+}
+
+/**
+ * Build a display label for a Tianditu reverse-geocode result, preferring
+ * `formatted_address` and falling back to ordered `addressComponent` parts.
+ */
+function tiandituReverseDisplayName(
+  result: Record<string, unknown>,
+  addressComponent?: Record<string, unknown>,
+): string {
+  const formatted = readString(result, "formatted_address")?.trim();
+  if (formatted) return formatted;
+  if (!addressComponent) return "";
+  const orderedKeys = ["province", "city", "county", "town", "road", "address", "poi"] as const;
+  const segments: string[] = [];
+  for (const key of orderedKeys) {
+    const value = readString(addressComponent, key)?.trim();
+    if (!value) continue;
+    // Municipalities like Beijing repeat "北京市" in both province and city.
+    if (segments.at(-1) === value) continue;
+    segments.push(value);
+  }
+  return segments.join("");
+}
+
+const tiandituProvider: GeocodingProvider = {
+  id: "tianditu",
+  label: "Tianditu (天地图)",
+  forward: true,
+  reverse: true,
+  // Tianditu `/geocoder` has no bounding-box or extent filter parameter.
+  supportsBoundsFilter: false,
+  requiresApiKey: true,
+  acceptsApiKey: true,
+  defaultForwardEndpoint: TIANDITU_GEOCODE_ENDPOINT,
+  defaultReverseEndpoint: TIANDITU_GEOCODE_ENDPOINT,
+  buildForwardUrl: (config, query) =>
+    buildRelativeOrAbsoluteUrl(config.forwardEndpoint, (url) => {
+      url.searchParams.set("ds", JSON.stringify({ keyWord: query }));
+      const key = config.apiKey?.trim();
+      if (key) url.searchParams.set("tk", key);
+    }),
+  parseForward: (data) => {
+    const error = tiandituServiceError(data);
+    if (error) throw error;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+    const location = (data as { location?: unknown }).location;
+    if (!location || typeof location !== "object" || Array.isArray(location)) return [];
+    const loc = location as Record<string, unknown>;
+    const coords = tiandituCoords(loc.lon, loc.lat);
+    if (!coords) return [];
+    const displayName =
+      readString(loc, "keyWord")?.trim() ||
+      readString(loc, "name")?.trim() ||
+      `${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`;
+    const level = readString(loc, "level")?.trim();
+    return [
+      {
+        lat: coords.lat,
+        lon: coords.lon,
+        displayName,
+        score: coerceScore(loc.score as number | string | undefined),
+        ...(level ? { attributes: { level } } : {}),
+      },
+    ];
+  },
+  buildReverseUrl: (config, lon, lat) =>
+    buildRelativeOrAbsoluteUrl(config.reverseEndpoint, (url) => {
+      url.searchParams.set("postStr", JSON.stringify({ lon, lat, ver: 1 }));
+      url.searchParams.set("type", "geocode");
+      const key = config.apiKey?.trim();
+      if (key) url.searchParams.set("tk", key);
+    }),
+  parseReverse: (data) => {
+    const error = tiandituServiceError(data);
+    if (error) throw error;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    const rawResult = (data as { result?: unknown }).result;
+    if (!rawResult || typeof rawResult !== "object" || Array.isArray(rawResult)) return null;
+    const result = rawResult as Record<string, unknown>;
+    const rawComponent = result.addressComponent;
+    const addressComponent =
+      rawComponent && typeof rawComponent === "object" && !Array.isArray(rawComponent)
+        ? (rawComponent as Record<string, unknown>)
+        : undefined;
+    const displayName = tiandituReverseDisplayName(result, addressComponent);
+    if (!displayName) return null;
+    const parts: Record<string, string> = {};
+    if (addressComponent) {
+      for (const [key, value] of Object.entries(addressComponent)) {
+        if (value === null || value === undefined) continue;
+        const text = typeof value === "string" ? value.trim() : String(value);
+        if (text) parts[key] = text;
+      }
+    }
+    return { displayName, parts };
+  },
+};
+
 const noneProvider: GeocodingProvider = {
   id: "none",
   label: "None (offline)",
@@ -1787,6 +1949,7 @@ export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
   mapricotProvider,
   googleProvider,
   cartociudadProvider,
+  tiandituProvider,
   noneProvider,
 ];
 

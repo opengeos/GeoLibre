@@ -81,4 +81,22 @@ describe("installNativeGeocodingFetch", () => {
     });
     assert.equal(requests[0].maxRedirections, undefined);
   });
+
+  it("routes Tianditu requests through the native HTTP client", async () => {
+    const requests = mockNativeHttp(200, {
+      status: "0",
+      msg: "ok",
+      location: { lon: "116.39127", lat: "39.90621", keyWord: "天安门", score: 100 },
+    });
+    await installNativeGeocodingFetch();
+    const matches = await geocodeForward("天安门", {
+      config: resolveGeocoderConfig({
+        providerId: "tianditu",
+        apiKeys: { tianditu: "tdt-native-key" },
+      }),
+    });
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].url.startsWith("https://api.tianditu.gov.cn/geocoder?"));
+    assert.equal(matches[0]?.displayName, "天安门");
+  });
 });
