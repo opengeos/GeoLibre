@@ -103,7 +103,9 @@ function renderPlugins() {
 
 const open = (plugins: ProjectPluginState | null, patch: object = {}) =>
   act(() =>
-    useAppStore.getState().loadProject({ ...createEmptyProject(), plugins, ...patch }, null),
+    useAppStore
+      .getState()
+      .loadProject({ ...createEmptyProject(), plugins: plugins ?? undefined, ...patch }, null),
   );
 
 const boundLayer: GeoLibreLayer = {
