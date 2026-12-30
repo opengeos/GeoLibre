@@ -542,9 +542,10 @@ class AppContext:
                 )
             ).all()
             org_roles = {org_id: role for org_id, role in rows}
-            if "administrator" in org_roles.values():
-                allowed_admin_orgs = org_ids.intersection(
-                    allowed_admin_organization_ids(session, account.id, request)
+            administered = [org_id for org_id, role in org_roles.items() if role == "administrator"]
+            if administered:
+                allowed_admin_orgs = set(
+                    allowed_admin_organization_ids(session, account.id, request, administered)
                 )
         shared_group_ids = {
             share.group_id
