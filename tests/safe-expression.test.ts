@@ -158,6 +158,17 @@ describe("safe expression engine", () => {
     );
   });
 
+  it("refuses pathological nesting and operator chains with a syntax error", () => {
+    const safe = (expression: string) => compileExpression(expression, FIELDS, { engine: "safe" });
+    assert.throws(() => safe("-".repeat(20_000) + "1"), /nests more than 200 levels/);
+    assert.throws(() => safe("(".repeat(5_000) + "1" + ")".repeat(5_000)), /nests more than/);
+    assert.throws(() => safe("1 ? 2 : ".repeat(5_000) + "3"), /nests more than/);
+    assert.throws(() => safe(Array(5_000).fill("1").join(" + ")), /More than 1000 operands/);
+    // Ordinary formulas are nowhere near the limits.
+    assert.equal(safe("(".repeat(50) + "pop" + ")".repeat(50)).evaluate(ROW, 0, null), 1500);
+    assert.equal(safe(Array(500).fill("1").join(" + ")).evaluate(ROW, 0, null), 500);
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);

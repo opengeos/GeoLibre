@@ -236,8 +236,14 @@ const FORBIDDEN_IDENTIFIERS = new Set([
   "arguments",
 ]);
 
+/** Nesting levels (parentheses, unary signs, ternaries) a formula may use. */
+const MAX_DEPTH = 200;
+/** Operands one run of the same-precedence operators may chain. */
+const MAX_CHAIN = 1000;
+
 class Parser {
   private pos = 0;
+  private depth = 0;
   readonly references = new Set<string>();
 
   constructor(
@@ -267,6 +273,23 @@ class Parser {
     }
   }
 
+  /**
+   * Run a recursive parse step one level deeper; both the parser and the
+   * evaluator recurse per level, so the bound keeps a pathological input from
+   * overflowing either stack.
+   */
+  private nest<T>(parse: () => T): T {
+    this.depth += 1;
+    if (this.depth > MAX_DEPTH) {
+      throw new SyntaxError(`Expression nests more than ${MAX_DEPTH} levels deep.`);
+    }
+    try {
+      return parse();
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
   parseExpression(): Node {
     const node = this.parseTernary();
     const token = this.peek();
@@ -277,13 +300,15 @@ class Parser {
   }
 
   private parseTernary(): Node {
-    const test = this.parseNullish();
-    if (!this.isPunct("?")) return test;
-    this.next();
-    const then = this.parseTernary();
-    this.expectPunct(":");
-    const otherwise = this.parseTernary();
-    return { kind: "cond", test, then, otherwise };
+    return this.nest(() => {
+      const test = this.parseNullish();
+      if (!this.isPunct("?")) return test;
+      this.next();
+      const then = this.parseTernary();
+      this.expectPunct(":");
+      const otherwise = this.parseTernary();
+      return { kind: "cond", test, then, otherwise };
+    });
   }
 
   private parseNullish(): Node {
@@ -315,9 +340,14 @@ class Parser {
 
   private parseBinaryLevel(ops: string[], operand: () => Node): Node {
     let left = operand();
+    let operands = 1;
     for (;;) {
       const token = this.peek();
       if (token.type !== "punct" || !ops.includes(token.value)) return left;
+      operands += 1;
+      if (operands > MAX_CHAIN) {
+        throw new SyntaxError(`More than ${MAX_CHAIN} operands in a row at position ${token.pos}.`);
+      }
       this.next();
       left = { kind: "binary", op: token.value, left, right: operand() };
     }
@@ -354,7 +384,7 @@ class Parser {
       (token.value === "-" || token.value === "+" || token.value === "!")
     ) {
       this.next();
-      return { kind: "unary", op: token.value, arg: this.parseUnary() };
+      return this.nest(() => ({ kind: "unary", op: token.value, arg: this.parseUnary() }));
     }
     return this.parsePostfix();
   }
