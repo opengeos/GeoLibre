@@ -544,6 +544,7 @@
     "directoryRestoredNextLaunch": "Saved “{{path}}”. Because this folder was previously removed, plugins inside it will load the next time GeoLibre restarts.",
     "directorySessionOnly": "Authorized “{{path}}” for this session only (persisted folder settings could not be loaded at startup).",
     "errorInstall": "Could not install the plugin.",
+    "errorInstalledNotLoaded": "The plugin “{{id}}” was installed but could not be loaded.",
     "errorUninstall": "Could not uninstall the plugin.",
     "description": "Browse, install, update, and remove external GeoLibre plugins. Plugins are listed in the <registryLink>GeoLibre plugin registry</registryLink>.",
     "policySideloadDisabled": "Plugin sideloading is disabled by deployment policy.",
