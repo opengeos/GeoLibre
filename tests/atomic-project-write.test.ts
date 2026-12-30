@@ -58,7 +58,8 @@ describe("atomic project write", () => {
 
   it("writes Android content URIs directly without trying the command", async () => {
     const { io, invoked, written } = fakeIo(async () => undefined);
-    const uri = "content://com.android.externalstorage.documents/document/primary%3Asample.geolibre";
+    const uri =
+      "content://com.android.externalstorage.documents/document/primary%3Asample.geolibre";
     assert.equal(await writeProjectTextFile(uri, PROJECT, io), "direct");
     assert.equal(invoked.length, 0);
     assert.deepEqual(written, [[uri, PROJECT]]);
