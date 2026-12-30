@@ -97,10 +97,6 @@ export const DEFAULT_NETWORK_POLICY: NetworkPolicy = {
 
 export const NETWORK_MODES: readonly NetworkMode[] = ["online", "strict-offline", "institutional"];
 
-export function isNetworkMode(value: unknown): value is NetworkMode {
-  return typeof value === "string" && (NETWORK_MODES as readonly string[]).includes(value);
-}
-
 /** Schemes that never leave the machine: local protocols and in-page data. */
 const LOCAL_SCHEMES: ReadonlySet<string> = new Set([
   "blob:",
@@ -282,10 +278,6 @@ export function nativeNetworkPolicyPayload(policy: NetworkPolicy): {
 
 export function isStrictOffline(): boolean {
   return currentPolicy.mode === "strict-offline";
-}
-
-export function isInstitutional(): boolean {
-  return currentPolicy.mode === "institutional";
 }
 
 export function subscribeNetworkPolicy(listener: () => void): () => void {

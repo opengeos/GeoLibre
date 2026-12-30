@@ -690,3 +690,50 @@ describe("network policy: desktop process mirror", () => {
     });
   });
 });
+
+describe("network policy: origin matcher edge cases", () => {
+  const STRICT = {
+    mode: "strict-offline",
+    allowedOrigins: ["https://tiles.example.com"],
+    source: "deployment",
+  } as const;
+  const PAGE_URL = "https://app.example.org/";
+
+  it("ignores userinfo and letter case, which never change the socket a request opens", () => {
+    assert.equal(
+      isRequestAllowed(
+        "https://user:secret@tiles.example.com/z/x/y.png",
+        STRICT as never,
+        PAGE_URL,
+      ),
+      true,
+    );
+    assert.equal(
+      isRequestAllowed("HTTPS://TILES.EXAMPLE.COM/z/x/y.png", STRICT as never, PAGE_URL),
+      true,
+    );
+    assert.equal(
+      isRequestAllowed("https://tiles.example.com:443/z/x/y.png", STRICT as never, PAGE_URL),
+      true,
+    );
+  });
+
+  it("fails closed on a trailing-dot host and on a different port", () => {
+    assert.equal(
+      isRequestAllowed("https://tiles.example.com./z/x/y.png", STRICT as never, PAGE_URL),
+      false,
+    );
+    assert.equal(
+      isRequestAllowed("https://tiles.example.com:8443/z/x/y.png", STRICT as never, PAGE_URL),
+      false,
+    );
+    assert.equal(
+      isRequestAllowed(
+        "https://evil.example.com/?u=https://tiles.example.com",
+        STRICT as never,
+        PAGE_URL,
+      ),
+      false,
+    );
+  });
+});

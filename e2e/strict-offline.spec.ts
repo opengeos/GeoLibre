@@ -30,19 +30,12 @@ test.setTimeout(180_000);
 
 test("strict offline mode: zero outbound requests across a session", async ({ page }) => {
   const outbound: string[] = [];
-  const blockedByPolicy: string[] = [];
   await page.route("**/*", (route) => {
     const url = route.request().url();
     if (isLocal(url)) return route.continue();
     outbound.push(url);
     return route.abort("blockedbyclient");
   });
-  // Everything the page itself refuses shows up here (and in Settings ▸ Network).
-  page.on("console", (message) => {
-    if (message.text().includes("Blocked by strict offline mode"))
-      blockedByPolicy.push(message.text());
-  });
-
   await serveDeployment(page, { version: 1, network: { mode: "strict-offline" } });
   await waitForMap(page);
   await waitForMapLoaded(page);

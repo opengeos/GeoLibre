@@ -1,6 +1,6 @@
 import type { JSONValue, Model } from "@strands-agents/sdk";
 import { getDeploymentPolicy, readDeploymentEnv } from "../deployment-env";
-import { applyAiProviderPolicy, registerAssistantAvailabilityProbe } from "../ai-provider-policy";
+import { applyAiProviderPolicy } from "../ai-provider-policy";
 import { isChatGptReady } from "./chatgpt";
 import { reasoningEffortParams, type ReasoningEffort } from "./reasoning-effort";
 import { WEBGPU_LOCAL_MODELS } from "./webgpu-local";
@@ -672,9 +672,6 @@ export function availableProviders(env: RuntimeEnv = readRuntimeEnv()): Assistan
     (provider) => configForProvider(provider, undefined, env) !== null,
   );
 }
-
-// Strict offline keeps the assistant on only while a (local) provider is usable.
-registerAssistantAvailabilityProbe(() => availableProviders().length > 0);
 
 /**
  * Headers the OpenAI SDK attaches to every request that carry no meaning for a

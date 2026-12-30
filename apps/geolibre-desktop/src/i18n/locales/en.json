@@ -4270,7 +4270,6 @@
       "remoteDatasetHosts": "Hosts the local processing server may read remote datasets from",
       "institutionalHint": "Institutional mode: only the public internet is reachable. Addresses on this machine's local network (private, link-local and cloud-metadata ranges, names such as *.local or single-label hosts) are refused unless your deployment lists their origin below. The local processing server stays reachable.",
       "reloadHint": "Turning strict offline mode off takes full effect after the app restarts: the page's content security policy stays tightened until then.",
-      "blockedTitle": "Blocked requests",
       "blockedEmpty": "No request has been blocked in this session.",
       "blockedCount_one": "{{count}} request blocked in this session",
       "blockedCount_other": "{{count}} requests blocked in this session",

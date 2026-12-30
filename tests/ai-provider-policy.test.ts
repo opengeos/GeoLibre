@@ -9,8 +9,6 @@ import {
   endpointOrigin,
   isLocalProviderConfig,
   judgeProviderConfig,
-  localAssistantAvailable,
-  registerAssistantAvailabilityProbe,
   setAiProviderPolicySource,
 } from "../apps/geolibre-desktop/src/lib/ai-provider-policy";
 import {
@@ -271,15 +269,6 @@ describe("local model policy: provider resolution", () => {
       configForProvider("webgpu", undefined, { GEOLIBRE_WEBGPU_AI_ENABLED: "true" })?.provider,
       "webgpu",
     );
-    // The probe the assistant module registered answers the approval context (window-less: built env only).
-    assert.equal(localAssistantAvailable(), availableProviders().length > 0);
-    registerAssistantAvailabilityProbe(() => {
-      throw new Error("boom");
-    });
-    assert.equal(localAssistantAvailable(), false, "a failing probe reads as unavailable");
-    registerAssistantAvailabilityProbe(() => true);
-    assert.equal(localAssistantAvailable(), true);
-    registerAssistantAvailabilityProbe(() => availableProviders().length > 0);
     assert.equal(applyAiProviderPolicy(null), null);
   });
 });

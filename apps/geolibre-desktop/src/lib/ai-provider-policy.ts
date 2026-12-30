@@ -107,22 +107,3 @@ export function applyAiProviderPolicy<
   if (!config) return null;
   return judgeProviderConfig(config, currentAiProviderPolicy()).ok ? config : null;
 }
-
-let availabilityProbe: (() => boolean) | null = null;
-
-/**
- * The assistant module registers a probe answering "is any provider usable
- * right now" (after the policy); callers ask it in strict offline mode, where
- * only a local model keeps the assistant on.
- */
-export function registerAssistantAvailabilityProbe(probe: (() => boolean) | null): void {
-  availabilityProbe = probe;
-}
-
-export function localAssistantAvailable(): boolean {
-  try {
-    return availabilityProbe ? availabilityProbe() : false;
-  } catch {
-    return false;
-  }
-}
