@@ -1767,7 +1767,8 @@ const TIANDITU_GEOCODE_ENDPOINT = "https://api.tianditu.gov.cn/geocoder";
 
 const TIANDITU_AUTH_ERROR_PATTERN =
   /(?:invalid|missing|illegal|expired|denied|forbidden|unauthori|key|token|\btk\b|白名单|非法|无效|密钥|无权限)/i;
-const TIANDITU_QUOTA_ERROR_PATTERN = /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率)/i;
+const TIANDITU_QUOTA_ERROR_PATTERN =
+  /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率)/i;
 
 /**
  * Detect a Tianditu error embedded in an HTTP 200 body. Tianditu returns

@@ -102,7 +102,7 @@ test("Tianditu forward place search and reverse geocoding work end to end", asyn
   expect(typeof postStr.lon).toBe("number");
   expect(typeof postStr.lat).toBe("number");
 
-  await expect(page.locator(".geolibre-reverse-geocode-popup .maplibregl-popup-content")).toContainText(
-    "北京市东城区天安门广场",
-  );
+  await expect(
+    page.locator(".geolibre-reverse-geocode-popup .maplibregl-popup-content"),
+  ).toContainText("北京市东城区天安门广场");
 });

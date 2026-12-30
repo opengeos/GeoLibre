@@ -1807,10 +1807,7 @@ describe("Tianditu provider", () => {
       provider.parseForward({ status: "0", location: { lon: null, lat: null } }),
       [],
     );
-    assert.deepEqual(
-      provider.parseForward({ status: "0", location: { lon: 200, lat: 39.9 } }),
-      [],
-    );
+    assert.deepEqual(provider.parseForward({ status: "0", location: { lon: 200, lat: 39.9 } }), []);
   });
 
   it("parses reverse results and falls back to addressComponent when formatted_address is blank", () => {
@@ -1874,8 +1871,7 @@ describe("Tianditu provider", () => {
     );
     assert.throws(
       () => provider.parseForward({ status: "404", msg: "参数错误" }),
-      (err: unknown) =>
-        err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
     );
   });
 
