@@ -1457,6 +1457,51 @@ describe("PluginManager panel auto-expand on restore", () => {
     assert.equal(collapsed, true, "a restored native right panel must remain collapsed");
   });
 
+  for (const mount of ["at once", "after its code has loaded"]) {
+    it(`lets a plugin restored ${mount} open its right panel from its own button`, async () => {
+      const manager = new PluginManager();
+      let collapsed = true;
+      let button = () => {};
+      let load = () => {};
+      const loaded = new Promise<void>((resolve) => {
+        load = resolve;
+      });
+      const mockApp = {
+        openRightPanel: () => {
+          collapsed = false;
+          return true;
+        },
+        collapseRightPanel: () => {
+          collapsed = true;
+        },
+      } as unknown as GeoLibreAppAPI;
+      const open = (api: GeoLibreAppAPI) => {
+        button = () => api.openRightPanel?.("grid-panel");
+        button();
+      };
+      manager.register(
+        testPlugin({
+          id: "grid",
+          activate: (api) => {
+            if (mount === "at once") return open(api);
+            return loaded.then(() => open(api));
+          },
+        }),
+      );
+      manager.restoreProjectState(
+        { manifestUrls: [], activePluginIds: ["grid"], mapControlPositions: {}, settings: {} },
+        mockApp,
+      );
+      await flushTimers();
+      load();
+      await flushTimers();
+      assert.equal(collapsed, true, "the restore itself must not leave the panel open");
+
+      button();
+      assert.equal(collapsed, false, "a later click must open the panel");
+    });
+  }
+
   it("deactivates an opted-in plugin when its native panel closes", async () => {
     const manager = new PluginManager();
     let registeredPanel = null as RightPanel | null;

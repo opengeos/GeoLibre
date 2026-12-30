@@ -1325,8 +1325,16 @@ export class PluginManager {
         setTimeout(() => collapsible.collapse?.(), 0);
       }, 0);
     };
-    const collapseRestoredRightPanel = (panelId: string): void => {
-      app.collapseRightPanel?.(panelId);
+    // A plugin can keep the app it was restored with and open its panel from its
+    // own button later. Only a panel opened by the restore itself is collapsed.
+    const restored = new Set<string>();
+    const endRestore = (ids: string[]): void => {
+      // As above: after an open that the plugin queued with a setTimeout(0).
+      setTimeout(() => {
+        setTimeout(() => {
+          for (const id of ids) restored.add(id);
+        }, 0);
+      }, 0);
     };
     // The panel of a plugin the user just chose stays open: a restored one waits
     // in the rail instead of taking its place.
@@ -1347,8 +1355,10 @@ export class PluginManager {
             {
               assistantTools,
               onControlAdded: collapseRestoredPanel,
-              onRightPanelOpened: collapseRestoredRightPanel,
-              keepRightPanelInRail: chosenPanelIsOpen,
+              onRightPanelOpened: (panelId) => {
+                if (!restored.has(id)) app.collapseRightPanel?.(panelId);
+              },
+              keepRightPanelInRail: () => !restored.has(id) && chosenPanelIsOpen(),
             },
             restorePass,
           );
@@ -1483,6 +1493,15 @@ export class PluginManager {
       const result = this.watchAsyncActivation(id, activated, app, generation);
       if (result) this.trackActivationResult(id, result);
     }
+
+    const settled: string[] = [];
+    for (const id of this.plugins.keys()) {
+      const pending = this.activationResults.get(id);
+      const end = () => endRestore([id]);
+      if (pending) void pending.then(end, end);
+      else settled.push(id);
+    }
+    endRestore(settled);
 
     if (changed) this.notify();
   }
