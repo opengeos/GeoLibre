@@ -650,7 +650,10 @@ def validate_deployment_policy(
             for key in item:
                 if key not in SIGNING_KEY_KEYS:
                     fail(f"{here}.{key}", "is not a known key")
+            # The desktop reader trims both strings the way JS does.
             key_id = item.get("keyId")
+            if isinstance(key_id, str):
+                key_id = key_id.strip(JS_TRIM_WHITESPACE)
             if not isinstance(key_id, str) or not SIGNING_KEY_ID_PATTERN.fullmatch(key_id):
                 fail(f"{here}.keyId", "must be 1-64 letters, digits, '.', '_' or '-'")
             if key_id in seen:
@@ -659,6 +662,8 @@ def validate_deployment_policy(
             if item.get("alg", "ed25519") != "ed25519":
                 fail(f"{here}.alg", 'must be "ed25519"')
             public_key = item.get("publicKey")
+            if isinstance(public_key, str):
+                public_key = public_key.strip(JS_TRIM_WHITESPACE)
             if not isinstance(public_key, str) or not SIGNING_PUBLIC_KEY_PATTERN.fullmatch(
                 public_key
             ):

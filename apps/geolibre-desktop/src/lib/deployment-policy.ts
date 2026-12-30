@@ -429,6 +429,12 @@ function readSigningKeys(v: unknown, field: string): Result<SigningKeyPolicy[]> 
   for (const [index, item] of v.entries()) {
     const label = `${field}[${index}]`;
     if (!isPlainObject(item)) return err(`'${label}' must be an object`);
+    // The schema closes the object; the Python validators do too.
+    for (const key of Object.keys(item)) {
+      if (key !== "keyId" && key !== "alg" && key !== "publicKey") {
+        return err(`'${label}.${key}' is not a known key`);
+      }
+    }
     const keyId = typeof item.keyId === "string" ? item.keyId.trim() : "";
     if (!SIGNING_KEY_ID.test(keyId)) {
       return err(`'${label}.keyId' must be 1-64 letters, digits, '.', '_' or '-'`);

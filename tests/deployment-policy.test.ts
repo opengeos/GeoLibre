@@ -704,6 +704,8 @@ test("plugins signing keys and signature switches are parsed and validated", (t)
     [{ keyId: "k", publicKey: "not-base64" }],
     [{ keyId: "bad key", publicKey }],
     [{ keyId: "k", alg: "rsa", publicKey }],
+    // Closed object, as in the schema and the Python validators.
+    [{ keyId: "k", publicKey, comment: "rotated 2026" }],
     [
       { keyId: "k", publicKey },
       { keyId: "k", publicKey },

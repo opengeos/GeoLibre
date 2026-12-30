@@ -74,6 +74,52 @@ def test_python_constants_match_schema():
     assert network["remoteDatasetHosts"]["items"]["pattern"] == dp.REMOTE_DATASET_HOST_PATTERN
     assert network["databaseHosts"]["items"]["pattern"] == dp.DATABASE_HOST_PATTERN
     assert tuple(props["ai"]["properties"]["providers"]["items"]["enum"]) == dp.AI_PROVIDER_IDS
+    signing_key = schema["$defs"]["signingKey"]
+    assert tuple(signing_key["properties"]) == dp.SIGNING_KEY_KEYS
+    assert signing_key["additionalProperties"] is False
+    assert signing_key["properties"]["keyId"]["pattern"] == dp.SIGNING_KEY_ID_PATTERN
+    assert signing_key["properties"]["publicKey"]["pattern"] == dp.SIGNING_PUBLIC_KEY_PATTERN
+    plugins = props["plugins"]["properties"]
+    for field in ("registrySigningKeys", "publisherKeys"):
+        assert plugins[field]["items"] == {"$ref": "#/$defs/signingKey"}, field
+        assert plugins[field]["maxItems"] == dp.SIGNING_KEYS_MAX, field
+
+
+PUBLIC_KEY = "A" * 43
+
+
+def test_signing_keys_match_the_desktop_reader():
+    # The desktop trims keyId and publicKey the way JS does; so does this side.
+    doc = {
+        "version": 1,
+        "plugins": {
+            "registrySigningKeys": [{"keyId": " registry-2026 ", "publicKey": f" {PUBLIC_KEY}= "}],
+            "publisherKeys": [{"keyId": "acme", "alg": "ed25519", "publicKey": PUBLIC_KEY}],
+        },
+    }
+    policy = dp.validate_policy(doc, LABEL)
+    assert policy["plugins"]["registrySigningKeys"] == [
+        {"keyId": "registry-2026", "alg": "ed25519", "publicKey": f"{PUBLIC_KEY}="}
+    ]
+    assert policy["plugins"]["publisherKeys"] == [
+        {"keyId": "acme", "alg": "ed25519", "publicKey": PUBLIC_KEY}
+    ]
+    # Closed objects, as in the schema and the desktop reader.
+    for keys, needle in [
+        (
+            [{"keyId": "k", "publicKey": PUBLIC_KEY, "comment": "rotated"}],
+            "comment is not a known key",
+        ),
+        ([{"keyId": "bad key", "publicKey": PUBLIC_KEY}], "keyId must be"),
+        ([{"keyId": "k", "publicKey": "not-base64"}], "publicKey must be"),
+        ([{"keyId": "k", "alg": "rsa", "publicKey": PUBLIC_KEY}], "alg must be"),
+        ([{"keyId": "k", "publicKey": PUBLIC_KEY}] * 2, "keyId is a duplicate"),
+        ([{"keyId": f"k{i}", "publicKey": PUBLIC_KEY} for i in range(33)], "at most 32"),
+    ]:
+        msg = error_of(
+            dp.validate_policy, {"version": 1, "plugins": {"publisherKeys": keys}}, LABEL
+        )
+        assert needle in msg, msg
 
 
 @pytest.mark.parametrize("whitespace", [" ", "\t", "\ufeff", "\u00a0", "\u3000"])
