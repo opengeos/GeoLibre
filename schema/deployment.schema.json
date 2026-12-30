@@ -149,7 +149,7 @@
           "type": "array",
           "maxItems": 32,
           "items": { "$ref": "#/$defs/signingKey" },
-          "description": "Ed25519 public keys trusted to sign the plugin registry document. When any is listed, the registry must come with a valid detached signature at '<registry URL>.sig' or it is rejected (GeoStudio SEC-11)."
+          "description": "Ed25519 public keys trusted to sign the plugin registry document. When any is listed, the registry must come with a valid detached signature at '<registry URL>.sig' or it is rejected."
         },
         "publisherKeys": {
           "type": "array",
