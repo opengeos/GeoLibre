@@ -361,14 +361,19 @@ export function calculateField(
 
   // A declared field type wins over "auto" so a calculation cannot write text
   // into an integer or date column. An explicit output type is what the user
-  // asked for; it is declared on a new field, and on an existing one when it
-  // is a type the data cannot express by itself (integer, date).
+  // asked for; it is declared on a new field, on an existing one when it is
+  // a type the data cannot express by itself (integer, date), and on a field
+  // that already carries a declaration, so the declaration never contradicts
+  // the values just written.
   const declaredType = layer.fieldTypes?.[target];
   const effectiveOutput: CalcOutputType =
     outputType === "auto" && declaredType ? declaredType : outputType;
   const declareType =
     effectiveOutput !== "auto" &&
-    (createField || effectiveOutput === "integer" || effectiveOutput === "date")
+    (createField ||
+      declaredType !== undefined ||
+      effectiveOutput === "integer" ||
+      effectiveOutput === "date")
       ? effectiveOutput
       : null;
   const fieldTypes = declareType

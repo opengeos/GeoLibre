@@ -133,6 +133,20 @@ describe("attribute field types", () => {
     assert.ok(created && "patch" in created);
     assert.deepEqual(created.patch.fieldTypes, { pop: "integer", when: "date" });
     assert.equal(created.patch.geojson?.features[0].properties?.when, "2026-12-27");
+
+    // An explicit output type into a declared column replaces the declaration,
+    // so the next edit is validated against what the column now holds.
+    const asText = calculateField(layer, ["name", "pop"], "pop", false, '"n/a"', "text");
+    assert.ok(asText && "patch" in asText);
+    assert.deepEqual(asText.patch.fieldTypes, { pop: "text" });
+    assert.equal(asText.patch.geojson?.features[0].properties?.pop, "n/a");
+    const asNumber = calculateField(layer, ["name", "pop"], "pop", false, "pop / 2", "number");
+    assert.ok(asNumber && "patch" in asNumber);
+    assert.deepEqual(asNumber.patch.fieldTypes, { pop: "number" });
+    // An undeclared existing column written as text or number stays undeclared.
+    const plain = calculateField(layer, ["name", "pop"], "name", false, "upper(name)", "text");
+    assert.ok(plain && "patch" in plain);
+    assert.ok(!("fieldTypes" in plain.patch));
   });
 
   it("coerces cell drafts by declared type and flags the ones it rejects", () => {
