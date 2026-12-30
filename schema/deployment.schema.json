@@ -287,7 +287,7 @@
             ]
           },
           "uniqueItems": true,
-          "description": "Assistant providers the deployment allows Absent: every configured provider; empty: none, the assistant has nothing to run on. A provider not listed is never resolved, whatever keys the user has."
+          "description": "Assistant providers the deployment allows. Absent: every configured provider; empty: none, the assistant has nothing to run on. A provider not listed is never resolved, whatever keys the user has."
         },
         "endpoints": {
           "type": "array",

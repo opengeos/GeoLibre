@@ -65,11 +65,7 @@ or the default full grant. Docker source validation is strict and fails boot
 before overrides can repair an invalid input file.
 
 ```json
-{
-  "version": 1,
-  "capabilities": ["data:add", "export:data"],
-  "interface": { "enabled": true, "level": "intermediate", "lock": true }
-}
+{"version":1,"capabilities":["data:add","export:data"],"interface":{"enabled":true,"level":"intermediate","lock":true}}
 ```
 
 For capability details and Docker route enforcement, see
@@ -81,14 +77,7 @@ For capability details and Docker route enforcement, see
 ```json
 {
   "version": 1,
-  "capabilities": [
-    "project:edit",
-    "data:add",
-    "processing:run",
-    "export:data",
-    "plugins:install",
-    "settings:manage"
-  ],
+  "capabilities": ["project:edit", "data:add", "processing:run", "export:data", "plugins:install", "settings:manage"],
   "interface": {
     "enabled": true,
     "level": "intermediate",
@@ -114,12 +103,7 @@ For capability details and Docker route enforcement, see
         "name": "City WMS",
         "kind": "wms",
         "category": "Municipal",
-        "fields": {
-          "url": "https://maps.example.com/wms",
-          "version": "1.3.0",
-          "opacity": 0.8,
-          "transparent": true
-        }
+        "fields": { "url": "https://maps.example.com/wms", "version": "1.3.0", "opacity": 0.8, "transparent": true }
       }
     ]
   },
@@ -147,9 +131,9 @@ means "not specified": the next source in the precedence chain applies.
 
 ### Top level
 
-| Field     | Type | Meaning                                                              |
-| --------- | ---- | -------------------------------------------------------------------- |
-| `version` | `1`  | Policy format version. Documents with any other version are ignored. |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | `1` | Policy format version. Documents with any other version are ignored. |
 
 ### `capabilities`
 
@@ -160,69 +144,69 @@ An array of the capability names from
 
 ### `interface`
 
-| Field                                                                  | Type                                       | Meaning                                                |
-| ---------------------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------ |
-| `enabled`                                                              | boolean                                    | Whether UI profile filtering is active (default true). |
-| `level`                                                                | `beginner` \| `intermediate` \| `advanced` | Experience-level preset that seeds the hidden lists.   |
-| `lock`                                                                 | boolean                                    | Prevent users changing the profile in Settings.        |
-| `hiddenDataSources`, `hiddenPlugins`, `hiddenMenus`, `hiddenMenuItems` | string[]                                   | Explicit hidden ids, overriding the preset.            |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | boolean | Whether UI profile filtering is active (default true). |
+| `level` | `beginner` \| `intermediate` \| `advanced` | Experience-level preset that seeds the hidden lists. |
+| `lock` | boolean | Prevent users changing the profile in Settings. |
+| `hiddenDataSources`, `hiddenPlugins`, `hiddenMenus`, `hiddenMenuItems` | string[] | Explicit hidden ids, overriding the preset. |
 
 ### `plugins`
 
-| Field              | Type                          | Meaning                                                                                                                        |
-| ------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `registryUrl`      | string                        | Plugin marketplace registry URL, absolute or relative to the app.                                                              |
-| `allowed`          | string[]                      | External plugin ids allowed to load. Omit for any; `[]` for none.                                                              |
-| `blocked`          | string[]                      | External plugin ids never loaded.                                                                                              |
-| `disabledBuiltins` | string[]                      | Built-in plugin ids disabled by policy (inactive on startup and project restore, prevented from activating or loading lazily). |
-| `sideload`         | boolean                       | Allow installing from a manifest URL, zip, directory or project file (default true).                                           |
-| `defaultActive`    | string[]                      | Plugin ids active in a fresh project.                                                                                          |
-| `openPanel`        | string                        | Panel id to open automatically on startup in a fresh project.                                                                  |
-| `fileAccess`       | object (plugin id → string[]) | Literal absolute file paths each plugin may read; honoured only from a machine-wide policy file.                               |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `registryUrl` | string | Plugin marketplace registry URL, absolute or relative to the app. |
+| `allowed` | string[] | External plugin ids allowed to load. Omit for any; `[]` for none. |
+| `blocked` | string[] | External plugin ids never loaded. |
+| `disabledBuiltins` | string[] | Built-in plugin ids disabled by policy (inactive on startup and project restore, prevented from activating or loading lazily). |
+| `sideload` | boolean | Allow installing from a manifest URL, zip, directory or project file (default true). |
+| `defaultActive` | string[] | Plugin ids active in a fresh project. |
+| `openPanel` | string | Panel id to open automatically on startup in a fresh project. |
+| `fileAccess` | object (plugin id → string[]) | Literal absolute file paths each plugin may read; honoured only from a machine-wide policy file. |
 
 ### `services`
 
-| Field      | Type     | Meaning                                                                                                                                                               |
-| ---------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `builtins` | boolean  | `false` hides the built-in starter services.                                                                                                                          |
-| `catalog`  | object[] | Curated entries: `id`, `name`, `kind` (`wms`, `wfs`, `wmts`, `xyz`, `arcgis`, `csw`), optional `category`, and non-empty `fields` (string, number or boolean values). |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `builtins` | boolean | `false` hides the built-in starter services. |
+| `catalog` | object[] | Curated entries: `id`, `name`, `kind` (`wms`, `wfs`, `wmts`, `xyz`, `arcgis`, `csw`), optional `category`, and non-empty `fields` (string, number or boolean values). |
 
 ### `basemaps`
 
-| Field           | Type    | Meaning                                                                                                                                                                                                            |
-| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `regional`      | boolean | `false` disables the regional basemaps (Amap and Tencent), whose tiles are served from mainland China. Default true.                                                                                               |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `regional` | boolean | `false` disables the regional basemaps (Amap and Tencent), whose tiles are served from mainland China. Default true. |
 | `keylessGoogle` | boolean | `false` removes the undocumented keyless Google tile fallback from the Basemaps panel: Google entries then work only through the Map Tiles API with the user's own key, and prompt for it otherwise. Default true. |
-| `unreviewed`    | boolean | `false` hides Basemaps-panel entries whose catalog policy status (`packages/plugins/src/plugins/basemap-policy-overlay.json`) is not `approved`. Default true.                                                     |
+| `unreviewed` | boolean | `false` hides Basemaps-panel entries whose catalog policy status (`packages/plugins/src/plugins/basemap-policy-overlay.json`) is not `approved`. Default true. |
 
 ### `sharing`
 
-| Field          | Type     | Meaning                                                                                                                       |
-| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `shareUrl`     | string   | Projects server URL (`https://…`; plain `http://` only on `localhost`/`127.0.0.1`), or `off` to remove Share and the Gallery. |
-| `collabUrl`    | string   | Live collaboration relay (`wss://…`; plain `ws://` only on loopback).                                                         |
-| `embedOrigins` | string[] | Origins allowed to drive a framed app (`https://host`), or `*` for any.                                                       |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `shareUrl` | string | Projects server URL (`https://…`; plain `http://` only on `localhost`/`127.0.0.1`), or `off` to remove Share and the Gallery. |
+| `collabUrl` | string | Live collaboration relay (`wss://…`; plain `ws://` only on loopback). |
+| `embedOrigins` | string[] | Origins allowed to drive a framed app (`https://host`), or `*` for any. |
 
 ### `geolens`
 
-| Field | Type   | Meaning                                                                                                           |
-| ----- | ------ | ----------------------------------------------------------------------------------------------------------------- |
+| Field | Type | Meaning |
+| --- | --- | --- |
 | `url` | string | Default GeoLens server (`https://…`; plain `http://` only on loopback in the container), `same-origin`, or `off`. |
 
 ### `osm`
 
-| Field         | Type   | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Field | Type | Meaning |
+| --- | --- | --- |
 | `overpassUrl` | string | Overpass API interpreter URL for the OSM downloader and the OSM-backed God's Eye View feeds, such as `https://overpass.example.com/api/interpreter`: `https://` on a DNS name or IPv4 address, no credentials, query, or fragment. Unset uses the public relay `https://tiles.geolibre.app/overpass`. Set it to keep area-of-interest queries on an instance you run or trust. The viewer's browser calls it directly, so it must be reachable from every viewer and send CORS headers (`Access-Control-Allow-Origin` for the GeoLibre origin, on error responses too), or be served on the GeoLibre origin. Plain `http://` is accepted only on loopback (`localhost`, `127.0.0.1`, `[::1]`), which means the viewer's own machine. Only the desktop app can reach such an endpoint: the container is the enforcement point and rejects plain `http://` at boot, and on a web build served by any other host the client parser still accepts it, but the page's CSP (`connect-src` allows `https:` only) blocks the request. Unlike the public relay, a configured endpoint never falls back to `api.openstreetmap.org`, and an invalid value (which also drops the `osm` section) disables OSM downloads instead of using the public relay. |
 
 ### `ai`
 
-| Field       | Type     | Meaning                                                                                                                                                                                                                                                                                                                                            |
-| ----------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`   | boolean  | Expose the same-origin AI assistant route (default false).                                                                                                                                                                                                                                                                                         |
-| `model`     | string   | Default assistant model id.                                                                                                                                                                                                                                                                                                                        |
-| `providers` | string[] | Assistant providers the deployment allows (`google`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `vercel`, `trustedrouter`, `ollama`, `webgpu`, `bedrock`, `custom`). Absent: every configured provider; empty: none. A provider not listed is never resolved, whatever keys the user has (GeoStudio, `docs/geostudio/LOCAL_MODEL_POLICY.md`). |
-| `endpoints` | string[] | Origins (`scheme://host[:port]`, no path) an `ollama` or `custom` endpoint must be served from. Absent: any; empty: no endpoint provider. Strict-offline mode uses loopback endpoints only, whatever is listed.                                                                                                                                    |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `enabled` | boolean | Expose the same-origin AI assistant route (default false). |
+| `model` | string | Default assistant model id. |
+| `providers` | string[] | Assistant providers the deployment allows (`google`, `anthropic`, `openai`, `chatgpt`, `openrouter`, `vercel`, `trustedrouter`, `ollama`, `webgpu`, `bedrock`, `custom`). Absent: every configured provider; empty: none. A provider not listed is never resolved, whatever keys the user has. |
+| `endpoints` | string[] | Origins (`scheme://host[:port]`, no path) an `ollama` or `custom` endpoint must be served from. Absent: any; empty: no endpoint provider. Strict-offline mode uses loopback endpoints only, whatever is listed. |
 
 ### `network`
 
@@ -232,19 +216,19 @@ webview (`fetch`, XHR, WebSocket, EventSource, beacons and a runtime CSP),
 MapLibre's request transform, the desktop's native HTTP commands, the service
 worker and the sidecar (`GEOLIBRE_NETWORK_MODE`, `GEOLIBRE_REMOTE_DATASET_HOSTS`).
 
-| Field                | Type                                                  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`               | `"online"` \| `"strict-offline"` \| `"institutional"` | `strict-offline` refuses every request that is not same-origin, loopback (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, which covers the processing sidecar and Tauri's custom protocols) or listed in `allowedOrigins`. `institutional` allows the public internet only: private, link-local, carrier-grade NAT and cloud-metadata addresses, `*.local`/`*.internal`-style names and single-label names are refused unless their origin is in `allowedOrigins`; the sidecar additionally refuses any host that resolves to a non-public address. Enforced in the webview (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, plus a runtime CSP for element loads in strict mode), in MapLibre's request transform, in the desktop's native HTTP commands, in the service worker and in the sidecar (`GEOLIBRE_NETWORK_MODE`). Unset leaves the choice to the user (who can only choose strict offline). |
-| `allowedOrigins`     | string[]                                              | Origins (`https://host[:port]`, no path, no wildcard) still reachable in strict-offline mode, and local-network origins still reachable in institutional mode, such as an institutional tile or WFS server.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `remoteDatasetHosts` | string[]                                              | Hosts the processing sidecar may read remote datasets (`/vsicurl/`, `/vsis3/`, `https://`, `s3://` …) from: `host`, `host:port`, `*.suffix` (subdomains only) or `*` for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled. Passed to the sidecar as `GEOLIBRE_REMOTE_DATASET_HOSTS`; a value already in the sidecar's environment wins.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `databaseHosts`      | string[]                                              | Database servers the processing sidecar may open editable PostGIS and SQL Server connections to: `host`, `host:port`, `[ipv6]:port`, or `*` alone for any host (no `*.suffix`; `*` cannot be mixed with hosts). Passed to the sidecar as both `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. Absent: the build default (desktop `*`, container whatever the operator set). Empty list: database connections disabled. A value already in the sidecar's environment wins. See `docs/geostudio/POSTGIS_EDITING.md`.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `mode` | `"online"` \| `"strict-offline"` \| `"institutional"` | `strict-offline` refuses every request that is not same-origin, loopback (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, which covers the processing sidecar and Tauri's custom protocols) or listed in `allowedOrigins`. `institutional` allows the public internet only: private, link-local, carrier-grade NAT and cloud-metadata addresses, `*.local`/`*.internal`-style names and single-label names are refused unless their origin is in `allowedOrigins`; the sidecar additionally refuses any host that resolves to a non-public address. Enforced in the webview (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, plus a runtime CSP for element loads in strict mode), in MapLibre's request transform, in the desktop's native HTTP commands, in the service worker and in the sidecar (`GEOLIBRE_NETWORK_MODE`). Unset leaves the choice to the user (who can only choose strict offline). |
+| `allowedOrigins` | string[] | Origins (`https://host[:port]`, no path, no wildcard) still reachable in strict-offline mode, and local-network origins still reachable in institutional mode, such as an institutional tile or WFS server. |
+| `remoteDatasetHosts` | string[] | Hosts the processing sidecar may read remote datasets (`/vsicurl/`, `/vsis3/`, `https://`, `s3://` …) from: `host`, `host:port`, `*.suffix` (subdomains only) or `*` for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled. Passed to the sidecar as `GEOLIBRE_REMOTE_DATASET_HOSTS`; a value already in the sidecar's environment wins. |
+| `databaseHosts` | string[] | Database servers the processing sidecar may open editable PostGIS and SQL Server connections to: `host`, `host:port`, `[ipv6]:port`, or `*` alone for any host (no `*.suffix`; `*` cannot be mixed with hosts). Passed to the sidecar as both `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. Absent: the build default (desktop `*`, container whatever the operator set). Empty list: database connections disabled. A value already in the sidecar's environment wins. |
 
 ### `branding`
 
-| Field     | Type    | Meaning                                                       |
-| --------- | ------- | ------------------------------------------------------------- |
-| `appName` | string  | App name in the toolbar and tab title, at most 60 characters. |
-| `welcome` | boolean | `false` skips the first-launch welcome wizard.                |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `appName` | string | App name in the toolbar and tab title, at most 60 characters. |
+| `welcome` | boolean | `false` skips the first-launch welcome wizard. |
 
 ## Omitted versus empty
 
@@ -520,11 +504,11 @@ Otherwise, place `deployment.json` in Tauri's `<app_config_dir>` (see
 [UI Profiles](ui-profiles.md) for the legacy profile locations). For the
 standard `org.geolibre.desktop` application identifier, the paths are:
 
-| OS      | Policy path                                                                                                                                  |
-| ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux   | `$XDG_CONFIG_HOME/org.geolibre.desktop/deployment.json`, or `~/.config/org.geolibre.desktop/deployment.json` when `XDG_CONFIG_HOME` is unset |
-| macOS   | `~/Library/Application Support/org.geolibre.desktop/deployment.json`                                                                         |
-| Windows | `%APPDATA%\org.geolibre.desktop\deployment.json` (normally `C:\Users\<user>\AppData\Roaming\org.geolibre.desktop\deployment.json`)           |
+| OS | Policy path |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/org.geolibre.desktop/deployment.json`, or `~/.config/org.geolibre.desktop/deployment.json` when `XDG_CONFIG_HOME` is unset |
+| macOS | `~/Library/Application Support/org.geolibre.desktop/deployment.json` |
+| Windows | `%APPDATA%\org.geolibre.desktop\deployment.json` (normally `C:\Users\<user>\AppData\Roaming\org.geolibre.desktop\deployment.json`) |
 
 These follow Tauri's [app config directory](https://v2.tauri.app/reference/javascript/api/namespacepath/#appconfigdir).
 Sandboxed installations may resolve the directory inside their sandbox;
@@ -577,20 +561,20 @@ docker run --rm -p 8080:80 \
 Configuration changes take effect on the next container start; they do not
 require rebuilding the image.
 
-| Variable                                | Policy field                                                          |
-| --------------------------------------- | --------------------------------------------------------------------- |
-| `GEOLIBRE_CAPABILITIES`                 | `capabilities`: comma-separated names, or `none` for no grants        |
-| `GEOLIBRE_SERVICES_FILE`                | `services.catalog`                                                    |
-| `GEOLIBRE_BUILTIN_SERVICES=off`         | `services.builtins: false`                                            |
-| `GEOLIBRE_LAYER_LIBRARY_URL`            | `layerLibrary.url`                                                    |
-| `GEOLIBRE_DISABLE_REGIONAL_BASEMAPS`    | `basemaps.regional`: `1`/`true` sets `false`, `0`/`false` sets `true` |
-| `GEOLIBRE_SHARE_URL`                    | `sharing.shareUrl`                                                    |
-| `GEOLIBRE_COLLAB_URL`                   | `sharing.collabUrl`                                                   |
-| `GEOLIBRE_EMBED_ORIGINS`                | `sharing.embedOrigins`                                                |
-| `GEOLIBRE_GEOLENS_URL`                  | `geolens.url`                                                         |
-| `GEOLIBRE_OVERPASS_URL`                 | `osm.overpassUrl`                                                     |
-| `GEOLIBRE_APP_NAME`                     | `branding.appName`: whitespace collapsed, cut to 60 characters        |
-| `GEOLIBRE_AI_URL` / `GEOLIBRE_AI_MODEL` | `ai.enabled: true` / `ai.model`                                       |
+| Variable | Policy field |
+| --- | --- |
+| `GEOLIBRE_CAPABILITIES` | `capabilities`: comma-separated names, or `none` for no grants |
+| `GEOLIBRE_SERVICES_FILE` | `services.catalog` |
+| `GEOLIBRE_BUILTIN_SERVICES=off` | `services.builtins: false` |
+| `GEOLIBRE_LAYER_LIBRARY_URL` | `layerLibrary.url` |
+| `GEOLIBRE_DISABLE_REGIONAL_BASEMAPS` | `basemaps.regional`: `1`/`true` sets `false`, `0`/`false` sets `true` |
+| `GEOLIBRE_SHARE_URL` | `sharing.shareUrl` |
+| `GEOLIBRE_COLLAB_URL` | `sharing.collabUrl` |
+| `GEOLIBRE_EMBED_ORIGINS` | `sharing.embedOrigins` |
+| `GEOLIBRE_GEOLENS_URL` | `geolens.url` |
+| `GEOLIBRE_OVERPASS_URL` | `osm.overpassUrl` |
+| `GEOLIBRE_APP_NAME` | `branding.appName`: whitespace collapsed, cut to 60 characters |
+| `GEOLIBRE_AI_URL` / `GEOLIBRE_AI_MODEL` | `ai.enabled: true` / `ai.model` |
 
 The boot log has one `Deployment policy: <path> from <VAR> = <value>` line per
 override. Tokens never appear in it, and a query string or fragment on a URL is
@@ -607,14 +591,14 @@ generation time. The generated policy is what nginx enforces; build-time client
 grants alone do not configure nginx.
 
 !!! warning "Public file, no secrets"
-`deployment.json` is served to every browser. Never put secrets in it. The
-AI proxy URL and token, the sidecar token, trusted proxies, Basic Auth and
-CSP stay in server environment variables and files.
+    `deployment.json` is served to every browser. Never put secrets in it. The
+    AI proxy URL and token, the sidecar token, trusted proxies, Basic Auth and
+    CSP stay in server environment variables and files.
 
 !!! warning "Client hiding is not enforcement"
-Hiding or removing an interface element does not stop someone with browser
-devtools. Nginx enforcement applies only to the bundled Docker routes; it
-does not restrict desktop processing, browser WASM, separately exposed
-sidecars, or plugin execution. See
-[Deployment Capabilities](deployment-capabilities.md) and
-[Self-Hosting](self-hosting.md#container-policy-enforcement).
+    Hiding or removing an interface element does not stop someone with browser
+    devtools. Nginx enforcement applies only to the bundled Docker routes; it
+    does not restrict desktop processing, browser WASM, separately exposed
+    sidecars, or plugin execution. See
+    [Deployment Capabilities](deployment-capabilities.md) and
+    [Self-Hosting](self-hosting.md#container-policy-enforcement).
