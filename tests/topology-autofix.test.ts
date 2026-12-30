@@ -221,9 +221,9 @@ describe("resolvePolygonOverlaps", () => {
     assert.equal(total, 12); // the union of the three: 4x3
   });
 
-  it("clips every neighbour in a layer larger than one index node", () => {
-    // 12 x 12 squares of side 1.5, one unit apart: each overlaps all its neighbours.
-    const size = 12;
+  it("clips every neighbour in a layer large enough to use the index", () => {
+    // 24 x 24 squares of side 1.5, one unit apart: each overlaps all its neighbours.
+    const size = 24;
     const squares = Array.from({ length: size * size }, (_, i) => {
       const [x, y] = [i % size, Math.floor(i / size)];
       return rect(x, y, x + 1.5, y + 1.5, { name: `${x},${y}` });
@@ -239,7 +239,7 @@ describe("resolvePolygonOverlaps", () => {
     assert.equal(planarArea(byName(collection, "5,0")), 1.5);
     assert.equal(planarArea(byName(collection, "0,5")), 1.5);
     const total = collection.features.reduce((sum, f) => sum + planarArea(f), 0);
-    assert.ok(Math.abs(total - 12.5 ** 2) < 1e-9);
+    assert.ok(Math.abs(total - 24.5 ** 2) < 1e-9);
   });
 
   it("removes a polygon fully covered by a higher-priority one", () => {

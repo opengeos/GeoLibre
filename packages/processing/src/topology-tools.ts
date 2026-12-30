@@ -732,6 +732,9 @@ function compareValues(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b));
 }
 
+/** Up to this many claimed polygons, the overlap fix scans them instead of searching the tree. */
+const CLAIM_SCAN_LIMIT = 500;
+
 /**
  * Resolve overlaps in a polygon layer: every area covered by more than one
  * polygon is kept by exactly one of them, chosen by `rule`, and cut out of the
@@ -797,16 +800,21 @@ export function resolvePolygonOverlaps(
   const tree = new StaticRTree(order.length);
   order.forEach(({ box }, rank) => tree.add(box[0], box[1], box[2], box[3], rank));
   tree.finish();
-  /** What each polygon already handled keeps, by rank; null when nothing is left of it. */
-  const claimed: ({ geometry: Polygon | MultiPolygon; box: BBox } | null)[] = [];
+  type Claim = { geometry: Polygon | MultiPolygon; box: BBox };
+  /** What is left of the polygons already handled, in rank order. */
+  const claimed: Claim[] = [];
+  const claimedByRank = new Map<number, Claim>();
   const output = new Map<number, Feature | null>();
   let modified = 0;
   let removed = 0;
   for (const [rank, entry] of order.entries()) {
-    const blockers = tree
-      .search(...entry.box, true)
-      .flatMap((id) => claimed[id] ?? [])
-      .filter((c) => bboxesIntersect(c.box, entry.box));
+    // The tree also returns polygons that are gone or not handled yet, so a
+    // short list of claims is quicker to scan, as with a stack of duplicates.
+    const candidates =
+      claimed.length <= CLAIM_SCAN_LIMIT
+        ? claimed
+        : tree.search(...entry.box, true).flatMap((id) => claimedByRank.get(id) ?? []);
+    const blockers = candidates.filter((c) => bboxesIntersect(c.box, entry.box));
     let geometry: Polygon | MultiPolygon | null = entry.feature.geometry;
     if (blockers.length > 0) {
       const result = difference(
@@ -837,11 +845,12 @@ export function resolvePolygonOverlaps(
     if (!geometry || !isUsableGeometry(geometry)) {
       removed += 1;
       output.set(entry.index, null);
-      claimed[rank] = null;
       continue;
     }
     output.set(entry.index, { ...entry.feature, geometry });
-    claimed[rank] = { geometry, box: geometryBBox(geometry) };
+    const claim: Claim = { geometry, box: geometryBBox(geometry) };
+    claimed.push(claim);
+    claimedByRank.set(rank, claim);
   }
 
   const features: Feature[] = [];
