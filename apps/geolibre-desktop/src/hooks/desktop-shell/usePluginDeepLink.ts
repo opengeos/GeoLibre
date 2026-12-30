@@ -124,7 +124,9 @@ function reportActivationFailure(id: string, error: unknown): void {
 
 /**
  * Accepts the update the prompt showed, as Update does in Manage Plugins, then
- * opens the plugin. A failure is shown: the prompt is already closed.
+ * opens the plugin. A failed update or an activation that throws is shown, since
+ * the prompt is already closed; a refused activation is only logged, as it is for
+ * any other plugin in the link.
  *
  * @param entry - The registry entry of the plugin.
  * @param installedUrl - Its manifest URL as the settings spell it.
