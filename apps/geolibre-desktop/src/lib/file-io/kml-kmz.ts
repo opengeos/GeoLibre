@@ -108,8 +108,11 @@ function kmlTimeFromProperty(value: unknown): KmlTimeBounds | null {
   };
 }
 
+/** The key that {@link kmlSourceEntries} gives the untimed placemarks outside any Folder. */
+const KML_UNGROUPED_ENTRY = 'kml:[""]';
+
 /**
- * Give each layer of a multi-layer file a key that a reopened project can find
+ * Give each layer of a file a key that a reopened project can find
  * it by: its Folder path, and its name for a placemark. Where those repeat, its
  * `id` in the file is added. Where that is missing or repeats too, its time is
  * added, and then a count.
@@ -119,7 +122,6 @@ function kmlSourceEntries(
   perPlacemark: boolean,
 ): Map<KmlPlacemarkBucket, string> {
   const keys = new Map<KmlPlacemarkBucket, string>();
-  if (buckets.length < 2) return keys;
   const seen = new Map<string, number>();
   const count = (key: string) => {
     const times = (seen.get(key) ?? 0) + 1;
@@ -184,7 +186,9 @@ export function splitKmlFolderLayers(
       Array.isArray(feature.properties?.[KML_FOLDER_PATH_PROPERTY]) ||
       feature.properties?.[KML_TIME_PROPERTY] != null,
   );
-  if (!hasImportMetadata) return [{ data: collection, path }];
+  if (!hasImportMetadata) {
+    return [{ data: collection, path, sourceEntry: KML_UNGROUPED_ENTRY, onlyEntry: true }];
+  }
 
   const entries: KmlPlacemarkEntry[] = collection.features.map(({ id, ...feature }, index) => {
     const properties = { ...(feature.properties ?? {}) };
@@ -303,7 +307,9 @@ export function splitKmlFolderLayers(
   // Store insertion is top-first, so feed layers in reverse document order to
   // keep their visible layer/group order aligned with Google Earth. The
   // ungrouped placemarks are added first so they settle below the folders.
-  return sequenceTimeFrames([...ungroupedLayers.reverse(), ...folderLayers.reverse()]);
+  const layers = [...ungroupedLayers.reverse(), ...folderLayers.reverse()];
+  if (layers.length === 1) layers[0]!.onlyEntry = true;
+  return sequenceTimeFrames(layers);
 }
 
 /**

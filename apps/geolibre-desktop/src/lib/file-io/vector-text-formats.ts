@@ -102,7 +102,8 @@ export function parseGpxTextLayers(text: string, path: string): LoadedVectorLaye
       data: layer.data,
       name: `${baseName} ${layer.label}`,
       path,
-      ...(length > 1 ? { sourceEntry: layer.sourceEntry } : {}),
+      sourceEntry: layer.sourceEntry,
+      ...(length === 1 ? { onlyEntry: true } : {}),
     }));
 }
 

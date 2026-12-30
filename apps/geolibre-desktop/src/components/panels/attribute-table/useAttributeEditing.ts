@@ -276,7 +276,7 @@ export function useAttributeEditing({
       // resulting collisions) only when a file was actually written; a null
       // path means the user cancelled the save dialog.
       if (savedPath !== null && format === "shapefile") {
-        const warnings = shapefileFieldWarnings(exportGeojson);
+        const warnings = shapefileFieldWarnings(exportGeojson, t);
         setExportWarning(warnings.length > 0 ? warnings.join(" ") : null);
       }
     } catch (error) {

@@ -199,18 +199,29 @@ export async function readLocalVectorFeatures(
   ).filter(isLoadedVectorLayer);
   if (loaded.length === 0) return null;
   const features = new Map<string, FeatureCollection>();
+  const guessed: string[] = [];
   for (const layer of layers) {
-    // One layer per file is the common case; for a multi-layer file match the
-    // entry the layer came from, then fall back to the first one of its name,
-    // then to the first one.
+    // Match the entry the layer came from, then fall back to the first one of
+    // its name, then to the first one: without features, the layer would go.
     const match = findLoadedEntry(loaded, layer);
-    if (!match && loaded.length > 1) {
+    if (!match) {
+      guessed.push(layer.name);
       console.warn(
         `[GeoLibre] Could not match layer "${layer.name}" to one layer in "${path}"; using the first of that name, or else the first. (Editing the file or renaming its layers can break this match.)`,
       );
     }
     const guess = loaded.find((entry) => entry.name === layer.name) ?? loaded[0];
     features.set(layer.id, (match ?? guess).data);
+  }
+  if (guessed.length > 0) {
+    notify.warning(
+      i18next.t("notifications.localLayersGuessed", {
+        count: guessed.length,
+        layers: guessed.join(", "),
+        path,
+      }),
+      { durationMs: null, dedupeKey: `local-layers-guessed:${path}` },
+    );
   }
   return features;
 }

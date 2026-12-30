@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
+import i18next from "i18next";
+import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 import type { FeatureCollection, Geometry } from "geojson";
 
 // vector-export.ts statically pulls in tauri-io -> shpjs, whose bundle reads the
 // browser `self` global at module-eval time; shim it before the dynamic import.
 (globalThis as { self?: unknown }).self ??= globalThis;
 
-type ShapefileFieldWarnings = (geojson: FeatureCollection<Geometry | null>) => string[];
-let shapefileFieldWarnings: ShapefileFieldWarnings;
+const i18n = i18next.createInstance();
+let shapefileFieldWarnings: (geojson: FeatureCollection<Geometry | null>) => string[];
 
 function fc(properties: Record<string, unknown>[]): FeatureCollection {
   return {
@@ -22,7 +24,13 @@ function fc(properties: Record<string, unknown>[]): FeatureCollection {
 
 describe("shapefileFieldWarnings", () => {
   before(async () => {
-    ({ shapefileFieldWarnings } = await import("../apps/geolibre-desktop/src/lib/vector-export"));
+    await i18n.init({
+      lng: "en",
+      resources: { en: { translation: en } },
+      interpolation: { escapeValue: false },
+    });
+    const vectorExport = await import("../apps/geolibre-desktop/src/lib/vector-export");
+    shapefileFieldWarnings = (geojson) => vectorExport.shapefileFieldWarnings(geojson, i18n.t);
   });
 
   it("returns no warnings when every field name is Shapefile-safe", () => {
@@ -64,7 +72,7 @@ describe("shapefileFieldWarnings", () => {
     );
     assert.deepEqual(warnings, [
       "Shapefile field names are ASCII only, so these are renamed: " +
-        "порода → field1, состояние_дерева → field2, größe → gr__e",
+        "порода → field1, состояние_дерева → field2, größe → gr__e.",
     ]);
   });
 
@@ -90,7 +98,10 @@ describe("shapefileFieldWarnings", () => {
         },
       ],
     });
-    assert.ok(warnings.some((w) => /without geometry/.test(w)));
+    assert.deepEqual(warnings, [
+      "1 feature will be written without geometry: this Shapefile holds points, " +
+        "and it cannot mix geometry types.",
+    ]);
   });
 
   it("does not warn about null geometries in a single-family layer", () => {
@@ -106,5 +117,20 @@ describe("shapefileFieldWarnings", () => {
       ],
     });
     assert.deepEqual(warnings, []);
+  });
+
+  it("is translated", () => {
+    const keys: string[] = [];
+    const t = ((key: string) => keys.push(key)) as unknown as Parameters<
+      typeof import("../apps/geolibre-desktop/src/lib/vector-export").shapefileFieldWarnings
+    >[1];
+    return import("../apps/geolibre-desktop/src/lib/vector-export").then((vectorExport) => {
+      vectorExport.shapefileFieldWarnings(fc([{ measurement_a1: 1, measurement_a2: 2, ß: 3 }]), t);
+      assert.deepEqual(keys, [
+        "vectorExport.shapefileTruncated",
+        "vectorExport.shapefileCollisions",
+        "vectorExport.shapefileRenamed",
+      ]);
+    });
   });
 });

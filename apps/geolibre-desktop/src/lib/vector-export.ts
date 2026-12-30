@@ -7,6 +7,7 @@ import {
 import { dbfFieldNames, NON_ASCII } from "./shapefile-field-names";
 import { geojsonToCsv } from "./vector-csv";
 export { formatAttributeValue } from "./vector-csv";
+import type { TFunction } from "i18next";
 import type { FeatureCollection, Geometry } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import { saveBinaryFileWithFallback, saveTextFileWithFallback } from "./tauri-io";
@@ -134,8 +135,15 @@ function shapefileFamily(type: string): ShapefileFamily | null {
  * name, for non-ASCII names (which the writer renames), and when the layer
  * mixes geometry types (extra families are dropped to Null shapes). Empty when
  * the layer is fully Shapefile-safe.
+ *
+ * @param geojson - The features to export.
+ * @param t - Translates the warnings.
+ * @returns The warnings, each a full sentence.
  */
-export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | null>): string[] {
+export function shapefileFieldWarnings(
+  geojson: FeatureCollection<Geometry | null>,
+  t: TFunction,
+): string[] {
   const names = new Set<string>();
   for (const feature of geojson.features) {
     for (const key of Object.keys(feature.properties ?? {})) {
@@ -147,7 +155,7 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
   const longNames = fieldNames.filter((name) => name.length > 10);
   const warnings: string[] = [];
   if (longNames.length > 0) {
-    warnings.push(`Shapefile truncates field names to 10 characters: ${longNames.join(", ")}`);
+    warnings.push(t("vectorExport.shapefileTruncated", { fields: longNames.join(", ") }));
   }
 
   // Normalise non-alphanumerics to "_" before truncating, exactly as the DBF
@@ -163,9 +171,9 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
   const collisions = Array.from(byTruncated.values()).filter((group) => group.length > 1);
   if (collisions.length > 0) {
     warnings.push(
-      `Truncating to 10 characters produces duplicate field names: ${collisions
-        .map((group) => group.join(", "))
-        .join("; ")}`,
+      t("vectorExport.shapefileCollisions", {
+        fields: collisions.map((group) => group.join(", ")).join("; "),
+      }),
     );
   }
 
@@ -173,9 +181,9 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
   if (renamed.length > 0) {
     const columns = dbfFieldNames(Array.from(names));
     warnings.push(
-      `Shapefile field names are ASCII only, so these are renamed: ${renamed
-        .map((name) => `${name} → ${columns.get(name)}`)
-        .join(", ")}`,
+      t("vectorExport.shapefileRenamed", {
+        fields: renamed.map((name) => `${name} → ${columns.get(name)}`).join(", "),
+      }),
     );
   }
 
@@ -199,11 +207,7 @@ export function shapefileFieldWarnings(geojson: FeatureCollection<Geometry | nul
     }
   }
   if (fileFamily !== null && demoted > 0) {
-    warnings.push(
-      `${demoted} feature(s) whose geometry differs from the ${fileFamily} ` +
-        "type will be written without geometry (Shapefile allows one geometry " +
-        "type per file).",
-    );
+    warnings.push(t(`vectorExport.shapefileGeometryLost.${fileFamily}`, { count: demoted }));
   }
   return warnings;
 }

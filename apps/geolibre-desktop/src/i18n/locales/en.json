@@ -12617,7 +12617,18 @@
   },
   "vectorExport": {
     "invalidKmlCoordinatesByPosition": "KML export could not write feature {{position}} because it has invalid coordinates.",
-    "invalidKmlCoordinatesById": "KML export could not write feature ID {{id}} because it has invalid coordinates."
+    "invalidKmlCoordinatesById": "KML export could not write feature ID {{id}} because it has invalid coordinates.",
+    "shapefileTruncated": "Shapefile truncates field names to 10 characters: {{fields}}.",
+    "shapefileCollisions": "Truncating to 10 characters produces duplicate field names: {{fields}}.",
+    "shapefileRenamed": "Shapefile field names are ASCII only, so these are renamed: {{fields}}.",
+    "shapefileGeometryLost": {
+      "point_one": "{{count}} feature will be written without geometry: this Shapefile holds points, and it cannot mix geometry types.",
+      "point_other": "{{count}} features will be written without geometry: this Shapefile holds points, and it cannot mix geometry types.",
+      "line_one": "{{count}} feature will be written without geometry: this Shapefile holds lines, and it cannot mix geometry types.",
+      "line_other": "{{count}} features will be written without geometry: this Shapefile holds lines, and it cannot mix geometry types.",
+      "polygon_one": "{{count}} feature will be written without geometry: this Shapefile holds polygons, and it cannot mix geometry types.",
+      "polygon_other": "{{count}} features will be written without geometry: this Shapefile holds polygons, and it cannot mix geometry types."
+    }
   },
   "layers": {
     "panelCollapsedLabel": "Layers (collapsed)",
@@ -12980,6 +12991,9 @@
     "refreshedCount": "Refreshed {{count}} features.",
     "refreshedTruncated": "Refreshed {{shown}} of {{total}} features.",
     "refreshError": "Could not refresh this layer.",
+    "localFileMissingPath": "This layer has no local file to reload.",
+    "localFileNoVectorData": "This file no longer contains any readable vector data.",
+    "localFileNoMatch": "Could not match \"{{layer}}\" to one layer in this file. The file has changed or the layer was renamed. Add the file again to reload it.",
     "exportNeedsFeatures": "Export requires a vector layer with features.",
     "exportedWithWarnings": "Layer exported. {{warnings}}",
     "exported": "Layer exported.",
@@ -13354,6 +13368,8 @@
     "fileReadFailed": "Could not read \"{{name}}\", so it was skipped.",
     "libraryLayerRestoreFailed": "Could not add \"{{name}}\" from My Data.",
     "tableLayerTruncated": "{{layer}} is too long to load in full: only its first {{count}} rows are shown.",
+    "localLayersGuessed_one": "{{path}} has changed, so {{layers}} may show the features of another layer in it.",
+    "localLayersGuessed_other": "{{path}} has changed, so these layers may show the features of others in it: {{layers}}.",
     "localLayersDropped_one": "Removed {{count}} layer: its file could not be read ({{path}}).",
     "localLayersDropped_other": "Removed {{count}} layers: their file could not be read ({{path}}).",
     "localArchiveReauth_one": "{{count}} local file needs folder access to load.",
