@@ -848,7 +848,10 @@ pull back a hidden column or one of GeoLibre's internal ones. Raster pixel ident
 their own. The attribute table coerces drafts and defaults to it and flags a
 value that does not fit; the Field Calculator uses it in place of "Auto".
 Dates are stored as `YYYY-MM-DD` strings. Entries with an unknown type are
-dropped on load and an empty map is omitted on save.
+dropped on load and an empty map is omitted on save. The attribute table, the
+Field Calculator, the Field Collection form and the layer library honour the
+declarations; the geo editor's attribute panel uses the field types configured
+in its own settings.
 
 ### Descriptive metadata
 

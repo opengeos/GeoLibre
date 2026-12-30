@@ -191,7 +191,9 @@ expression itself is not kept.
 
 1. Under **Target field**, choose **Update field** (an existing field) or
    **Create field** (type a new name), and an **Output type**: **Auto (keep
-   computed type)**, Text, Number, or Boolean.
+   computed type)**, Text, Number, Integer, Boolean, or Date (`YYYY-MM-DD`).
+   The type chosen for a new field is declared on the layer (see below); for
+   an existing field with a declared type, **Auto** means that type.
 2. Write the **Expression**. Refer to a field by its name, or as
    `props["field name"]` when the name has spaces or punctuation; click a field
    or function chip to insert it. `$index` is the row number, and `PI` and `E`
@@ -221,6 +223,24 @@ upper(concat(name, " (", state, ")"))
 
 A row whose expression fails is written as null, and a message says how many
 did.
+
+Expressions run in a sandboxed evaluator that understands field names,
+`props["…"]`, `$index`, the functions and constants above, arithmetic,
+comparisons, `&&`, `||`, `??` and `condition ? a : b`. Nothing else resolves:
+there are no browser globals, no `Math.`, no method calls on values
+(`name.length`, `name.toUpperCase()`) and no nested property access; use the
+functions instead (`length(name)`, `upper(name)`). Under **Advanced**, **Allow
+JavaScript expressions** switches the calculator to full JavaScript. A
+JavaScript expression can reach everything the application window can,
+including files and the network, so enable it only for expressions you wrote
+yourself. The switch is kept on this computer, not in the project.
+
+A field created as **Integer** or **Date**, and any type chosen when a field
+is added, is declared on the layer and saved with the project. Cell edits,
+default values and calculator results are coerced to the declared type, and a
+value that does not fit is flagged before the save. The Field Collection form
+applies the same declarations when it captures a feature; the geo editor's
+attribute panel uses the field types configured in its own settings.
 
 ### Virtual fields
 

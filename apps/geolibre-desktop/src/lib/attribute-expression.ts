@@ -109,8 +109,8 @@ export const EXPRESSION_HELPERS: Record<string, Helper> = {
   // iif(condition, thenValue, elseValue) — `if` is a reserved word in JS, so it
   // cannot be a bare identifier; ternaries (`cond ? a : b`) also work directly.
   // Note: unlike SQL CASE or a ternary, all three arguments are evaluated before
-  // iif() runs — use a ternary when a branch may throw (e.g. null-property
-  // access: `obj != null ? obj.child : "default"`).
+  // iif() runs — use a ternary when a branch may throw (e.g. a helper that
+  // rejects its argument: `rate != null ? round(pop / rate, 1) : null`).
   iif: (condition, thenValue, elseValue) => (condition ? thenValue : elseValue),
 };
 
