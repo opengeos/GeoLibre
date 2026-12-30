@@ -18,7 +18,8 @@ _WKT_HEAD_RE = re.compile(
     r"VERTICALCRS|ENGINEERINGCRS|PARAMETRICCRS|TIMECRS)\s*\["
 )
 _LEGACY_EPSG_RE = re.compile(
-    r"^(?:(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[A-Za-z0-9_.-]*:)?|epsg[\s_]+)(\d+)$",
+    r"^(?:(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[A-Za-z0-9_.-]*:)?|epsg[\s_]+"
+    r"|https?://www\.opengis\.net/def/crs/epsg/[\d.]+/)(\d+)$",
     re.IGNORECASE,
 )
 _UNSAFE_PROJ_REF_RE = re.compile(
@@ -34,7 +35,7 @@ def is_safe_crs_name(name: str) -> bool:
         return True
     if _OGC_URN_RE.fullmatch(name):
         return True
-    if _WKT_HEAD_RE.match(name) and name.endswith("]"):
+    if _WKT_HEAD_RE.match(name) and name.endswith("]") and not _UNSAFE_PROJ_REF_RE.search(name):
         return True
     if name.startswith("+proj=") and not _UNSAFE_PROJ_REF_RE.search(name):
         return True

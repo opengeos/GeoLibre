@@ -164,7 +164,7 @@ def _redact_url_for_log(url: str) -> str:
         return "&".join(kept)
 
     cleaned_query = _clean_params(query) if query_sep else ""
-    cleaned_fragment = _clean_params(fragment) if (hash_sep and "=" in fragment) else fragment
+    cleaned_fragment = _clean_params(fragment) if (hash_sep and "=" in fragment) else ""
     return (
         base
         + (f"?{cleaned_query}" if cleaned_query else "")
