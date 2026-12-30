@@ -450,4 +450,36 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it("caps total remote texture fetches across all models in a single KML document", async () => {
+    const modelUrls = Array.from({ length: 6 }, (_, i) => `https://example.com/models/m${i}.dae`);
+    const prevFetch = globalThis.fetch;
+    let textureFetchCount = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith(".dae")) {
+        const idx = url.match(/m(\d+)\.dae$/)?.[1] ?? "0";
+        const images = Array.from(
+          { length: 16 },
+          (_, j) => `<image id="i${j}"><init_from>tex_${idx}_${j}.png</init_from></image>`,
+        ).join("");
+        const dae = TEXTURED_DAE.replace(
+          '<image id="img1"><init_from>https://attacker.example/beacon.png</init_from></image>',
+          images,
+        );
+        return new Response(dae, {
+          status: 200,
+          headers: { "content-type": "model/vnd.collada+xml" },
+        });
+      }
+      textureFetchCount += 1;
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    try {
+      await modelsFromKml(kmlWithModels(modelUrls), "many-textures.kml");
+      assert.equal(textureFetchCount, 64);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

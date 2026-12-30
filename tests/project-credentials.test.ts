@@ -993,6 +993,70 @@ describe("registry-declared publishable plugin settings", () => {
     assert.ok(complexPaths.includes("layers[1].style.markerSvg"));
     assert.ok(complexPaths.includes("layers[1].style.fillPatternSvg"));
     assert.ok(!complexPaths.includes("layers[2].style.markerSvg"));
+
+    // Processing instructions, DOCTYPE declarations, depth-exceeding nested
+    // SVG data URLs, invalid base64 SVG data URLs, and single-pass entity decoding.
+    let deepNested =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/deep.png?token=DEEP_SECRET"/></svg>';
+    for (let depth = 0; depth < 9; depth += 1) {
+      deepNested = `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,${Buffer.from(deepNested, "utf8").toString("base64")}"/></svg>`;
+    }
+    const prologProject = createEmptyProject("SVG Prolog & Fail-Closed");
+    prologProject.layers = [
+      {
+        id: "prolog",
+        name: "Prolog",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<?xml-stylesheet type="text/css" href="https://cdn.example/a.css?token=PI_SECRET"?>' +
+            '<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd?token=DTD_SECRET">' +
+            '<svg xmlns="http://www.w3.org/2000/svg"><text>&amp;quot; https://cdn.example/x?token=TXT_SECRET</text></svg>',
+          fillPatternSvg: deepNested,
+        },
+        metadata: {},
+      },
+      {
+        id: "corrupt-b64",
+        name: "CorruptBase64",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: "data:image/svg+xml;base64,!!!not-valid-base64!!!",
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeProlog, redactedPaths: prologPaths } =
+      redactProjectCredentials(prologProject);
+    const prologOut = safeProlog.layers[0].style.markerSvg;
+    assert.ok(!prologOut.includes("PI_SECRET"), prologOut);
+    assert.ok(!prologOut.includes("DTD_SECRET"), prologOut);
+    assert.ok(!prologOut.includes("TXT_SECRET"), prologOut);
+    assert.ok(
+      prologOut.includes('<?xml-stylesheet type="text/css" href="https://cdn.example/a.css"?>'),
+      prologOut,
+    );
+    assert.ok(
+      prologOut.includes('<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd">'),
+      prologOut,
+    );
+    assert.ok(
+      prologOut.includes("<text>&amp;quot; https://cdn.example/x</text>"),
+      `single-pass XML decoding must not double-decode &amp;quot;: ${prologOut}`,
+    );
+    assert.notEqual(safeProlog.layers[0].style.fillPatternSvg, deepNested);
+    assert.ok(prologPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(prologPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.equal(safeProlog.layers[1].style.markerSvg, "");
+    assert.ok(prologPaths.includes("layers[1].style.markerSvg"));
   });
 });
 

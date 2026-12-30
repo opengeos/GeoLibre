@@ -399,22 +399,32 @@ export function redactUrlCredentials(value: string): string {
 }
 
 function decodeXmlTextEntities(raw: string): string {
-  return raw
-    .replace(/&quot;/gi, '"')
-    .replace(/&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&#(\d+);/g, (match, num: string) => {
-      const code = Number(num);
+  return raw.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, ref: string) => {
+    if (ref.startsWith("#x") || ref.startsWith("#X")) {
+      const code = parseInt(ref.slice(2), 16);
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
       return String.fromCodePoint(code);
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
-      const code = parseInt(hex, 16);
+    }
+    if (ref.startsWith("#")) {
+      const code = Number(ref.slice(1));
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
       return String.fromCodePoint(code);
-    })
-    .replace(/&amp;/gi, "&");
+    }
+    switch (ref.toLowerCase()) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+        return "'";
+      default:
+        return match;
+    }
+  });
 }
 
 function escapeXmlText(text: string): string {
@@ -575,13 +585,45 @@ function redactSvgMarkup(svg: string, depth = 0): string {
     if (svg.startsWith("<?", i)) {
       const close = svg.indexOf("?>", i + 2);
       const end = close === -1 ? n : close + 2;
-      out += svg.slice(i, end);
+      const bodyEnd = close === -1 ? n : close;
+      const body = svg.slice(i + 2, bodyEnd);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out += redacted !== body ? `<?${redacted}${close === -1 ? "" : "?>"}` : svg.slice(i, end);
       i = end;
       continue;
     }
 
-    // Declaration (`<!DOCTYPE ...>`) or closing tag (`</...>`)
-    if (i + 1 < n && (svg.charCodeAt(i + 1) === 33 || svg.charCodeAt(i + 1) === 47)) {
+    // Declaration (`<!DOCTYPE ...>` including optional `[ ... ]` internal subset)
+    if (i + 1 < n && svg.charCodeAt(i + 1) === 33) {
+      let cursor = i + 2;
+      let bracketDepth = 0;
+      let inQuote = 0;
+      while (cursor < n) {
+        const c = svg.charCodeAt(cursor);
+        if (inQuote !== 0) {
+          if (c === inQuote) inQuote = 0;
+        } else if (c === 34 || c === 39) {
+          inQuote = c;
+        } else if (c === 91) {
+          bracketDepth += 1;
+        } else if (c === 93 && bracketDepth > 0) {
+          bracketDepth -= 1;
+        } else if (c === 62 && bracketDepth === 0) {
+          break;
+        }
+        cursor += 1;
+      }
+      const closed = cursor < n && svg.charCodeAt(cursor) === 62;
+      const end = closed ? cursor + 1 : n;
+      const body = svg.slice(i + 2, cursor);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out += redacted !== body ? `<!${redacted}${closed ? ">" : ""}` : svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Closing tag (`</...>`)
+    if (i + 1 < n && svg.charCodeAt(i + 1) === 47) {
       const close = svg.indexOf(">", i + 2);
       const end = close === -1 ? n : close + 1;
       out += svg.slice(i, end);
@@ -664,8 +706,11 @@ function redactSvgMarkup(svg: string, depth = 0): string {
           const rawVal = svg.slice(valStart, closeIdx);
           const decoded = rawVal.includes("&") ? decodeXmlTextEntities(rawVal) : rawVal;
           let redacted = decoded;
-          if (depth < MAX_SVG_DATA_URL_DEPTH && SVG_DATA_URL_RE.test(decoded.trim())) {
-            redacted = redactSvgCredentials(decoded, depth + 1);
+          if (SVG_DATA_URL_RE.test(decoded.trim())) {
+            // Fail closed when recursion depth is exceeded so deeply nested
+            // SVG data URLs cannot smuggle unchecked credentials.
+            redacted =
+              depth < MAX_SVG_DATA_URL_DEPTH ? redactSvgCredentials(decoded, depth + 1) : "";
           } else if (decoded.includes("://")) {
             redacted = redactDecodedSvgAttributeValue(decoded);
           }
@@ -734,8 +779,9 @@ function tolerantPercentDecodeUtf8(raw: string): string {
 
 function base64ToUtf8(b64: string): string | null {
   try {
-    const compact = b64.replace(/\s+/g, "");
-    const binary = atob(compact);
+    const normalized = b64.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const binary = atob(normalized + "=".repeat(padLen));
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
@@ -772,7 +818,9 @@ function redactSvgCredentials(svg: string, depth = 0): string {
     const percentDecoded = tolerantPercentDecodeUtf8(payload);
     if (/;base64\b/i.test(header)) {
       const decoded = base64ToUtf8(percentDecoded);
-      if (!decoded) return svg;
+      // Fail closed when a base64 SVG data URL cannot be decoded so
+      // uninspectable payloads never pass credentials through unchanged.
+      if (decoded === null) return "";
       const redacted = redactSvgMarkup(decoded, depth);
       if (redacted === decoded) return svg;
       return `${header},${utf8ToBase64(redacted)}`;

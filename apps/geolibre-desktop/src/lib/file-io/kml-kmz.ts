@@ -603,16 +603,19 @@ const MAX_DAE_SOURCE_BYTES = 64 * 1024 * 1024;
 // KML/KMZ document so a hostile file listing many remote `.dae` URLs cannot
 // issue unbounded outbound requests or buffer gigabytes of texture data.
 const MAX_REMOTE_KML_MODELS = 16;
+const MAX_REMOTE_DAE_TEXTURE_FETCHES_PER_DOC = 64;
 const MAX_REMOTE_DAE_TEXTURE_BYTES_PER_DOC = 64 * 1024 * 1024;
 
 interface RemoteModelBudget {
   takeModelSlot(): boolean;
+  takeTextureSlot(): boolean;
   remainingTextureBytes(): number;
   consumeTextureBytes(bytes: number): boolean;
 }
 
 function createRemoteModelBudget(): RemoteModelBudget {
   let count = 0;
+  let textureCount = 0;
   let warned = false;
   let remainingBytes = MAX_REMOTE_DAE_TEXTURE_BYTES_PER_DOC;
   return {
@@ -627,6 +630,11 @@ function createRemoteModelBudget(): RemoteModelBudget {
         return false;
       }
       count += 1;
+      return true;
+    },
+    takeTextureSlot() {
+      if (textureCount >= MAX_REMOTE_DAE_TEXTURE_FETCHES_PER_DOC) return false;
+      textureCount += 1;
       return true;
     },
     remainingTextureBytes() {
@@ -922,6 +930,7 @@ async function prefetchRemoteDaeTextures(
     const batch = candidateUrls.slice(i, i + TEXTURE_FETCH_CONCURRENCY);
     await Promise.all(
       batch.map(async (url) => {
+        if (budget && !budget.takeTextureSlot()) return;
         const cap = budget
           ? Math.min(MAX_OVERLAY_IMAGE_BYTES, budget.remainingTextureBytes())
           : MAX_OVERLAY_IMAGE_BYTES;
