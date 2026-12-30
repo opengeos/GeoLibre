@@ -12,6 +12,7 @@ import {
 import {
   createPlanarMeasureCalculator,
   createPlanarProjector,
+  isMetricGridDefinition,
   planarGridFor,
   planarLengthMeters,
   planarRingAreaMeters,
@@ -151,6 +152,43 @@ describe("planar measurement", () => {
     }));
     const inUtm = measureArea(polarSquare, "square-meters", "planar");
     assert.ok(Math.abs(inUtm - 1_000_000) > 1, `UTM differs from the polar grid: ${inUtm}`);
+  });
+
+  it("measures in UTM, not in degrees, when the map CRS is geographic or not in metres", () => {
+    assert.equal(isMetricGridDefinition("+proj=longlat +datum=WGS84 +no_defs"), false);
+    assert.equal(isMetricGridDefinition("+proj=longlat +R=1737400 +no_defs"), false);
+    assert.equal(
+      isMetricGridDefinition("+proj=tmerc +lat_0=0 +lon_0=-87 +k=0.9996 +x_0=500000 +units=us-ft"),
+      false,
+    );
+    assert.equal(isMetricGridDefinition("+proj=utm +zone=38 +datum=WGS84 +units=m +no_defs"), true);
+    assert.equal(isMetricGridDefinition("+proj=stere +lat_0=90 +k=1 +datum=WGS84"), true);
+    const plateCarree = getMapCrsPreset("earth-cylindrical");
+    assert.ok(plateCarree, "the Plate Carrée preset exists");
+    const grid = planarGridFor([42.5, 16.9], earth, {
+      code: plateCarree.code,
+      definition: plateCarree.definition,
+    });
+    assert.equal(grid.code, "EPSG:32638");
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: { ...state.preferences.map, mapCrs: plateCarree.id },
+      },
+    }));
+    const oneDegreeEast: Geometry = {
+      type: "LineString",
+      coordinates: [
+        [42.5, 16.9],
+        [43.5, 16.9],
+      ],
+    };
+    const planar = measureLength(oneDegreeEast, "meters", "planar");
+    useAppStore.setState((state) => ({
+      preferences: { ...state.preferences, map: { ...state.preferences.map, mapCrs: undefined } },
+    }));
+    assert.equal(planar, measureLength(oneDegreeEast, "meters", "planar"));
+    assert.ok(planar > 105_000 && planar < 108_000, `about 106 km on the ground, got ${planar}`);
   });
 
   it("the Field Calculator accepts the method as the second helper argument", () => {

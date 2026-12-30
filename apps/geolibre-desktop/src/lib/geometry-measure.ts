@@ -187,10 +187,12 @@ function checkMethod(method: MeasureMethod): MeasureMethod {
 }
 
 /**
- * The projected map CRS of the project, when its preset is one: a planar
- * measurement is made on it so the Field Calculator agrees with the Measure
- * panel on the same map. An `EPSG:<code>` map CRS needs the async EPSG tables
- * and is not resolved here; planar then falls back to the UTM zone.
+ * The map CRS preset of the project, for a planar measurement made on it so
+ * the Field Calculator agrees with the Measure panel on the same map.
+ * `planarGridFor` ignores a geographic preset (Plate Carrée, the planetary
+ * cylindrical grids) and measures in UTM instead. An `EPSG:<code>` map CRS
+ * needs the async EPSG tables and is not resolved here; planar then falls
+ * back to the UTM zone as well.
  */
 function projectMapGrid(): PlanarGridSource {
   const preset = getMapCrsPreset(useAppStore.getState().preferences.map.mapCrs);

@@ -95,15 +95,31 @@ export function utmGridFor(lon: number, lat: number, ellipsoid: Ellipsoid): Plan
 }
 
 /**
- * The grid for a measurement starting at `first`: the active projected map
- * CRS when there is one, else the UTM zone of `first`.
+ * Whether a PROJ definition describes a projected CRS in metres, which is
+ * what a planar measurement needs. A geographic CRS (`+proj=longlat`, as the
+ * Plate Carrée and planetary cylindrical presets are) would make proj4 hand
+ * back degrees, and a grid in feet would be summed as metres; neither is a
+ * grid to measure on, so the UTM fallback is used instead.
+ */
+export function isMetricGridDefinition(definition: string): boolean {
+  if (/\+proj=(longlat|latlong|lonlat|latlon|geocent)\b/.test(definition)) return false;
+  const units = /\+units=(\S+)/.exec(definition)?.[1];
+  if (units !== undefined && units !== "m") return false;
+  return !/\+to_meter=/.test(definition);
+}
+
+/**
+ * The grid for a measurement starting at `first`: the active map CRS when it
+ * is a projected one in metres, else the UTM zone of `first`.
  */
 export function planarGridFor(
   first: readonly [number, number] | { lng: number; lat: number },
   ellipsoid: Ellipsoid,
   mapCrs?: PlanarGridSource,
 ): PlanarGrid {
-  if (mapCrs) return { code: mapCrs.code, label: mapCrs.code, definition: mapCrs.definition };
+  if (mapCrs && isMetricGridDefinition(mapCrs.definition)) {
+    return { code: mapCrs.code, label: mapCrs.code, definition: mapCrs.definition };
+  }
   const [lon, lat] = "lng" in first ? [first.lng, first.lat] : [first[0], first[1]];
   return utmGridFor(lon, lat, ellipsoid);
 }
