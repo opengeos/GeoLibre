@@ -109,6 +109,55 @@ def _copy_into(method, filled, alphas, nodata):
     return copy
 
 
+def _same_nodata(a, b):
+    """Return whether two nodata values, either of which can be None, are the same."""
+    return a == b or (a is not None and b is not None and a != a and b != b)
+
+
+def _free_nodata(mosaic, filled, nodata, candidates):
+    """Return a nodata value that no cell with data holds.
+
+    Args:
+        mosaic: The merged bands.
+        filled: A boolean array of the same shape, True for each cell with data.
+        nodata: The preferred nodata value.
+        candidates: Other nodata values to try first, such as those of the inputs.
+
+    Returns:
+        ``nodata`` if it is free, else another value of the type of ``mosaic``, or None
+        if there is none.
+    """
+    import numpy as np
+
+    dtype = mosaic.dtype
+
+    def is_free(value):
+        # In the type of the raster: -3.4028234663852886e38 is not a float32.
+        cell = np.array(value).astype(dtype)
+        return not any(((b == cell) & f).any() for b, f in zip(mosaic, filled, strict=True))
+
+    if nodata != nodata or is_free(nodata):
+        return nodata
+    if dtype.kind == "f":
+        # NaN counts as no data in the inputs, so no cell with data holds it.
+        return float("nan")
+    if dtype.kind == "c":
+        # A complex_int16 raster is also read as this, and it has no NaN.
+        return None
+    limits = np.iinfo(dtype)
+    for value in (*candidates, limits.max, limits.min):
+        whole = value is not None and value == value and value == int(value)
+        if whole and limits.min <= value <= limits.max and is_free(int(value)):
+            return int(value)
+    if dtype.itemsize > 2:
+        return None
+    used = np.zeros(limits.max - limits.min + 1, dtype=bool)
+    for band, has_data in zip(mosaic, filled, strict=True):
+        used[band[has_data].astype("int64") - limits.min] = True
+    free = np.flatnonzero(~used)
+    return int(free[-1]) + limits.min if free.size else None
+
+
 def main() -> None:
     import contextlib
     import json
@@ -160,14 +209,6 @@ def main() -> None:
                     f"All rasters must have the same band count; one has {s.count} "
                     f"but the first has {base_count}."
                 )
-            if s.nodata != base_nodata:
-                # merge masks each input by its own nodata, but the output header
-                # carries only the first source's value; warn so a mixed-nodata
-                # mosaic isn't silently mislabeled.
-                print(
-                    f"Warning: inputs have different nodata values "
-                    f"({base_nodata} vs {s.nodata}); output nodata will be {base_nodata}."
-                )
         # The type of the first raster cannot hold all values of the others: 300 from a
         # 16-bit raster would become 44 in an 8-bit mosaic.
         dtypes = list(dict.fromkeys(d for s in sources for d in s.dtypes))
@@ -196,7 +237,9 @@ def main() -> None:
         ]
         # For a float type, merge treats values close to the nodata value (np.isclose) as
         # empty, so it would drop such cells of an input.
-        if base_nodata is None or len(dtypes) > 1 or dtype.kind in "fc":
+        # Where the nodata values differ, a cell with data can hold that of the output.
+        other_nodata = [s.nodata for s in sources if not _same_nodata(s.nodata, base_nodata)]
+        if base_nodata is None or other_nodata or len(dtypes) > 1 or dtype.kind in "fc":
             filled = np.zeros((base_count, rows, cols), dtype=bool)
         mosaic, out_transform = merge(
             grids,
@@ -210,7 +253,22 @@ def main() -> None:
             if alphas[0] is not None:
                 # NaN is not a transparency; 0 is.
                 mosaic[alphas[0]][~filled[alphas[0]]] = 0
+        nodata = base_nodata
+        if other_nodata:
+            if base_nodata is not None:
+                nodata = _free_nodata(mosaic, filled, base_nodata, other_nodata)
+                if nodata is not None and not _same_nodata(nodata, base_nodata):
+                    mosaic[~filled] = nodata
+            if nodata is None:
+                result = "the output has none and masks its empty cells"
+            else:
+                result = f"output nodata will be {nodata}"
+                if not _same_nodata(nodata, base_nodata):
+                    result += f", since there are cells with the value {base_nodata}"
+            values = " vs ".join(str(v) for v in dict.fromkeys([base_nodata, *other_nodata]))
+            print(f"Warning: inputs have different nodata values ({values}); {result}.")
         profile = sources[0].profile.copy()
+        profile["nodata"] = nodata
         # GDAL reads YCbCr (most JPEG rasters) and CMYK as RGB, so the output is neither.
         profile.pop("photometric", None)
         colorinterp = sources[0].colorinterp
@@ -251,11 +309,10 @@ def main() -> None:
         # Without a nodata value, only a mask can mark the empty cells. GDAL derives one
         # from an 8-bit or 16-bit unsigned alpha band. The mask is shared by all bands, so
         # a cell with data in any band stays valid.
-        if (
-            base_nodata is None
-            and not (alphas[0] is not None and dtype in ("uint8", "uint16"))
-            and not filled.all()
-        ):
+        has_alpha_mask = (
+            base_nodata is None and alphas[0] is not None and dtype in ("uint8", "uint16")
+        )
+        if nodata is None and not has_alpha_mask and not filled.all():
             dst.write_mask(filled.any(axis=0).astype("uint8") * np.uint8(255))
     print(f"Merged {len(paths)} rasters (method={method}) -> {output_path}")
     print("__GEOLIBRE_CONVERSION_RESULT__" + json.dumps({"output_path": output_path}))

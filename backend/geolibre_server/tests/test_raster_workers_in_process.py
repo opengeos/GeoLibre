@@ -1369,6 +1369,76 @@ def test_mosaic_warns_when_the_type_rounds_whole_numbers(
     assert ("rounds whole numbers" in printed) == warns
 
 
+@pytest.mark.parametrize(
+    ("dtype", "nodata", "cells", "expected", "output_nodata"),
+    [
+        # The nodata value of the second raster is free.
+        ("uint8", (0, 255), ([5, 0], [0, 7, 255]), [5, 255, 0, 7, 255], 255),
+        # Neither is, so another one is used.
+        ("uint8", (0, 255), ([5, 0, 255], [0, 7, 255]), [5, 254, 255, 0, 7, 254], 254),
+        ("int32", (0, 9), ([5, 0, 9], [0, 7]), [5, 2147483647, 9, 0, 7], 2147483647),
+        ("float32", (0, -1), ([5, 0], [0, 7, -1]), [5, np.nan, 0, 7, np.nan], np.nan),
+        # The second raster has no nodata value at all.
+        ("uint8", (0, None), ([5, 0], [0, 7]), [5, 255, 0, 7], 255),
+        # No cell with data holds the first one, which is kept.
+        ("uint8", (0, 255), ([5, 0], [3, 7, 255]), [5, 0, 3, 7, 0], 0),
+    ],
+)
+def test_mosaic_keeps_a_value_that_is_nodata_in_the_first_raster(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dtype: str,
+    nodata: tuple[float, float | None],
+    cells: tuple[list, list],
+    expected: list,
+    output_nodata: float,
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", [cells[0]], dtype=dtype, nodata=nodata[0])
+    b = _write_raster(
+        tmp_path / "b.tif",
+        [cells[1]],
+        dtype=dtype,
+        nodata=nodata[1],
+        origin=(10.0 * len(cells[0]), 100),
+    )
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    printed = capsys.readouterr().out
+    assert "different nodata values" in printed
+    assert ("since there are cells" in printed) == (output_nodata != nodata[0])
+    has_data = [c != n for part, n in zip(cells, nodata, strict=True) for c in part]
+    with rasterio.open(out) as src:
+        assert src.dtypes == (dtype,)
+        np.testing.assert_equal(src.nodata, output_nodata)
+        np.testing.assert_array_equal(src.read(1), [expected])
+        assert (src.dataset_mask() > 0).tolist() == [has_data]
+
+
+def test_mosaic_has_a_mask_where_every_value_is_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", [np.arange(256)], dtype="uint8", nodata=0)
+    b = _write_raster(
+        tmp_path / "b.tif", [np.arange(256)], dtype="uint8", nodata=255, origin=(2560.0, 100)
+    )
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    assert "the output has none" in capsys.readouterr().out
+    with rasterio.open(out) as src:
+        assert src.nodata is None
+        assert src.read(1)[0, 256:511].tolist() == list(range(255))
+        assert np.flatnonzero(src.dataset_mask() == 0).tolist() == [0, 511]
+
+
 def test_mosaic_rejects_bad_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     a = _write_raster(tmp_path / "a.tif", np.ones((3, 3)))
     wgs = _write_raster(tmp_path / "wgs.tif", np.ones((3, 3)), crs="EPSG:4326")
