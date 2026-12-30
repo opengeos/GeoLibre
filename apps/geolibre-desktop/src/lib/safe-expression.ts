@@ -200,7 +200,9 @@ type Node =
   | { kind: "unary"; op: string; arg: Node }
   | { kind: "binary"; op: string; left: Node; right: Node }
   | { kind: "logical"; op: "&&" | "||" | "??"; left: Node; right: Node }
-  | { kind: "cond"; test: Node; then: Node; otherwise: Node };
+  | { kind: "cond"; test: Node; then: Node; otherwise: Node }
+  /** `( inner )`: kept so `(-2) ** 2` is told apart from `-2 ** 2`. */
+  | { kind: "paren"; inner: Node };
 
 const FORBIDDEN_IDENTIFIERS = new Set([
   "this",
@@ -456,7 +458,7 @@ class Parser {
         if (token.value === "(") {
           const inner = this.parseTernary();
           this.expectPunct(")");
-          return inner;
+          return { kind: "paren", inner };
         }
         throw new SyntaxError(`Unexpected "${token.value}" at position ${token.pos}.`);
       case "end":
@@ -613,6 +615,8 @@ function evaluateNode(
       return evaluateNode(node.test, props, index, scope, geometryHelpers)
         ? evaluateNode(node.then, props, index, scope, geometryHelpers)
         : evaluateNode(node.otherwise, props, index, scope, geometryHelpers);
+    case "paren":
+      return evaluateNode(node.inner, props, index, scope, geometryHelpers);
   }
 }
 
