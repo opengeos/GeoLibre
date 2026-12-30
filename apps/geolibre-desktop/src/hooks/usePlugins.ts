@@ -896,13 +896,8 @@ export function savePluginChoicesAfterRestore(
   const waiting = [...heldChoices.values(), ...heldPositions.values()].some(
     ({ project }) => project === projectLoadCount,
   );
-  const renderer = appApi.getMapRenderer?.() ?? "maplibre";
-  const unplaced: Record<string, GeoLibreMapControlPosition> = {};
   for (const [id, { project, position }] of heldPositions) {
     if (project !== projectLoadCount) continue;
-    // This renderer lacks the control, so only save the place for one that has it.
-    const plugin = manager.list().find((item) => item.id === id);
-    if (!isPluginEngineSupported(plugin, renderer)) unplaced[id] = position;
     try {
       manager.setMapControlPosition(id, appApi, position);
     } catch (error) {
@@ -921,13 +916,7 @@ export function savePluginChoicesAfterRestore(
     // A binding opened it, and the map was replaced while its code was loading.
     openTimeSliderForBinding(appApi);
   }
-  if (waiting) {
-    const state = projectPluginStateSnapshot();
-    setProjectPlugins({
-      ...state,
-      mapControlPositions: { ...state.mapControlPositions, ...unplaced },
-    });
-  }
+  if (waiting) setProjectPlugins(projectPluginStateSnapshot());
   // A replaced map takes down every plugin, also one that was already loading
   // for the new map.
   for (const id of loading) {
@@ -1798,7 +1787,9 @@ export async function activatePluginForAssistant(
     map = getControlMap(app);
     const activation = manager.activate(pluginId, app);
     void trackPendingChoice(pluginId, app);
-    if (!(await activation) || !manager.isActive(pluginId)) return false;
+    // A restore on a new map can drop this activation and start another one.
+    const activated = (await activation) || (await manager.pendingActivation(pluginId));
+    if (!activated || !manager.isActive(pluginId)) return false;
   } catch (error) {
     reportPluginError(pluginId, "activate", error);
     return false;

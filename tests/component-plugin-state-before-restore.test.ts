@@ -280,7 +280,7 @@ describe("plugin state before the open project's plugins are restored", () => {
     assert.deepEqual(saved(), [B]);
   });
 
-  it("puts a plugin on the map that replaced the one it was turned on for", () => {
+  it("puts a plugin beside the project's own on the map that replaced the one it was turned on for", () => {
     const counts = register(A);
     const plugins = renderPlugins();
     open(listing(B));
@@ -341,12 +341,13 @@ describe("plugin state before the open project's plugins are restored", () => {
       activate: () => code.then(() => true),
       deactivate: () => undefined,
     });
-    plugins.toggle(B);
+    const activation = activatePluginForAssistant(B, mapControllerRef);
     plugins.restoreOnNewMap();
     await act(async () => {
       arrive();
       await settle();
     });
+    assert.equal(await activation, true);
     assert.equal(manager.isActive(B), true);
     assert.deepEqual(saved()?.toSorted(), [A, B]);
   });
@@ -376,6 +377,8 @@ describe("plugin state before the open project's plugins are restored", () => {
     } as MapEngine;
     plugins.restore();
     assert.equal(useAppStore.getState().projectPlugins?.mapControlPositions[B], "bottom-left");
+    // What saving the project writes.
+    assert.equal(manager.getProjectState().mapControlPositions[B], "bottom-left");
   });
 
   it("closes Layer Swipe of a project that also has a split view", () => {

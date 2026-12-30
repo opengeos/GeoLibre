@@ -192,7 +192,7 @@ export function usePluginStateRestore({
     const choices = unsavedPluginChoices(appAPI);
     const loading = choices.filter((id) => pluginManager.pendingActivation(id));
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
-      // Before the first restore, only a plugin the user chose can be on a map.
+      // Before the first restore, ask the plugins chosen so far whether their map is gone.
       mapReplaced:
         restoredPluginEngine.current !== null ? !sameEngine : heldChoicesLostTheirMap(appAPI),
       styleReloaded,

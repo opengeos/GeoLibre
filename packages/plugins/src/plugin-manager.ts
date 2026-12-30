@@ -1142,12 +1142,22 @@ export class PluginManager {
     position: GeoLibreMapControlPosition,
   ): void {
     const plugin = this.plugins.get(id);
-    if (
-      this.disabled.has(id) ||
-      !plugin?.setMapControlPosition ||
-      !this.supportsEngine(id, app) ||
-      !this.isApiCompatible(id, app)
-    ) {
+    if (plugin && !this.disabled.has(id) && !this.supportsEngine(id, app)) {
+      // Kept with the state of the plugins this renderer cannot show, which
+      // getProjectState saves again.
+      const state = this.deferredState ?? {
+        manifestUrls: [],
+        activePluginIds: [],
+        mapControlPositions: {},
+        settings: {},
+      };
+      this.deferredState = {
+        ...state,
+        mapControlPositions: { ...state.mapControlPositions, [id]: position },
+      };
+      return;
+    }
+    if (this.disabled.has(id) || !plugin?.setMapControlPosition || !this.isApiCompatible(id, app)) {
       return;
     }
     const updated = plugin.setMapControlPosition(this.scopeAppToPlugin(app, id), position);
