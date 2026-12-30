@@ -27,6 +27,7 @@ import {
   fetchPluginRegistry,
   pinRegistryEntryBundle,
   registryEntryBlocker,
+  registryEntryBlockerMessageKey,
   satisfiesMinVersion,
   type PluginRegistryEntry,
 } from "../../lib/plugin-registry";
@@ -221,6 +222,7 @@ export function usePluginDeepLink({
           const loaded = getPluginManager()
             .list()
             .some((plugin) => plugin.id === entry.id);
+          const blocker = registryEntryBlocker(entry);
           if (installedUrls.has(entry.manifestUrl)) {
             // Contained per entry so one throwing plugin neither hides the
             // others nor drops the ones still waiting for the trust prompt.
@@ -252,12 +254,13 @@ export function usePluginDeepLink({
             console.warn(
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
             );
-          } else if (registryEntryBlocker(entry)) {
+          } else if (blocker) {
             // A link installs only entries that pass the deployment policy's
-            // hash and signature gates; nothing is prompted for the rest.
-            console.warn(
-              `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: the registry entry has no reviewed bundle hash or publisher signature required by deployment policy.`,
-            );
+            // hash and signature gates; the rest is refused where the user
+            // can see it, since the link gave them no other feedback.
+            const reason = i18next.t(registryEntryBlockerMessageKey(blocker));
+            console.warn(`[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${reason}`);
+            notify.warning(i18next.t("notifications.pluginLinkBlocked", { id: entry.id, reason }));
           } else {
             const apiCompatibility = checkPluginApiCompatibility(
               entry,

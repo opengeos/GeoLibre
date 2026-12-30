@@ -90,6 +90,13 @@ export interface PluginRegistry {
 /** Why a registry entry cannot be installed, updated or trusted right now. */
 export type RegistryEntryBlocker = "unpinned" | "unsigned";
 
+/** The translation key that explains a blocker to the user. */
+export function registryEntryBlockerMessageKey(
+  blocker: RegistryEntryBlocker,
+): "managePlugins.unpinnedEntry" | "managePlugins.unsignedEntry" {
+  return blocker === "unpinned" ? "managePlugins.unpinnedEntry" : "managePlugins.unsignedEntry";
+}
+
 /**
  * Whether policy lets this entry be installed: a reviewed `bundleSha256` is
  * mandatory when `plugins.requireBundleHash` is true, and a valid publisher

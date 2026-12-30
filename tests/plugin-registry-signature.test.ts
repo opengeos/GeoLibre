@@ -9,6 +9,7 @@ import {
   fetchPluginRegistry,
   pinRegistryEntryBundle,
   registryEntryBlocker,
+  registryEntryBlockerMessageKey,
   type PluginRegistryEntry,
 } from "../apps/geolibre-desktop/src/lib/plugin-registry";
 import {
@@ -281,6 +282,9 @@ describe("fetchPluginRegistry under a signing policy", () => {
     assert.equal(registryEntryBlocker(byId.get("stranger")!, strict), "unsigned");
     assert.equal(registryEntryBlocker(byId.get("unpinned")!, strict), "unpinned");
     assert.equal(registryEntryBlocker(byId.get("cosigned")!, strict), null);
+    // The dialog and the ?plugin= link explain a blocker with the same strings.
+    assert.equal(registryEntryBlockerMessageKey("unpinned"), "managePlugins.unpinnedEntry");
+    assert.equal(registryEntryBlockerMessageKey("unsigned"), "managePlugins.unsignedEntry");
     const entry: PluginRegistryEntry = byId.get("pinned")!;
     assert.deepEqual(
       entry.signatures?.map((signature) => signature.keyId),

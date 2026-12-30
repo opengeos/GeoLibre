@@ -13424,6 +13424,7 @@
     "remoteGeoJsonNotFetchableDesktop": "{{reference}} is not an http(s) URL.",
     "remoteGeoJsonTimedOut": "{{url}} did not finish downloading within {{seconds}} seconds.",
     "pluginActivateFailed": "Could not start the plugin \"{{id}}\" from the link.",
+    "pluginLinkBlocked": "The plugin \"{{id}}\" in the link was not installed. {{reason}}",
     "pluginMenuActionFailed": "The menu action \"{{name}}\" failed.",
     "recordingOverlaysSkipped": "The map panels could not be captured, so the recording shows only the map.",
     "layerAccessDenied": "Layer \"{{name}}\" was refused by its server",

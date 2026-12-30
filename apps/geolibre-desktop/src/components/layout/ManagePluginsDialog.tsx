@@ -68,6 +68,7 @@ import {
   fetchPluginRegistry,
   isNewerVersion,
   pinRegistryEntryBundle,
+  registryEntryBlockerMessageKey,
   registryEntryBlocker,
   type RegistrySignatureState,
   satisfiesMinVersion,
@@ -354,12 +355,7 @@ export function ManagePluginsDialog({
       if (!evaluatePlugin(entry.id, "registry", getDeploymentPolicy()).allowed) return;
       const blocker = registryEntryBlocker(entry);
       if (blocker) {
-        setActionError({
-          id: entry.id,
-          message: t(
-            blocker === "unpinned" ? "managePlugins.unpinnedEntry" : "managePlugins.unsignedEntry",
-          ),
-        });
+        setActionError({ id: entry.id, message: t(registryEntryBlockerMessageKey(blocker)) });
         return;
       }
       setActionError(null);
@@ -877,11 +873,7 @@ export function ManagePluginsDialog({
                             ) : null}
                             {blocker ? (
                               <span className="text-destructive">
-                                {t(
-                                  blocker === "unpinned"
-                                    ? "managePlugins.unpinnedEntry"
-                                    : "managePlugins.unsignedEntry",
-                                )}
+                                {t(registryEntryBlockerMessageKey(blocker))}
                               </span>
                             ) : entry.publisherSignature === "verified" ? (
                               <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-400">
