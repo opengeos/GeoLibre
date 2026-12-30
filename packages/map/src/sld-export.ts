@@ -18,6 +18,7 @@ import {
 import type { FeatureCollection } from "geojson";
 import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
+import { xmlEscape } from "./xml-escape";
 
 const MIN_LAYER_ZOOM = DEFAULT_LAYER_STYLE.minZoom;
 const MAX_LAYER_ZOOM = DEFAULT_LAYER_STYLE.maxZoom;
@@ -62,20 +63,6 @@ export interface SldExportOptions {
    * per-layer font setting, so this is the only place to influence it.
    */
   fontFamily?: string;
-}
-
-/** Escape a value for XML text/attribute content. */
-function xmlEscape(value: string): string {
-  return (
-    value
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      // XML readers may trim or normalize edge whitespace, which a category's
-      // " A" spelling needs; character references survive.
-      .replace(/^\s+|\s+$/g, (space) => Array.from(space, (c) => `&#${c.codePointAt(0)};`).join(""))
-  );
 }
 
 /** Render a number without scientific notation and without trailing zeros. */

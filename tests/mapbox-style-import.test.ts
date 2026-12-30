@@ -145,6 +145,34 @@ describe("parseMapboxStyle round-trips exported symbology", () => {
     );
   });
 
+  it("keeps a usable color when another spelling has an unsupported one", () => {
+    const parsed = parseMapboxStyle({
+      version: 8,
+      sources: {},
+      layers: [
+        {
+          id: "zones",
+          type: "fill",
+          source: "s",
+          paint: {
+            "fill-color": [
+              "match",
+              ["to-string", ["get", "zone"]],
+              " A",
+              "red",
+              "A",
+              "#00ff00",
+              "#000000",
+            ],
+          },
+        },
+      ],
+    });
+    assert.deepEqual(parsed.style.vectorStyleStops, [
+      { value: "A", color: "#00ff00", aliases: [" A"] },
+    ]);
+  });
+
   it("recovers a single-symbol polygon fill and stroke", () => {
     const original = style({
       fillColor: "#123456",

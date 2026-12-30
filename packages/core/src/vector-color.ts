@@ -464,8 +464,8 @@ export function categorizedValueLabel(value: unknown): string | null {
 }
 
 /**
- * One stop per label, with the first color and every raw spelling from the
- * stops. Imported and saved styles may hold a separate row per spelling.
+ * One stop per label, with the first paintable color and every raw spelling
+ * from the stops. Imported and saved styles may hold a separate row per spelling.
  */
 export function mergeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
   const categories = new Map<string, { stop: VectorStyleStop; aliases: Set<string> }>();
@@ -486,6 +486,9 @@ export function mergeCategorizedStops(stops: readonly VectorStyleStop[]): Vector
         aliases: new Set(),
       };
       categories.set(label, category);
+    } else if (!isHexColor(category.stop.color) && isHexColor(stop.color)) {
+      // The renderer skips other colors, so one must not hide a usable color.
+      category.stop.color = stop.color;
     }
 
     const raw = String(stop.value);
