@@ -126,7 +126,6 @@ pub(crate) async fn start_geolibre_sidecar(
     _network_mode: Option<String>,
     _remote_dataset_hosts: Option<Vec<String>>,
     _database_hosts: Option<Vec<String>>,
-    _database_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
     Err("The GeoLibre processing server is not available in the Mac App Store build.".to_string())
 }
