@@ -17,6 +17,7 @@ import {
   effectiveVectorRules,
   heatmapRampColors,
   interpolateRampColors,
+  mergeCategorizedStops,
   isHexColor,
   proportionalSizeRange,
   renderBivariateLegendSvg,
@@ -765,7 +766,8 @@ function vectorParts(
 } {
   const style = layer.style;
   const mode = styleValue(style, "vectorStyleMode");
-  const stops = styleValue(style, "vectorStyleStops");
+  const savedStops = styleValue(style, "vectorStyleStops");
+  const stops = mode === "categorized" ? mergeCategorizedStops(savedStops) : savedStops;
   const diagrams: RawRow[] = diagramSwatches(layer).map((swatch) => ({
     label: swatch.label,
     color: swatch.color,

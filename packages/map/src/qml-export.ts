@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAYER_STYLE,
+  expandCategorizedStops,
   isHexColor,
   parseJsonExpression,
   STROKE_DASH_PRESETS,
@@ -436,12 +437,11 @@ function categorizedRenderer(
   const categories: string[] = [];
   const symbols: string[] = [];
   let index = 0;
-  let dropped = false;
-  for (const stop of stops) {
-    if (String(stop.value).trim().length === 0 || !isHexColor(stop.color)) {
-      dropped = true;
-      continue;
-    }
+  const valid = stops.filter(
+    (stop) => String(stop.value).trim().length > 0 && isHexColor(stop.color),
+  );
+  const dropped = valid.length < stops.length;
+  for (const stop of expandCategorizedStops(valid)) {
     const value = xmlEscape(String(stop.value));
     const label = xmlEscape(stop.label || String(stop.value));
     categories.push(

@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAYER_STYLE,
+  mergeCategorizedStops,
   removeTrailingJsonCommas,
   styleValue,
   type GeoLibreLayer,
@@ -193,29 +194,22 @@ export function normalizeVectorStyleStops(
   mode: VectorStyleMode,
   stops: VectorStyleStop[],
 ): VectorStyleStop[] {
-  const labels = new Set<string>();
-  return stops
-    .map((stop) => ({
-      value:
-        mode === "graduated" && typeof stop.value === "string"
-          ? Number.parseFloat(stop.value)
-          : typeof stop.value === "string"
-            ? stop.value.trim()
-            : stop.value,
-      color: stop.color.trim(),
-    }))
-    .filter((stop) => {
-      if (!/^#[0-9a-f]{6}$/i.test(stop.color)) return false;
-      if (mode === "graduated") {
-        return typeof stop.value === "number" && Number.isFinite(stop.value);
-      }
-      // Categories match by label, and MapLibre rejects a `match` that repeats
-      // one, such as "A" and " A" or 1 and "1".
-      const label = String(stop.value).trim();
-      if (!label || labels.has(label)) return false;
-      labels.add(label);
-      return true;
-    });
+  const colored = stops
+    .map((stop) => ({ ...stop, color: stop.color.trim() }))
+    .filter((stop) => /^#[0-9a-f]{6}$/i.test(stop.color));
+  if (mode === "graduated") {
+    return colored
+      .map(({ value, color }) => ({
+        value: typeof value === "string" ? Number.parseFloat(value) : value,
+        color,
+      }))
+      .filter((stop) => Number.isFinite(stop.value));
+  }
+  return mergeCategorizedStops(colored).map(({ value, color, spellings }) => ({
+    value: typeof value === "string" ? value.trim() : value,
+    color,
+    ...(spellings ? { spellings } : {}),
+  }));
 }
 
 export function nextStopColor(index: number): string {

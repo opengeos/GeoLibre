@@ -27,6 +27,7 @@ import {
   compileLayerFilters,
   effectiveVectorRules,
   ruleBasedVisibilityFilter,
+  mergeCategorizedStops,
   styleValue,
   type GeoLibreLayer,
   type LayerGroup,
@@ -364,13 +365,13 @@ function classificationConfig(
   const mode = styleValue(style, "vectorStyleMode");
   const property = styleValue(style, "vectorStyleProperty").trim();
   if (mode === "categorized" && property) {
-    const categories = styleValue(style, "vectorStyleStops")
-      .filter((stop) => String(stop.value).trim() && /^#[0-9a-f]{6}$/i.test(stop.color))
-      .map((stop) => ({
-        value: String(stop.value).trim(),
-        color: stop.color,
-        label: stop.label?.trim() || String(stop.value).trim(),
-      }));
+    const categories = mergeCategorizedStops(
+      styleValue(style, "vectorStyleStops").filter((stop) => /^#[0-9a-f]{6}$/i.test(stop.color)),
+    ).map((stop) => ({
+      value: String(stop.value).trim(),
+      color: stop.color,
+      label: stop.label?.trim() || String(stop.value).trim(),
+    }));
     return categories.length
       ? { mode: "categorical", column: property, ramp: "custom", categories }
       : null;

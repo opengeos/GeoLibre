@@ -12,6 +12,7 @@ import {
   normalizeHexColor,
   proportionalSizeRange,
   ruleBasedVisibilityFilter,
+  mergeCategorizedStops,
   styleValue,
   VALUE_ARROW_EDGE,
   valueArrowRotation,
@@ -167,7 +168,11 @@ export function legendSwatchesForLayer(
       return [...labelledBase, ...generated];
     };
     const mode = styleValue(layer.style, "vectorStyleMode");
-    const stops = styleValue(layer.style, "vectorStyleStops");
+    const savedStops = styleValue(layer.style, "vectorStyleStops");
+    const stops =
+      mode === "categorized" && Array.isArray(savedStops)
+        ? mergeCategorizedStops(savedStops)
+        : savedStops;
     // Diagram symbology adds one labeled swatch per charted attribute after the
     // base symbology's swatches, mirroring the QGIS legend.
     const diagrams = diagramSwatches(layer);

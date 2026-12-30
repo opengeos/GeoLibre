@@ -195,21 +195,25 @@ export function createCategorizedStops(
       value: string | number;
       count: number;
       firstSeen: number;
+      spellings: Set<string>;
     }
   >();
   for (const value of propertyValues ?? getPropertyValues(layer, property)) {
     const label = categorizedValueLabel(value);
     if (label === null) continue;
-    const category = categories.get(label);
+    let category = categories.get(label);
     if (category) {
       category.count += 1;
     } else {
-      categories.set(label, {
+      category = {
         value: value as string | number,
         count: 1,
         firstSeen: categories.size,
-      });
+        spellings: new Set(),
+      };
+      categories.set(label, category);
     }
+    if (String(value) !== label) category.spellings.add(String(value));
   }
 
   const count = clampClassCount(classCount, 1, MAX_MANUAL_CATEGORIZED_VALUES);
@@ -235,6 +239,7 @@ export function createCategorizedStops(
     color:
       colors[index] ??
       CLASSIFICATION_FALLBACK_COLORS[index % CLASSIFICATION_FALLBACK_COLORS.length]!,
+    ...(category.spellings.size > 0 ? { spellings: [...category.spellings] } : {}),
   }));
 }
 

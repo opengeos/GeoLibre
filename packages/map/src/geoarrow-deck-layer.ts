@@ -13,6 +13,7 @@ import {
   getGeoArrowColumnValue,
   getGeoArrowFeature,
   graduatedStops,
+  mergeCategorizedStops,
   isColumnValueValid,
   styleValue,
   type GeoArrowBatch,
@@ -572,7 +573,7 @@ function resolveFeatureColors(
       parsedMap.set(key, parseCssColorRgba(val, opacityFactor));
     }
     for (let i = 0; i < count; i++) {
-      const key = readStringFeatureValue(batch, field, i);
+      const key = readStringFeatureValue(batch, field, i)?.trim() ?? null;
       const rgba = (key !== null ? parsedMap.get(key) : undefined) ?? fallback;
       const o = i * 4;
       out[o] = rgba[0];
@@ -1530,8 +1531,9 @@ export function buildGeoArrowDeckOptionsFromLayer(
     style.vectorStyleStops.length > 0
   ) {
     const colors: Record<string, string> = Object.create(null) as Record<string, string>;
-    for (const stop of style.vectorStyleStops) {
-      colors[String(stop.value)] = stop.color;
+    // The feature values are trimmed when they are looked up.
+    for (const stop of mergeCategorizedStops(style.vectorStyleStops)) {
+      colors[String(stop.value).trim()] = stop.color;
     }
     categorized = {
       field: style.vectorStyleProperty,

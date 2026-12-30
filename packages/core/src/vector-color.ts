@@ -5,6 +5,7 @@ import {
   type LayerStyle,
   type StrokeDashPreset,
   type VectorRule,
+  type VectorStyleStop,
 } from "./types";
 import { getVectorColorRamp } from "./color-ramp";
 import { getActiveSemiMajorAxisMeters } from "./ellipsoids";
@@ -488,15 +489,18 @@ export function vectorColorExpression(style: LayerStyle, fallbackColor: string):
   if (!property) return fallbackColor;
 
   if (mode === "categorized") {
-    const stops = styleValue(style, "vectorStyleStops").filter(
-      (stop) => String(stop.value).trim().length > 0 && isHexColor(stop.color),
+    const stops = mergeCategorizedStops(
+      styleValue(style, "vectorStyleStops").filter((stop) => isHexColor(stop.color)),
     );
     if (stops.length === 0) return fallbackColor;
 
     return [
       "match",
       ["to-string", ["get", property]],
-      ...stops.flatMap((stop) => [String(stop.value).trim(), stop.color]),
+      ...stops.flatMap(({ value, color, spellings }) => {
+        const label = String(value).trim();
+        return [spellings ? [label, ...spellings] : label, color];
+      }),
       fallbackColor,
     ];
   }
@@ -514,6 +518,52 @@ export function vectorColorExpression(style: LayerStyle, fallbackColor: string):
     stops[0].color,
     ...stops.slice(1).flatMap((stop) => [stop.value, stop.color]),
   ];
+}
+
+/**
+ * The categories of a style, one per label. Two values that differ only by
+ * surrounding spaces or by type (`1` and `"1"`) are one category: the first
+ * keeps its color, and takes over how the others are written as
+ * {@link VectorStyleStop.spellings}. MapLibre rejects a `match` that repeats a
+ * label, and projects saved before categories were merged can hold such stops.
+ * Blank categories are dropped.
+ *
+ * @param stops - The stops of a categorized style.
+ * @returns The merged stops, in their original order.
+ */
+export function mergeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+  const categories = new Map<string, { stop: VectorStyleStop; spellings: Set<string> }>();
+  for (const stop of stops) {
+    const label = String(stop.value).trim();
+    if (!label) continue;
+    const category = categories.get(label) ?? { stop, spellings: new Set<string>() };
+    categories.set(label, category);
+    const saved = Array.isArray(stop.spellings) ? stop.spellings : [];
+    // A spelling left over from before the value was edited no longer fits.
+    for (const spelling of [String(stop.value), ...saved]) {
+      if (typeof spelling === "string" && spelling !== label && spelling.trim() === label) {
+        category.spellings.add(spelling);
+      }
+    }
+  }
+  return [...categories.values()].map(({ stop: { spellings: _, ...stop }, spellings }) =>
+    spellings.size > 0 ? { ...stop, spellings: [...spellings] } : stop,
+  );
+}
+
+/**
+ * The categories of a style with one stop for every spelling, for the symbology
+ * formats that match a category by its exact value.
+ *
+ * @param stops - The stops of a categorized style.
+ * @returns The merged stops, each followed by one per other spelling.
+ */
+export function expandCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+  return mergeCategorizedStops(stops).flatMap(({ spellings, ...stop }) => {
+    if (!spellings) return [stop];
+    const label = String(stop.value).trim();
+    return [label, ...spellings].map((value) => ({ ...stop, value, label: stop.label || label }));
+  });
 }
 
 /**

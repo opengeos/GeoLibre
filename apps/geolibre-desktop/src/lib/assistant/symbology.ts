@@ -1,6 +1,7 @@
 import {
   createGraduatedClassBreaks,
   interpolateRampColors,
+  mergeCategorizedStops,
   type GeoLibreLayer,
   type LayerStyle,
   type VectorStyleStop,
@@ -127,21 +128,14 @@ function customGraduatedStops(breaks: number[], colorRamp: string): VectorStyleS
 function categorizedStops(values: unknown[], colorRamp: string): VectorStyleStop[] {
   // Cap categories so a high-cardinality field can't produce a giant legend.
   const MAX_CATEGORIES = 24;
-  const distinct: string[] = [];
-  const seen = new Set<string>();
-  for (const value of values) {
-    const key = String(value);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    distinct.push(key);
-    if (distinct.length >= MAX_CATEGORIES) break;
-  }
+  const distinct = mergeCategorizedStops(
+    [...new Set(values.map(String))].map((value) => ({ value, color: "" })),
+  ).slice(0, MAX_CATEGORIES);
   const colors = interpolateRampColors(colorRamp, distinct.length);
-  return distinct.map((value, index) => ({
-    value,
-    color: colors[index],
-    label: value,
-  }));
+  return distinct.map((stop, index) => {
+    const label = String(stop.value).trim();
+    return { ...stop, value: label, color: colors[index], label };
+  });
 }
 
 /**

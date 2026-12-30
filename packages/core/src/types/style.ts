@@ -204,6 +204,11 @@ export interface VectorStyleStop {
   value: string | number;
   color: string;
   label?: string;
+  /**
+   * How else a category is written in the data, differing from {@link value}
+   * only by surrounding spaces. MapLibre cannot trim, so each one is matched.
+   */
+  spellings?: string[];
 }
 
 /** Attribute-driven labeling for a vector layer (rendered as a MapLibre symbol layer). */

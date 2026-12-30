@@ -1,6 +1,7 @@
 import {
   DEFAULT_LAYER_STYLE,
   effectiveVectorRules,
+  expandCategorizedStops,
   isHexColor,
   parseJsonExpression,
   strokeBlurValue,
@@ -501,8 +502,7 @@ function categorizedRules(
   // Skip stops with a blank value or an invalid color, matching how
   // vectorColorExpression filters them out of the live `match` expression, so
   // the exported SLD renders the same categories the map does.
-  for (const stop of stops) {
-    if (String(stop.value).trim().length === 0 || !isHexColor(stop.color)) continue;
+  for (const stop of expandCategorizedStops(stops.filter(({ color }) => isHexColor(color)))) {
     const paint = { ...base, fillColor: stop.color };
     rules.push(
       rule(
