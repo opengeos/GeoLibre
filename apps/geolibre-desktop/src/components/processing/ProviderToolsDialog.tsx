@@ -66,6 +66,10 @@ export function ProviderToolsDialog(): ReactElement {
   const [log, setLog] = useState<string[]>([]);
   const cancelRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Read through a ref when seeding defaults: a layer change (including the
+  // output a run just added) must not reset the form or wipe the log.
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
 
   // Resolve the selection: the requested key, else the first tool.
   const selected: ProviderToolEntry | undefined = useMemo(() => {
@@ -81,10 +85,15 @@ export function ProviderToolsDialog(): ReactElement {
   // Seed defaults whenever the selected tool changes.
   useEffect(() => {
     if (!selected) return;
-    setParams(buildToolDefaultParameters({ parameters: selected.tool.parameters }, { layers }));
+    setParams(
+      buildToolDefaultParameters(
+        { parameters: selected.tool.parameters },
+        { layers: layersRef.current },
+      ),
+    );
     setLog([]);
     setProgress(null);
-  }, [selected, layers]);
+  }, [selected]);
 
   const groups = useMemo(() => {
     const byProvider = new Map<string, { name: string; tools: ProviderToolEntry[] }>();
