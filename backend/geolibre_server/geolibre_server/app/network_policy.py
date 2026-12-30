@@ -41,12 +41,34 @@ MODE_STRICT_OFFLINE = "strict-offline"
 MODE_INSTITUTIONAL = "institutional"
 NETWORK_MODES = (MODE_ONLINE, MODE_STRICT_OFFLINE, MODE_INSTITUTIONAL)
 
-_REMOTE_PATH = re.compile(
-    r"^\s*(?:/vsi(?:curl|s3|gs|az|adls|oss|swift|hdfs|webhdfs)(?:_streaming)?/"
-    r"|[a-z][a-z0-9+.-]*://)",
+# A network VSI handler anywhere in the path: leading (``/vsicurl/…``), chained
+# behind a local one (``/vsizip//vsicurl/…``, ``/vsitar/{/vsis3/…}/…``) or in
+# the query form (``/vsicurl?url=…``).
+_REMOTE_VSI = re.compile(
+    r"/(vsi(?:curl|s3|gs|az|adls|oss|swift|hdfs|webhdfs))(?:_streaming)?([/?])",
     re.IGNORECASE,
 )
-_VSI_PREFIX = re.compile(r"^\s*/(vsi[a-z0-9]+?)(?:_streaming)?/", re.IGNORECASE)
+_LEADING_SCHEME = re.compile(r"^\s*([a-z][a-z0-9+.-]*)://", re.IGNORECASE)
+# GDAL drivers that open their own connection from a ``DRIVER:`` prefix: OGC
+# services, plain HTTP, vector tiles, STAC, cloud catalogs and database servers.
+_REMOTE_DRIVER_PREFIX = re.compile(
+    r"^\s*(WMS|WMTS|WCS|WFS|OAPIF|OGCAPI|HTTP|HTTPS|FTP|MVT|EEDA|EEDAI|STACIT|STACTA"
+    r"|PLScenes|NGW|Carto|AmigoCloud|Elasticsearch|ES|CSW|DAAS"
+    r"|PG|PGB|PostgreSQL|MSSQL|MSSQLSpatial|MySQL|ODBC|OCI|IDB):",
+    re.IGNORECASE,
+)
+# An inline service description handed to GDAL instead of a path.
+_REMOTE_XML = re.compile(
+    r"^\s*<\s*(GDAL_WMS|WMS|GDAL_WMTS|WMTS|Capabilities|VRTDataset)\b", re.IGNORECASE
+)
+_XML_SERVER_URL = re.compile(r"<\s*ServerUrl\s*>\s*([^<\s]+)", re.IGNORECASE)
+_CONNECTION_HOST = re.compile(r"(?:^|[\s;])host(?:addr)?\s*=\s*'?([^\s;']+)", re.IGNORECASE)
+_CONNECTION_PORT = re.compile(r"(?:^|[\s;])port\s*=\s*'?(\d{1,5})", re.IGNORECASE)
+# GDAL drivers skipped in strict offline mode: everything that fetches on its own.
+GDAL_NETWORK_DRIVERS = (
+    "WMS WMTS WCS WFS OAPIF OGCAPI HTTP MVT EEDA EEDAI STACIT STACTA PLScenes NGW Carto "
+    "AmigoCloud Elasticsearch CSW DAAS PostGISRaster PostgreSQL MSSQLSpatial MySQL ODBC OCI IDB"
+)
 _LOCAL_SCHEMES = frozenset({"file"})
 # Well-known NAT64 prefix: the low 32 bits are the IPv4 destination.
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -226,13 +248,35 @@ def remote_path_target(path: str) -> tuple[str, str | None, int | None]:
     cloud endpoint for that bucket or container.
     """
     text = path.strip()
-    vsi = _VSI_PREFIX.match(text)
+    vsi = _REMOTE_VSI.search(text)
     if vsi:
         driver = vsi.group(1).lower()
         rest = text[vsi.end() :]
+        if "{" in text[: vsi.start()]:
+            # Brace chaining: /vsitar/{/vsicurl/https://…/a.tar}/inner
+            rest = rest.split("}", 1)[0]
+        if vsi.group(2) == "?":
+            # Query form: /vsicurl?url=https://…&max_retry=…
+            params = urllib.parse.parse_qs(rest, keep_blank_values=True)
+            rest = (params.get("url") or [""])[0]
         if driver == "vsicurl":
             return _url_target(rest)
         return ("bucket", rest.split("/", 1)[0].lower() or None, None)
+    prefix = _REMOTE_DRIVER_PREFIX.match(text)
+    if prefix:
+        rest = text[prefix.end() :].strip()
+        if "://" in rest:
+            return _url_target(rest)
+        host = _CONNECTION_HOST.search(rest)
+        port = _CONNECTION_PORT.search(rest)
+        return (
+            "url",
+            host.group(1).lower().rstrip(".") if host else None,
+            int(port.group(1)) if port else None,
+        )
+    if _REMOTE_XML.match(text):
+        server = _XML_SERVER_URL.search(text)
+        return _url_target(server.group(1)) if server else ("url", None, None)
     if "://" in text:
         scheme = text.split("://", 1)[0].lower()
         if scheme in {"http", "https", "ftp", "ftps"}:
@@ -279,11 +323,19 @@ def check_egress(url: str) -> None:
 
 
 def is_remote_path(path: str) -> bool:
-    """Whether a dataset path would make GDAL or a reader open a network connection."""
-    if not _REMOTE_PATH.match(path):
-        return False
-    scheme = path.strip().split("://", 1)[0].lower() if "://" in path else ""
-    return scheme not in _LOCAL_SCHEMES
+    """Whether a dataset path would make GDAL or a reader open a network connection.
+
+    Covers a network VSI handler anywhere in the path (also chained behind
+    ``/vsizip/``-style local handlers, or in the ``/vsicurl?url=`` form), a
+    ``scheme://`` URL other than ``file://``, a ``DRIVER:`` prefix of a GDAL
+    driver that connects on its own (OGC services, HTTP, PostgreSQL …) and an
+    inline ``<GDAL_WMS>`` service description.
+    """
+    text = path.strip()
+    if _REMOTE_VSI.search(text) or _REMOTE_DRIVER_PREFIX.match(text) or _REMOTE_XML.match(text):
+        return True
+    scheme = _LEADING_SCHEME.match(text)
+    return bool(scheme) and scheme.group(1).lower() not in _LOCAL_SCHEMES
 
 
 def check_local_path(path: str) -> None:
@@ -322,12 +374,17 @@ def apply_gdal_environment() -> None:
     """Keep GDAL's network drivers in step with the policy for this process.
 
     Only sets variables the operator did not set, so an explicit choice wins.
-    Strict offline turns every network driver off; otherwise the HTTP driver
-    stays off as long as no remote dataset host is trusted, so a dataset that
-    references ``/vsicurl/`` internally cannot make the sidecar fetch.
+    Strict offline skips every GDAL driver that fetches on its own
+    (``GDAL_SKIP``) and makes ``/vsicurl/``-style opens fail before a request
+    through the extension allowlist (a path ending in ``.none`` is the one
+    residual the allowlist cannot express; ``check_local_path`` refuses it
+    earlier). Otherwise the ``/vsicurl/`` allowlist stays closed as long as no
+    remote dataset host is trusted, so a dataset that references ``/vsicurl/``
+    internally cannot make the sidecar fetch.
     """
     if is_strict_offline():
-        # No HTTP driver at all: /vsicurl/ and friends fail fast instead of hanging.
+        # Network drivers off, and /vsicurl/ opens refused before any request.
+        os.environ.setdefault("GDAL_SKIP", GDAL_NETWORK_DRIVERS)
         os.environ.setdefault("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", "none")
         os.environ.setdefault("GDAL_HTTP_TIMEOUT", "1")
         os.environ.setdefault("GDAL_HTTP_MAX_RETRY", "0")

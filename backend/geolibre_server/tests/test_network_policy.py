@@ -81,6 +81,23 @@ def test_error_redacts_credentials_and_query(strict):
         ("https://example.com/dem.tif", True),
         ("s3://bucket/dem.tif", True),
         ("  HTTP://example.com/x", True),
+        # Chained, query-form, driver-prefixed and inline-XML remote paths.
+        ("/vsizip//vsicurl/https://evil.example/a.zip/x.shp", True),
+        ("/vsitar/{/vsis3/bucket/a.tar}/inner.tif", True),
+        ("/vsicurl?max_retry=3&url=https://evil.example/dem.tif", True),
+        ("WMS:https://maps.example.com/wms?SERVICE=WMS", True),
+        ("wfs:https://maps.example.com/wfs", True),
+        ("HTTP:https://evil.example/dem.tif", True),
+        ("MVT:https://tiles.example.com/{z}/{x}/{y}.pbf", True),
+        ("PG:host=db.example.com dbname=gis", True),
+        ("PG:dbname=gis", True),
+        (
+            '<GDAL_WMS><Service name="TMS"><ServerUrl>https://t.example/${z}</ServerUrl></Service></GDAL_WMS>',
+            True,
+        ),
+        ("C:\\data\\dem.tif", False),
+        ("/vsizip//data/archive.zip/x.shp", False),
+        ("/data/WMS:not-a-prefix.tif", False),
     ],
 )
 def test_remote_path_detection(path, remote):
@@ -93,16 +110,43 @@ def test_check_local_path_refuses_remote_paths_in_strict_mode(monkeypatch):
     np.check_local_path("/vsicurl/https://example.com/dem.tif")
     monkeypatch.setenv(np.NETWORK_MODE_ENV, "strict-offline")
     np.check_local_path("/data/dem.tif")
-    with pytest.raises(np.EgressBlockedError, match="strict offline"):
-        np.check_local_path("/vsicurl/https://example.com/dem.tif")
+    np.check_local_path("/vsizip//data/archive.zip/x.shp")
+    for path in (
+        "/vsicurl/https://example.com/dem.tif",
+        "/vsizip//vsicurl/https://example.com/a.zip/x.shp",
+        "/vsicurl?url=https://example.com/dem.tif",
+        "WMS:https://example.com/wms",
+        "HTTP:https://example.com/dem.tif",
+        "PG:host=db.example.com dbname=gis",
+        '<GDAL_WMS><Service name="TMS"><ServerUrl>https://example.com/${z}</ServerUrl></Service></GDAL_WMS>',
+    ):
+        with pytest.raises(np.EgressBlockedError, match="strict offline"):
+            np.check_local_path(path)
+
+
+def test_driver_prefixed_paths_follow_the_allowlist(monkeypatch):
+    monkeypatch.delenv(np.NETWORK_MODE_ENV, raising=False)
+    monkeypatch.setenv(np.REMOTE_DATASET_HOSTS_ENV, "maps.example.com, db.example.com:5433")
+    np.check_local_path("WMS:https://maps.example.com/wms")
+    np.check_local_path("PG:host=db.example.com port=5433 dbname=gis")
+    with pytest.raises(np.EgressBlockedError, match="not listed"):
+        np.check_local_path("WMS:https://other.example.com/wms")
+    with pytest.raises(np.EgressBlockedError, match="cannot tell which host"):
+        np.check_local_path("PG:dbname=gis")
 
 
 def test_gdal_environment_is_only_applied_in_strict_mode(monkeypatch):
-    for key in ("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", "PROJ_NETWORK", "GDAL_HTTP_TIMEOUT"):
+    for key in (
+        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS",
+        "PROJ_NETWORK",
+        "GDAL_HTTP_TIMEOUT",
+        "GDAL_SKIP",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv(np.NETWORK_MODE_ENV, raising=False)
     np.apply_gdal_environment()
     assert "PROJ_NETWORK" not in os.environ
+    assert "GDAL_SKIP" not in os.environ
 
     monkeypatch.setenv(np.NETWORK_MODE_ENV, "strict-offline")
     monkeypatch.setenv("GDAL_HTTP_TIMEOUT", "30")  # operator's own value wins
@@ -110,6 +154,8 @@ def test_gdal_environment_is_only_applied_in_strict_mode(monkeypatch):
     assert os.environ["CPL_VSIL_CURL_ALLOWED_EXTENSIONS"] == "none"
     assert os.environ["PROJ_NETWORK"] == "OFF"
     assert os.environ["GDAL_HTTP_TIMEOUT"] == "30"
+    for driver in ("WMS", "WFS", "HTTP", "MVT", "PostgreSQL", "MSSQLSpatial"):
+        assert driver in os.environ["GDAL_SKIP"].split()
 
 
 # --------------------------------------------------------------------------------------
@@ -276,6 +322,20 @@ def test_remote_dataset_hosts_parse_and_ignore_junk(monkeypatch):
         ("/vsigs/gcs-bucket/dem.tif", ("bucket", "gcs-bucket", None)),
         ("/vsicurl/", ("url", None, None)),
         ("/vsis3/", ("bucket", None, None)),
+        ("/vsizip//vsicurl/https://evil.example/a.zip/x.shp", ("url", "evil.example", None)),
+        ("/vsitar/{/vsis3/my-bucket/a.tar}/inner.tif", ("bucket", "my-bucket", None)),
+        (
+            "/vsicurl?max_retry=3&url=https://evil.example:8443/dem.tif",
+            ("url", "evil.example", 8443),
+        ),
+        ("WMS:https://maps.example.com/wms?SERVICE=WMS", ("url", "maps.example.com", None)),
+        ("HTTP:https://evil.example/dem.tif", ("url", "evil.example", None)),
+        ("PG:host=DB.example.com port=5433 dbname=gis", ("url", "db.example.com", 5433)),
+        ("PG:dbname=gis", ("url", None, None)),
+        (
+            '<GDAL_WMS><Service name="TMS"><ServerUrl>https://t.example/${z}</ServerUrl></Service></GDAL_WMS>',
+            ("url", "t.example", None),
+        ),
     ],
 )
 def test_remote_path_target(path, expected):
