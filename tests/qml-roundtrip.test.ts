@@ -75,6 +75,11 @@ describe("QML round-trip (style → QML → style)", () => {
       ],
     });
     assert.deepEqual(roundTrip(input, "polygon").vectorStyleStops, input.vectorStyleStops);
+    // QGIS skips a category whose symbol an earlier one already used.
+    const { qml } = buildQml(layer(input), fc("polygon"));
+    const used = Array.from(qml.matchAll(/<category [^>]*symbol="(\d+)"/g), (match) => match[1]);
+    assert.equal(used.length, 9);
+    assert.equal(new Set(used).size, used.length);
   });
 
   it("exports the first valid color of saved categories that share a label", () => {

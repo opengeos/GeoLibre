@@ -417,7 +417,7 @@ function singleRenderer(
   return `<renderer-v2 type="singleSymbol" forceraster="0" symbollevels="0" enableorderby="0"><symbols>${symbol}</symbols></renderer-v2>`;
 }
 
-/** The categorized renderer (one category per spelling, one symbol per stop, plus a default). */
+/** The categorized renderer (one category + symbol per spelling, plus a default). */
 function categorizedRenderer(
   geometry: SymbolGeometry,
   style: LayerStyle,
@@ -436,13 +436,15 @@ function categorizedRenderer(
   for (const stop of normalizeCategorizedStops(stops)) {
     const label = xmlEscape(stop.label || String(stop.value));
     // QGIS compares strings exactly, so each raw spelling gets its own category.
+    // It also takes a symbol out of its lookup once a category uses it, so they
+    // cannot share one.
     for (const spelling of categorizedStopSpellings(stop)) {
       categories.push(
         `<category value="${xmlEscape(spelling)}" symbol="${index}" label="${label}" render="true"/>`,
       );
+      symbols.push(symbolXml(geometry, String(index), stop.color, paint, opacity, warnings));
+      index += 1;
     }
-    symbols.push(symbolXml(geometry, String(index), stop.color, paint, opacity, warnings));
-    index += 1;
   }
   if (dropped) {
     warnings.push(
