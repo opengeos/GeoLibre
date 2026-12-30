@@ -161,7 +161,7 @@ let lastPlanarGrid: PlanarGrid | null = null;
 function applyMeasureCalculator(control: MeasureControl): void {
   const ellipsoid = getEllipsoid(useAppStore.getState().preferences.map.ellipsoidId);
   control.setCalculator(
-    measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid(), (grid) => {
+    measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid, (grid) => {
       lastPlanarGrid = grid;
     }),
   );
@@ -247,6 +247,10 @@ async function openStandaloneMeasureControl(
   const { MeasureControl: MeasureControlClass } = await getComponentsConstructors();
   if (request !== measureRequest) return false;
 
+  // The planar calculator reads the map's CRS at each measurement, so the
+  // reader must exist from the first measurement on, collapsed panel or not.
+  // engine-audit-allow: getMap-mapbox
+  measureMapReader ??= () => app.getMap?.() ?? null;
   measureControl ??= createMeasureControl(MeasureControlClass, collapsed);
 
   if (!measureControlMounted) {
@@ -298,13 +302,11 @@ function attachMeasurePanelAddons(app: GeoLibreAppAPI, control: MeasureControl):
     // the readouts depend on MapLibre's terrain either way.
     // engine-audit-allow: getMap-mapbox
     const getMap = () => (app.getMap?.() ?? null) as TerrainMapLike | null;
-    measureMapReader = getMap;
     const detachTerrain = attachTerrainMeasure(control, getMap);
     const detachMethod = attachMeasureMethodPicker(control);
     detach = () => {
       detachTerrain();
       detachMethod();
-      measureMapReader = null;
     };
     makeMeasurePanelResizable(control);
   };
@@ -445,7 +447,7 @@ export function bindMeasureControlEllipsoid(control: MeasureControl): () => void
     const ellipsoid = getEllipsoid(id);
     // The chosen method survives a body switch: planar stays planar on Mars.
     control.setCalculator(
-      measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid(), (grid) => {
+      measureCalculatorFor(measureMethod, ellipsoid, activeMapGrid, (grid) => {
         lastPlanarGrid = grid;
       }),
     );
@@ -472,7 +474,7 @@ function createMeasureControl(
     ...measureUnits,
     collapsed,
     radius: meanRadiusMeters(initialEllipsoid),
-    calculator: measureCalculatorFor(measureMethod, initialEllipsoid, activeMapGrid(), (grid) => {
+    calculator: measureCalculatorFor(measureMethod, initialEllipsoid, activeMapGrid, (grid) => {
       lastPlanarGrid = grid;
     }),
   });
@@ -532,6 +534,7 @@ function removeMeasureControl(app: GeoLibreAppAPI): void {
   }
   measureControl = null;
   measureControlMounted = false;
+  measureMapReader = null;
   refreshLidarMeasureMirror(app);
 }
 

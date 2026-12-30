@@ -232,6 +232,28 @@ describe("planar measurement", () => {
     assert.equal(seenCodes.at(-1), "EPSG:2056");
   });
 
+  it("the planar calculator reads the map CRS at each measurement", () => {
+    const arctic = getMapCrsPreset("earth-arctic");
+    assert.ok(arctic, "the Arctic preset exists");
+    let active: { code: string; definition: string } | null = null;
+    const grids: string[] = [];
+    const calculator = createPlanarMeasureCalculator(
+      earth,
+      () => active,
+      (grid) => grids.push(grid.code),
+    );
+    const a = { lng: -45, lat: 80 };
+    const b = { lng: -44, lat: 80 };
+    const inUtm = calculator.distance(a, b);
+    active = { code: arctic.code, definition: arctic.definition };
+    const onArctic = calculator.distance(a, b);
+    assert.deepEqual(grids, ["EPSG:32623", arctic.code]);
+    assert.ok(Math.abs(inUtm - onArctic) > 0.01, `grids differ: ${inUtm} vs ${onArctic}`);
+    // A geographic map CRS set later still measures in UTM.
+    active = { code: "EPSG:4326", definition: "+proj=longlat +datum=WGS84 +no_defs" };
+    assert.equal(calculator.distance(a, b), inUtm);
+  });
+
   it("the panel's method survives a body switch and is validated", () => {
     const calls: string[] = [];
     const control = {
