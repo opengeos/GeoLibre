@@ -2051,11 +2051,11 @@ export interface GeoLibreAppAPI {
   /**
    * Contribute processing tools through a typed provider (plugin API 1.2.0).
    * The host lists the provider's tools in the Processing menu's provider
-   * tools dialog, the Model Builder palette and the assistant's algorithm
-   * catalog, records provenance (engine id/version, parameters, input hashes)
-   * for every run, and releases the provider when the plugin deactivates.
-   * Returns an unregister function (call it from `deactivate`). Re-registering
-   * the same provider id replaces it. Host runtime only: the sandbox RPC does
+   * tools dialog, records provenance (engine id/version, parameters, input
+   * hashes) for every run, and releases the provider when the plugin
+   * deactivates. Returns an unregister function (call it from `deactivate`).
+   * Re-registering the same provider id replaces it; an id another owner
+   * holds is refused. Host runtime only: the sandbox RPC does
    * not expose it. Typed optional for forward-compatibility, so call it with
    * optional chaining.
    */

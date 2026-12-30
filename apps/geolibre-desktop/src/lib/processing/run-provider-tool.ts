@@ -62,9 +62,13 @@ export async function runProviderTool(
     );
   }
   const { provider, tool } = entry;
-  // The user who clicks Run has already decided; a plugin or script that
-  // starts a tool declaring permissions asks first.
-  if (options.actor !== "user" && (tool.permissions ?? []).length > 0) {
+  // The user who clicks Run has already decided, except for a tool that
+  // declares itself destructive; a plugin or script that starts any tool
+  // declaring permissions asks first.
+  const permissions = tool.permissions ?? [];
+  const mustConfirm =
+    permissions.includes("destructive") || (options.actor !== "user" && permissions.length > 0);
+  if (mustConfirm) {
     const approved = options.confirm
       ? await options.confirm(`${provider.name}: ${tool.name}`)
       : false;

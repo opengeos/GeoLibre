@@ -1934,7 +1934,7 @@ Items use the same shape as [toolbar menus](#toolbar-menus): actions, submenus a
 
 ## Processing providers
 
-A plugin can publish **typed processing tools** that the host runs like its own: they appear in the Processing menu under *Provider tools…*, every run passes the approval gateway, and the history records provenance (provider id, engine version, SHA-256 of each input layer, output layer ids, actor). The contract lives in `@geolibre/core` (`ProcessingToolProvider`, `ProviderToolDescriptor`, `ProviderJobHandle`, `ProvenanceRecord`) so an engine can be anything: client code, a sidecar job, or an external program behind a process boundary.
+A plugin can publish **typed processing tools** that the host runs like its own: they appear in the Processing menu under *Provider tools…*, the host asks before an automated run of a permissioned tool and before any `destructive` one, and the history records provenance (provider id, engine version, SHA-256 of each input layer, output layer ids, actor). The contract lives in `@geolibre/core` (`ProcessingToolProvider`, `ProviderToolDescriptor`, `ProviderJobHandle`, `ProvenanceRecord`) so an engine can be anything: client code, a sidecar job, or an external program behind a process boundary.
 
 ```typescript
 const dispose = app.registerProcessingProvider?.({
@@ -1952,7 +1952,7 @@ const dispose = app.registerProcessingProvider?.({
       ],
       inputs: [{ id: "layer", label: "Input", kind: "vector", required: true }],
       outputs: [{ id: "out", label: "Output", kind: "vector" }],
-      executionMode: "client",
+      executionMode: "inline",
       permissions: ["write-project"],
     },
   ],
@@ -1980,7 +1980,7 @@ const dispose = app.registerProcessingProvider?.({
 });
 ```
 
-`parameters` use the same `AlgorithmParameter` vocabulary as the built-in Vector tools, so the host renders the form; `layer`-typed parameters are resolved to layers in `ctx.layers` and hashed into the provenance. `permissions` drive the approval gateway: a `user`-initiated run of a `write-project` tool proceeds silently, an automated actor (assistant, MCP client, plugin) is asked first, and `destructive` tools are always confirmed. Register in `activate`; the host releases a plugin's providers on deactivate or failed activation, and the returned disposer only removes your own registration. Vector outputs are added as layers marked as processing outputs; `file` and `value` outputs are recorded only.
+`parameters` use the same `AlgorithmParameter` vocabulary as the built-in Vector tools, so the host renders the form; `layer`-typed parameters are resolved to layers in `ctx.layers` and hashed into the provenance. `permissions` decide when the host asks first: a `user`-initiated run of a `write-project` tool proceeds silently, an automated actor (assistant, MCP client, plugin) is asked first, and `destructive` tools are always confirmed. Today the Processing menu, the provider tools dialog and `runProviderTool` read the registry; the descriptor carries ports and permissions so the Model Builder, batch runner and assistant can adopt the same tools later without a second contract. Register in `activate`; the host releases a plugin's providers on deactivate or failed activation, and the returned disposer only removes your own registration. Vector outputs are added as layers marked as processing outputs; `file` and `value` outputs are recorded only.
 
 Plugins **bundled with the host** that drive the **processing sidecar** (desktop and Docker builds) use `app.fetchSidecar?.(path, init)`: the host attaches the per-launch token and rejects when the deployment denies `processing:run` or the sidecar is off, so the plugin never handles the token or the base URL. External plugins (zip or manifest) do not receive `fetchSidecar`, because the token authorises every sidecar route; they contribute tools through `registerProcessingProvider` and run them with their own engine. `GET /providers` lists the sidecar's external-engine adapters with typed tool catalogues (the base seam ships none; an adapter subclasses `ProviderAdapter` in `backend/geolibre_server/geolibre_server/providers/`); `POST /providers/{id}/jobs`, `GET .../jobs/{job}`, `POST .../cancel` and `GET .../outputs/{output}` follow the Whitebox job lifecycle. The host's own vector buffer provider (`apps/geolibre-desktop/src/lib/processing/vector-buffer-provider.ts`) is the reference implementation of a provider registered through `registerProcessingProvider`.
 

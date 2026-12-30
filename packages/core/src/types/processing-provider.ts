@@ -7,8 +7,10 @@ import type { AlgorithmParameter } from "./processing-parameters";
  * Processing-provider contract.
  *
  * A provider is a bundle of processing tools contributed at runtime, by a plugin
- * or by the host, so that one searchable toolbox, the Model Builder, the batch
- * runner, the assistant and the MCP server all see the same typed descriptor.
+ * or by the host. The Processing menu and the provider tools dialog read the
+ * descriptor today; it carries typed ports and permissions so the Model
+ * Builder, the batch runner, the assistant and the MCP server can read the
+ * same one later.
  * The engine behind a provider may be in-process JavaScript, a Web Worker, the
  * Python sidecar, or an external program reached through a sidecar adapter
  * (QGIS `qgis_process`, OpenQuake); the contract only fixes how a tool is
@@ -32,9 +34,10 @@ export type ProviderExecutionMode = "inline" | "worker" | "sidecar-job";
 export type ProviderCrsPolicy = "any" | "geographic" | "projected" | "input";
 
 /**
- * What a tool may do, classified for the approval gateway. A tool declares the
- * union of what any of its parameters can trigger; the gateway decides per
- * actor (user, assistant, plugin, MCP) whether to allow, deny or ask.
+ * What a tool may do, so the host can decide when to ask before a run. A tool
+ * declares the union of what any of its parameters can trigger; the host asks
+ * before an automated actor (assistant, plugin, MCP) runs a tool with any
+ * permission and before anyone runs a `destructive` one.
  */
 export type ProviderPermission =
   | "read"
@@ -137,7 +140,7 @@ export interface ProviderRunContext {
   layers: GeoLibreLayer[];
   signal?: AbortSignal;
   log?: (message: string) => void;
-  /** Who asked for the run, for provenance and the approval gateway. */
+  /** Who asked for the run, for provenance and for deciding whether to ask first. */
   actor?: ProcessingActor;
 }
 

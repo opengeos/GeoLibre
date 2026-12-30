@@ -4,9 +4,9 @@ import type { ProcessingToolProvider, ProviderToolDescriptor } from "@geolibre/c
  * Imperative registry of runtime processing providers.
  *
  * A plugin (through its scoped `app.registerProcessingProvider`) or the host
- * registers a {@link ProcessingToolProvider}; the Processing menu, the provider
- * tools dialog, the Model Builder palette and the assistant's algorithm list
- * all read from here, so one descriptor serves every surface. Mirrors the
+ * registers a {@link ProcessingToolProvider}; the Processing menu and the
+ * provider tools dialog read from here, and later surfaces (Model Builder
+ * palette, assistant catalog) can read the same entries. Mirrors the
  * owner-scoped register/subscribe pattern of `menu-contribution-registry.ts`:
  * the PluginManager injects the owner id and releases a plugin's providers on
  * deactivate or failed activation, so a plugin cannot leave tools behind.

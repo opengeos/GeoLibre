@@ -24,6 +24,7 @@ const POINT = {
 
 function fakeProvider(
   onRun?: (toolId: string, params: Record<string, unknown>, ctx: ProviderRunContext) => void,
+  permissions: ProcessingToolProvider["tools"][number]["permissions"] = ["write-project"],
 ): ProcessingToolProvider {
   return {
     id: "fake-engine",
@@ -38,7 +39,7 @@ function fakeProvider(
         inputs: [{ id: "layer", label: "Input", kind: "vector", required: true }],
         outputs: [{ id: "out", label: "Output", kind: "vector" }],
         executionMode: "sidecar-job",
-        permissions: ["write-project"],
+        permissions,
       },
     ],
     run: async (toolId, params, ctx): Promise<ProviderJobHandle> => {
@@ -122,6 +123,39 @@ describe("runProviderTool: confirmation → hashes → job → layers → histor
     assert.ok(prompted.length > 0);
     assert.equal(useAppStore.getState().layers.length, 1);
     assert.equal(useAppStore.getState().processingHistory.length, 0);
+  });
+
+  it("always confirms a destructive tool, even for the user", async () => {
+    registerProcessingProvider(fakeProvider(undefined, ["write-project", "destructive"]));
+    const layerId = useAppStore.getState().addGeoJsonLayer("Sites", POINT);
+    let prompted = 0;
+    await assert.rejects(
+      runProviderTool({
+        providerId: "fake-engine",
+        toolId: "echo",
+        parameters: { layer: layerId },
+        actor: "user",
+        confirm: () => {
+          prompted += 1;
+          return false;
+        },
+      }),
+      (error: unknown) => error instanceof ProviderRunRefused && error.reason === "declined",
+    );
+    assert.equal(prompted, 1);
+    assert.equal(useAppStore.getState().processingHistory.length, 0);
+    const outcome = await runProviderTool({
+      providerId: "fake-engine",
+      toolId: "echo",
+      parameters: { layer: layerId },
+      actor: "user",
+      confirm: () => {
+        prompted += 1;
+        return true;
+      },
+    });
+    assert.equal(prompted, 2);
+    assert.equal(outcome.layerIds.length, 1);
   });
 
   it("declines a scripted run of a permissioned tool without a confirm hook, and rejects unknown tools", async () => {
