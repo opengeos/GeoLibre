@@ -110,7 +110,7 @@ import {
   type PluginPolicyDenial,
 } from "../lib/plugin-policy";
 import { fetchPluginRegistryShared } from "../lib/plugin-registry";
-import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
+import { bundleFromZipBytes, isExternalPluginManifest } from "../lib/plugin-archive-unpack";
 import { getPrimaryCesiumControlHost, type CesiumEngine, type MapEngine } from "@geolibre/map";
 import type {
   GeoLibreAppAPI,
@@ -119,6 +119,7 @@ import type {
   GeoLibrePlugin,
 } from "@geolibre/plugins";
 import { invoke } from "@tauri-apps/api/core";
+import i18next from "i18next";
 import { readFile } from "@tauri-apps/plugin-fs";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -502,6 +503,7 @@ let externalPluginsLoaded = false;
 let externalPluginsLoadPromise: Promise<void> | null = null;
 let externalPluginsLoadKey: string | null = null;
 type ExternalPluginLoadIssueDisplay = {
+  pluginId?: string;
   message: string;
   policyDenial?: PluginPolicyDenial;
 };
@@ -643,6 +645,12 @@ export async function installPluginArchive(
       "read_external_plugin_archive_manifest",
       { sourcePath },
     );
+    // Rust passes on fields that only the web side checks, such as `assistant`.
+    // The scan after the install would refuse a bad one, but only once the
+    // archive has replaced a working copy.
+    if (!isExternalPluginManifest(manifest)) {
+      throw new Error(i18next.t("managePlugins.errorManifestInvalid"));
+    }
     assertPluginApiCompatible(manifest, resolveHostPluginApiVersion(app));
   }
   const pluginId = await invoke<string>("install_external_plugin_archive", {
@@ -656,6 +664,12 @@ export async function installPluginArchive(
   await ensureExternalPluginsLoadedWithSettings(desktopSettings, app, {
     force: true,
   });
+  // Unless a newer scan took over, a plugin that is still missing did not load.
+  if (externalPluginsLoaded && !manager.list().some((plugin) => plugin.id === pluginId)) {
+    const issue = [...externalPluginLoadIssues.values()].find((item) => item.pluginId === pluginId);
+    const message = i18next.t("managePlugins.errorInstalledNotLoaded", { id: pluginId });
+    throw new Error(issue ? `${message} ${issue.message}` : message);
+  }
   if (wasActive && !manager.isActive(pluginId)) {
     try {
       await manager.activate(pluginId, app);
@@ -1292,6 +1306,7 @@ async function runEnsureExternalPluginsLoadedWithSettings(
           result.issues.map((issue) => [
             issue.sourceUrl ?? issue.archiveName,
             {
+              pluginId: issue.pluginId,
               message: issue.message,
               ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
             },
