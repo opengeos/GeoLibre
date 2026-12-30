@@ -92,7 +92,11 @@ export interface PluginTrustRecord extends PluginRuntimeDecision {
   source: PluginSource;
   /** Capabilities the manifest requested; empty for a host plugin or a forced sandbox. */
   permissions: readonly GeoLibreSandboxCapability[];
-  /** Whether a bundle hash pin covers the code that loaded. */
+  /**
+   * Whether the hash the loaded code was checked against was announced by the
+   * registry (a reviewed install or update). A trust-on-first-use pin, which
+   * vouches for nothing but the first download, does not count.
+   */
   hashPinned: boolean;
 }
 
