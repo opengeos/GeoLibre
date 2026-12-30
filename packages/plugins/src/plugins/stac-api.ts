@@ -310,7 +310,17 @@ function refusedRequest(error: unknown): boolean {
   return error instanceof StacHttpError && REFUSED_STATUSES.has(error.status);
 }
 
-async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike): Promise<T> {
+/**
+ * Fetches a JSON document together with the address that answered, which is
+ * what its relative links are resolved against: a redirect can have led
+ * elsewhere. A response without one (a fetcher that does not report it) keeps
+ * the requested address.
+ */
+async function fetchDocument<T>(
+  url: string,
+  init: RequestInit,
+  fetcher: FetchLike,
+): Promise<{ data: T; url: string }> {
   const response = await fetcher(browserCatalogHref(url), {
     ...init,
     headers: { Accept: "application/geo+json, application/json", ...init.headers },
@@ -318,7 +328,11 @@ async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike):
   if (!response.ok) {
     throw new StacHttpError(response.status, `${response.status} ${response.statusText}`.trim());
   }
-  return response.json();
+  return { data: await response.json(), url: httpUrl(response.url) ? response.url : url };
+}
+
+async function fetchJson<T>(url: string, init: RequestInit, fetcher: FetchLike): Promise<T> {
+  return (await fetchDocument<T>(url, init, fetcher)).data;
 }
 
 export async function loadStacIndex(
@@ -849,7 +863,7 @@ export async function searchStacApi(
   /** Asks for one page with the given body, merged with the body a next link carries. */
   const send = async (payload: Record<string, unknown>): Promise<StacSearchResult> => {
     const requestBody = page?.body ? { ...payload, ...page.body } : payload;
-    const raw = await fetchJson(
+    const { data, url: answeredBy } = await fetchDocument(
       href,
       {
         signal: options.signal,
@@ -860,7 +874,7 @@ export async function searchStacApi(
       },
       fetcher,
     );
-    const result = parseItems(raw, href);
+    const result = parseItems(data, answeredBy);
     if (!page) options.onRequest?.(payload);
     // The next link is followed the way this page was asked for.
     if (result.next && method === "POST") result.next.request = payload;
@@ -912,16 +926,22 @@ export async function searchStacApi(
       }
       return `${href}${href.includes("?") ? "&" : "?"}${params}`;
     };
+    const get = async (sorted: boolean): Promise<StacSearchResult> => {
+      const { data, url } = await fetchDocument(
+        getUrl(sorted),
+        { signal: options.signal },
+        fetcher,
+      );
+      return parseItems(data, url);
+    };
     try {
-      const url = getUrl(true);
-      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = await get(true);
       options.onGetFallback?.();
       return result;
     } catch (getError) {
       // An endpoint that refuses the sort is asked again without it; the caller sorts the results.
       if (!options.sortby || options.signal?.aborted || !refusedRequest(getError)) throw getError;
-      const url = getUrl(false);
-      const result = parseItems(await fetchJson(url, { signal: options.signal }, fetcher), url);
+      const result = await get(false);
       options.onGetFallback?.();
       return result;
     }
