@@ -1,4 +1,5 @@
 import type { FeatureCollection } from "geojson";
+import type { AttributeFieldType } from "../attribute-field-types";
 import type { PrintLayoutConfig } from "../print-layout-config";
 import type { AppParameter } from "../reactive-dataflow";
 import type { LayerType } from "./constants";
@@ -216,6 +217,8 @@ export interface LayerLibraryEntry {
   virtualFields?: LayerVirtualField[];
   /** Per-field edit-widget/constraint configuration to reapply. */
   attributeForm?: AttributeFormConfig;
+  /** Declared attribute field types to reapply, as on {@link GeoLibreLayer.fieldTypes}. */
+  fieldTypes?: Record<string, AttributeFieldType>;
   /** Popup/tooltip design to reapply. */
   popup?: LayerPopupConfig;
   /** Explicit UI capability flags (such as `{ export: false }`) to reapply. */
