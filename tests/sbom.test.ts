@@ -7,17 +7,22 @@ import {
   REPO_ROOT,
   cargoComponents,
   generateSboms,
+  nonRegistryPythonPackages,
   npmComponents,
-  pinnedRequirements,
+  npmPurl,
+  pinnedRequirementSets,
   pypiComponents,
   readLockPackages,
+  requirementsFileName,
 } from "../scripts/sbom.mjs";
 
 type Component = {
   name: string;
   version: string;
+  "bom-ref"?: string;
   purl?: string;
   hashes?: { alg: string; content: string }[];
+  licenses?: { license?: { id?: string; name?: string }; expression?: string }[];
   properties?: { name: string; value: string }[];
 };
 type Bom = {
@@ -64,11 +69,33 @@ wheels = [
 ]
 
 [[package]]
+name = "numpy"
+version = "2.4.6"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version < '3.12'",
+]
+
+[[package]]
+name = "numpy"
+version = "2.5.1"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.12'",
+]
+
+[[package]]
+name = "pinned-fork"
+version = "0.1.0"
+source = { git = "https://github.com/example/pinned-fork?rev=abc123#abc123" }
+
+[[package]]
 name = "geolibre-server"
 version = "3.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "annotated-types" },
+    { name = "numpy" },
 ]
 
 [package.metadata]
@@ -96,6 +123,9 @@ describe("SBOM generation", () => {
       uv.map((p) => [p.name, p.version, p.source, p.hash]),
       [
         ["Annotated_Types", "0.7.0", "registry+https://pypi.org/simple", "sha256:aadc"],
+        ["numpy", "2.4.6", "registry+https://pypi.org/simple", null],
+        ["numpy", "2.5.1", "registry+https://pypi.org/simple", null],
+        ["pinned-fork", "0.1.0", "git", null],
         ["geolibre-server", "3.15.0", "editable", null],
       ],
     );
@@ -103,17 +133,31 @@ describe("SBOM generation", () => {
 
   it("maps lock packages to CycloneDX components with purls, hashes and normalized names", () => {
     const pypi = pypiComponents(UV_FIXTURE);
-    assert.deepEqual(pypi, [
-      {
-        type: "library",
-        "bom-ref": "pkg:pypi/annotated-types@0.7.0",
-        name: "annotated-types",
-        version: "0.7.0",
-        purl: "pkg:pypi/annotated-types@0.7.0",
-        hashes: [{ alg: "SHA-256", content: "aadc" }],
-      },
+    assert.deepEqual(pypi[0], {
+      type: "library",
+      "bom-ref": "pkg:pypi/annotated-types@0.7.0",
+      name: "annotated-types",
+      version: "0.7.0",
+      purl: "pkg:pypi/annotated-types@0.7.0",
+      hashes: [{ alg: "SHA-256", content: "aadc" }],
+      properties: [{ name: "geolibre:hashOf", value: "sdist" }],
+    });
+    // A package locked at two versions is two components; a git source has no
+    // purl and says where it comes from; the project itself is left out.
+    assert.deepEqual(
+      pypi.map((c) => c["bom-ref"]),
+      [
+        "pkg:pypi/annotated-types@0.7.0",
+        "pkg:pypi/numpy@2.4.6",
+        "pkg:pypi/numpy@2.5.1",
+        "pypi:pinned-fork@0.1.0",
+      ],
+    );
+    assert.deepEqual(pypi[3].properties, [{ name: "geolibre:source", value: "git" }]);
+    assert.deepEqual(nonRegistryPythonPackages(UV_FIXTURE), [
+      { name: "pinned-fork", version: "0.1.0", source: "git" },
     ]);
-    assert.equal(pinnedRequirements(UV_FIXTURE), "annotated-types==0.7.0\n");
+
     const cargo = cargoComponents(CARGO_FIXTURE);
     assert.equal(cargo[0].purl, "pkg:cargo/adler2@2.0.1");
     assert.equal(cargo[1].purl, undefined);
@@ -121,44 +165,73 @@ describe("SBOM generation", () => {
     assert.deepEqual(cargo[2].properties, [
       { name: "geolibre:source", value: "path+file:///vendor/tauri-plugin-dialog" },
     ]);
-    const npm = npmComponents({
-      packages: {
-        "": { version: "3.15.0" },
-        "node_modules/react": {
-          version: "19.0.0",
-          resolved: "r",
-          integrity: "sha512-AAEC",
-          license: "MIT",
+
+    const npm = npmComponents(
+      {
+        packages: {
+          "": { version: "3.15.0" },
+          "node_modules/react": {
+            version: "19.0.0",
+            resolved: "r",
+            integrity: "sha512-AAEC",
+            license: "MIT",
+          },
+          "node_modules/eslint": { version: "9.0.0", dev: true },
+          "node_modules/@scope/pkg": { version: "1.0.0", license: "(MIT OR Apache-2.0)" },
+          "node_modules/a/node_modules/@scope/pkg": { version: "1.0.0", license: "MIT" },
+          "node_modules/odd": { version: "2.0.0", license: "SEE LICENSE IN LICENSE.txt" },
+          "packages/core": { name: "@geolibre/core", version: "3.15.0" },
+          "apps/desktop": { version: "3.15.0" },
+          "node_modules/@geolibre/core": { resolved: "packages/core", link: true },
         },
-        "node_modules/eslint": { version: "9.0.0", dev: true },
-        "node_modules/@scope/pkg": { version: "1.0.0", license: "(MIT OR Apache-2.0)" },
-        "packages/core": { name: "@geolibre/core", version: "3.15.0" },
-        "node_modules/@geolibre/core": { resolved: "packages/core", link: true },
       },
-    });
+      (path) => (path === "apps/desktop" ? "geolibre-desktop" : undefined),
+    );
+    // One component per name@version, scoped names percent-encoded, dev-only
+    // and link entries skipped, the nameless workspace named by the resolver.
     assert.deepEqual(
       npm.map((c) => c.purl),
-      ["pkg:npm/react@19.0.0", "pkg:npm/@scope/pkg@1.0.0", "pkg:npm/@geolibre/core@3.15.0"],
+      [
+        "pkg:npm/react@19.0.0",
+        "pkg:npm/%40scope/pkg@1.0.0",
+        "pkg:npm/odd@2.0.0",
+        "pkg:npm/%40geolibre/core@3.15.0",
+        "pkg:npm/geolibre-desktop@3.15.0",
+      ],
     );
+    assert.equal(npmPurl("@scope/pkg", "1.0.0"), "pkg:npm/%40scope/pkg@1.0.0");
     assert.deepEqual(npm[0].hashes, [{ alg: "SHA-512", content: "000102" }]);
     assert.deepEqual(npm[0].licenses, [{ license: { id: "MIT" } }]);
     assert.deepEqual(npm[1].licenses, [{ expression: "(MIT OR Apache-2.0)" }]);
-    assert.deepEqual(npm[2].properties, [{ name: "geolibre:workspace", value: "packages/core" }]);
+    assert.deepEqual(npm[1].properties, [
+      { name: "geolibre:lockPath", value: "node_modules/@scope/pkg" },
+      { name: "geolibre:lockPath", value: "node_modules/a/node_modules/@scope/pkg" },
+    ]);
+    assert.deepEqual(npm[2].licenses, [{ license: { name: "SEE LICENSE IN LICENSE.txt" } }]);
+    assert.deepEqual(npm[3].properties, [{ name: "geolibre:workspace", value: "packages/core" }]);
+    assert.deepEqual(npm[4].properties, [{ name: "geolibre:workspace", value: "apps/desktop" }]);
+  });
+
+  it("writes one pinned requirements file per version slot so pip-audit never sees a package twice", () => {
+    const sets = pinnedRequirementSets(UV_FIXTURE);
+    assert.deepEqual(sets, ["annotated-types==0.7.0\nnumpy==2.4.6\n", "numpy==2.5.1\n"]);
+    assert.equal(requirementsFileName(0), "sidecar-requirements.txt");
+    assert.equal(requirementsFileName(1), "sidecar-requirements-2.txt");
+    assert.deepEqual(pinnedRequirementSets("version = 1\n"), ["\n"]);
   });
 
   it("generates one CycloneDX document per locked ecosystem from the repository's lockfiles", () => {
     const out = mkdtempSync(join(tmpdir(), "geolibre-sbom-"));
     try {
       const index = generateSboms(out, REPO_ROOT);
-      assert.deepEqual(
-        index.files.map((f) => f.file),
-        [
-          "geolibre-npm.cdx.json",
-          "geolibre-sidecar-python.cdx.json",
-          "geolibre-desktop-cargo.cdx.json",
-          "sidecar-requirements.txt",
-        ],
-      );
+      const files = index.files.map((f) => f.file);
+      assert.deepEqual(files.slice(0, 4), [
+        "geolibre-npm.cdx.json",
+        "geolibre-sidecar-python.cdx.json",
+        "geolibre-desktop-cargo.cdx.json",
+        "sidecar-requirements.txt",
+      ]);
+      for (const extra of files.slice(4)) assert.match(extra, /^sidecar-requirements-\d+\.txt$/);
       const read = (f: string) => JSON.parse(readFileSync(join(out, f), "utf8")) as Bom;
       const npm = read("geolibre-npm.cdx.json");
       const pypi = read("geolibre-sidecar-python.cdx.json");
@@ -168,21 +241,45 @@ describe("SBOM generation", () => {
         assert.equal(bom.specVersion, "1.5");
         assert.match(bom.serialNumber, /^urn:uuid:[0-9a-f-]{36}$/);
         assert.ok(bom.components.length > 100, bom.metadata.component.name);
+        const refs = bom.components.map((c) => c["bom-ref"]);
+        assert.equal(
+          new Set(refs).size,
+          refs.length,
+          `${bom.metadata.component.name}: bom-refs unique`,
+        );
         for (const c of bom.components) {
           assert.ok(c.name && c.version, JSON.stringify(c));
           assert.ok(c.purl || c.properties?.some((p) => p.name === "geolibre:source"), c.name);
+          for (const l of c.licenses ?? []) {
+            if (l.license?.id) assert.match(l.license.id, /^[A-Za-z0-9.+-]+$/, l.license.id);
+          }
         }
       }
       const names = (bom: Bom) => new Set(bom.components.map((c) => c.name));
       assert.ok(names(npm).has("react"));
       assert.ok(!names(npm).has("eslint"), "dev-only tooling is not shipped");
+      // Every workspace is named by its package.json, never by its folder path.
+      for (const c of npm.components) {
+        if (c.properties?.some((p) => p.name === "geolibre:workspace"))
+          assert.ok(!c.name.includes("/") || c.name.startsWith("@"), c.name);
+      }
       assert.ok(names(pypi).has("fastapi"));
       assert.ok(names(cargo).has("tauri"));
-      const requirements = readFileSync(join(out, "sidecar-requirements.txt"), "utf8")
-        .trim()
-        .split("\n");
-      assert.ok(requirements.length > 100);
-      for (const line of requirements) assert.match(line, /^[a-z0-9-]+==[0-9][^\s]*$/, line);
+      const seen = new Set<string>();
+      for (const file of files.filter((f) => f.endsWith(".txt"))) {
+        const lines = readFileSync(join(out, file), "utf8").trim().split("\n");
+        const pinned = new Set<string>();
+        for (const line of lines) {
+          assert.match(line, /^[a-z0-9-]+==[0-9][^\s]*$/, line);
+          const name = line.split("==")[0];
+          assert.ok(!pinned.has(name), `${file} pins ${name} twice`);
+          pinned.add(name);
+          seen.add(line);
+        }
+      }
+      // Across the set every locked registry version is audited exactly once.
+      const locked = pypi.components.filter((c) => c.purl).map((c) => `${c.name}==${c.version}`);
+      assert.deepEqual([...seen].sort(), [...new Set(locked)].sort());
       for (const f of index.files) assert.match(f.sha256, /^[0-9a-f]{64}$/);
     } finally {
       rmSync(out, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 {
-  "$comment": "Advisories the blocking dependency audits (scripts/supply-chain-audit.mjs) may ignore. Every entry needs a reason that says why there is no fix to upgrade to AND why the vulnerable code is unreachable from a GeoLibre runtime path, plus an expiry date after which the gate fails again. The npm allowlist lives in scripts/audit-check.mjs.",
+  "$comment": "Vulnerability advisories the blocking dependency audits (scripts/supply-chain-audit.mjs) may ignore. Every entry needs id, a reason that says why there is no fix to upgrade to AND why the vulnerable code is unreachable from a GeoLibre runtime path, and an expiry date after which the gate fails again. Unmaintained/unsound warnings from cargo audit are printed, not denied, so they need no entry here. The npm allowlist lives in scripts/audit-check.mjs.",
   "pip": [],
   "cargo": []
 }

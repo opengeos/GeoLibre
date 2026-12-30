@@ -12,7 +12,10 @@
 // `npm sbom` is not used because it refuses the workspace whose dependency is a
 // range (geolibre-mcp-app), and neither uv nor cargo is on every machine.
 // The same lockfile readers feed the audit (supply-chain-audit.mjs), so what
-// is audited is exactly what is listed.
+// is audited is exactly what is listed. uv.lock can hold one package at two
+// versions (one per Python version or platform), so the pinned requirements
+// are written as one file per version slot; a flat file would pin a package
+// twice and pip-audit refuses that.
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,7 +44,7 @@ export function readLockPackages(text) {
       continue;
     }
     if (line === "[[package]]") {
-      current = { name: null, version: null, source: null, hash: null };
+      current = { name: null, version: null, source: null, hash: null, hashOf: null };
       packages.push(current);
       continue;
     }
@@ -60,8 +63,10 @@ export function readLockPackages(text) {
     const str = /^"((?:[^"\\]|\\.)*)"/.exec(value)?.[1] ?? null;
     if (key === "name") current.name = str;
     else if (key === "version") current.version = str;
-    else if (key === "checksum") current.hash = str ? `sha256:${str}` : null;
-    else if (key === "source") {
+    else if (key === "checksum") {
+      current.hash = str ? `sha256:${str}` : null;
+      current.hashOf = str ? "crate" : null;
+    } else if (key === "source") {
       if (str !== null)
         current.source = str; // Cargo: "registry+https://…"
       else {
@@ -71,7 +76,10 @@ export function readLockPackages(text) {
       }
     } else if (key === "sdist" && !current.hash) {
       const h = /hash\s*=\s*"([^"]+)"/.exec(value)?.[1];
-      if (h) current.hash = h;
+      if (h) {
+        current.hash = h;
+        current.hashOf = "sdist";
+      }
     }
   }
   return packages.filter((p) => p.name && p.version);
@@ -92,13 +100,27 @@ function npmIntegrityHash(integrity) {
   return [{ alg: names[alg], content: Buffer.from(b64, "base64").toString("hex") }];
 }
 
+/**
+ * A lockfile licence string as CycloneDX wants it: an SPDX expression when it
+ * combines ids, an id when it looks like one, otherwise a free-text name
+ * ("SEE LICENSE IN LICENSE.txt", "Public Domain") so the document stays valid.
+ */
 function licenseOf(text) {
   if (!text || typeof text !== "string") return undefined;
-  return /\s(OR|AND|WITH)\s|\(/.test(text) ? [{ expression: text }] : [{ license: { id: text } }];
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  if (/\s(OR|AND|WITH)\s|\(/.test(trimmed)) return [{ expression: trimmed }];
+  if (/^[A-Za-z0-9.+-]+$/.test(trimmed)) return [{ license: { id: trimmed } }];
+  return [{ license: { name: trimmed } }];
 }
 
 function pypiName(name) {
   return name.toLowerCase().replace(/[-_.]+/g, "-");
+}
+
+/** A package URL for an npm package: the `@` of a scope is percent-encoded, as the purl spec requires. */
+export function npmPurl(name, version) {
+  return `pkg:npm/${name.replace(/^@/, "%40")}@${version}`;
 }
 
 // --- the three ecosystems ------------------------------------------------------------
@@ -122,50 +144,95 @@ function pypiName(name) {
 
 /**
  * Production npm components of a lockfile v2/v3 (`dev: true` entries omitted).
+ * The lockfile lists a nested copy of a package once per place it is installed;
+ * one name@version is one component here, with every install path recorded,
+ * so `bom-ref`s stay unique as CycloneDX requires. A workspace entry without a
+ * `name` (the lockfile omits it for some) is named through `workspaceName`.
+ * @param {{ packages?: Record<string, any> }} lock
+ * @param {(path: string) => string | undefined} [workspaceName]
  * @returns {Component[]}
  */
-export function npmComponents(lock) {
-  /** @type {Component[]} */
-  const out = [];
+export function npmComponents(lock, workspaceName = () => undefined) {
+  /** @type {Map<string, Component>} */
+  const byPurl = new Map();
   for (const [path, pkg] of Object.entries(lock.packages ?? {})) {
     if (path === "" || pkg.dev || pkg.link || !pkg.version) continue;
-    const name = pkg.name ?? path.split("node_modules/").pop();
     const workspace = !path.includes("node_modules/");
+    const name =
+      pkg.name ??
+      (workspace ? workspaceName(path) : undefined) ??
+      path.split("node_modules/").pop();
+    const purl = npmPurl(name, pkg.version);
+    const existing = byPurl.get(purl);
+    if (existing) {
+      existing.properties?.push({ name: "geolibre:lockPath", value: path });
+      continue;
+    }
+    /** @type {Component} */
     const component = {
       type: "library",
-      "bom-ref": `pkg:npm/${name}@${pkg.version}`,
+      "bom-ref": purl,
       name,
       version: pkg.version,
-      purl: `pkg:npm/${name}@${pkg.version}`,
+      purl,
+      properties: [{ name: workspace ? "geolibre:workspace" : "geolibre:lockPath", value: path }],
     };
     const hashes = npmIntegrityHash(pkg.integrity);
     if (hashes) component.hashes = hashes;
     const licenses = licenseOf(pkg.license);
     if (licenses) component.licenses = licenses;
-    if (workspace) component.properties = [{ name: "geolibre:workspace", value: path }];
-    out.push(component);
+    byPurl.set(purl, component);
   }
-  return out;
+  return [...byPurl.values()];
+}
+
+/** Packages of a uv.lock that come from a registry, as `[name, version]` pairs sorted by name then version. */
+function registryPythonPackages(text) {
+  return readLockPackages(text)
+    .filter((p) => p.source?.startsWith("registry+"))
+    .map((p) => ({ ...p, name: pypiName(p.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
 /**
- * Components of the sidecar's uv.lock (registry packages; the project itself is skipped).
+ * Packages of a uv.lock that pip-audit cannot look up: git, URL, path or
+ * directory sources (the project's own editable entry is not one of them).
+ * The audit prints them so a dependency pinned to a commit is not silently
+ * left out of the gate.
+ */
+export function nonRegistryPythonPackages(text) {
+  return readLockPackages(text)
+    .filter(
+      (p) => p.source !== null && !p.source.startsWith("registry+") && p.source !== "editable",
+    )
+    .map((p) => ({ name: pypiName(p.name), version: p.version, source: p.source }));
+}
+
+/**
+ * Components of the sidecar's uv.lock: registry packages with a purl and the
+ * hash uv recorded (the sdist's, labelled as such), other sources marked by
+ * origin without a purl; the project's own editable entry is skipped.
  * @returns {Component[]}
  */
 export function pypiComponents(text) {
   return readLockPackages(text)
-    .filter((p) => p.source?.startsWith("registry+"))
+    .filter((p) => p.source !== "editable")
     .map((p) => {
       const name = pypiName(p.name);
-      const c = {
-        type: "library",
-        "bom-ref": `pkg:pypi/${name}@${p.version}`,
-        name,
-        version: p.version,
-        purl: `pkg:pypi/${name}@${p.version}`,
-      };
-      const hashes = hashComponent(p.hash);
-      if (hashes) c.hashes = hashes;
+      /** @type {Component} */
+      const c = { type: "library", name, version: p.version };
+      if (p.source?.startsWith("registry+")) {
+        c["bom-ref"] = `pkg:pypi/${name}@${p.version}`;
+        c.purl = c["bom-ref"];
+        const hashes = hashComponent(p.hash);
+        if (hashes) {
+          c.hashes = hashes;
+          c.properties = [{ name: "geolibre:hashOf", value: p.hashOf ?? "sdist" }];
+        }
+      } else {
+        c["bom-ref"] = `pypi:${name}@${p.version}`;
+        c.properties = [{ name: "geolibre:source", value: p.source ?? "unknown" }];
+      }
       return c;
     });
 }
@@ -208,14 +275,37 @@ function document(name, version, components, lockfile) {
   };
 }
 
-/** Fully pinned `name==version` lines for pip-audit, from the sidecar's uv.lock. */
-export function pinnedRequirements(text) {
-  return readLockPackages(text)
-    .filter((p) => p.source?.startsWith("registry+"))
-    .map((p) => `${pypiName(p.name)}==${p.version}`)
-    .sort()
-    .join("\n")
-    .concat("\n");
+/**
+ * Fully pinned `name==version` requirement files for pip-audit, from the
+ * sidecar's uv.lock. A package locked at several versions (one per Python
+ * version or platform) gets one line per file: file k holds every package's
+ * k-th version, so no file pins a package twice (pip-audit refuses that) and
+ * every locked version is audited across the set.
+ * @returns {string[]} one requirements file's text per version slot, at least one
+ */
+export function pinnedRequirementSets(text) {
+  /** @type {Map<string, string[]>} */
+  const versions = new Map();
+  for (const p of registryPythonPackages(text)) {
+    const list = versions.get(p.name) ?? [];
+    if (!list.includes(p.version)) list.push(p.version);
+    versions.set(p.name, list);
+  }
+  const slots = Math.max(1, ...[...versions.values()].map((v) => v.length));
+  const files = [];
+  for (let slot = 0; slot < slots; slot++) {
+    const lines = [];
+    for (const [name, list] of versions) {
+      if (slot < list.length) lines.push(`${name}==${list[slot]}`);
+    }
+    files.push(lines.join("\n").concat("\n"));
+  }
+  return files;
+}
+
+/** The file name of requirement set `slot` (0-based): `sidecar-requirements.txt`, then `-2`, `-3`, … */
+export function requirementsFileName(slot) {
+  return slot === 0 ? "sidecar-requirements.txt" : `sidecar-requirements-${slot + 1}.txt`;
 }
 
 /**
@@ -227,10 +317,22 @@ export function generateSboms(outDir, root = REPO_ROOT) {
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
   const uvLock = readFileSync(join(root, "backend/geolibre_server/uv.lock"), "utf8");
   const cargoLock = readFileSync(join(root, "apps/geolibre-desktop/src-tauri/Cargo.lock"), "utf8");
+  const workspaceName = (path) => {
+    try {
+      return JSON.parse(readFileSync(join(root, path, "package.json"), "utf8")).name;
+    } catch {
+      return undefined;
+    }
+  };
   const docs = [
     [
       "geolibre-npm.cdx.json",
-      document("geolibre", rootPkg.version, npmComponents(lock), "package-lock.json"),
+      document(
+        "geolibre",
+        rootPkg.version,
+        npmComponents(lock, workspaceName),
+        "package-lock.json",
+      ),
     ],
     [
       "geolibre-sidecar-python.cdx.json",
@@ -263,12 +365,14 @@ export function generateSboms(outDir, root = REPO_ROOT) {
       sha256: createHash("sha256").update(json).digest("hex"),
     });
   }
-  const requirements = pinnedRequirements(uvLock);
-  writeFileSync(join(outDir, "sidecar-requirements.txt"), requirements);
-  index.files.push({
-    file: "sidecar-requirements.txt",
-    components: requirements.trim().split("\n").length,
-    sha256: createHash("sha256").update(requirements).digest("hex"),
+  pinnedRequirementSets(uvLock).forEach((requirements, slot) => {
+    const file = requirementsFileName(slot);
+    writeFileSync(join(outDir, file), requirements);
+    index.files.push({
+      file,
+      components: requirements.trim().split("\n").length,
+      sha256: createHash("sha256").update(requirements).digest("hex"),
+    });
   });
   writeFileSync(join(outDir, "index.json"), `${JSON.stringify(index, null, 2)}\n`);
   return index;

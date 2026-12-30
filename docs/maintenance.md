@@ -1895,11 +1895,26 @@ the bundle report makes a second copy easy to spot.
 
 ## Dependency updates and the audit allowlist
 
-Dependencies are watched two ways: **Dependabot** (`.github/dependabot.yml`) opens
-grouped weekly update PRs for npm, pip (backend + `python/`), cargo, and Actions,
-and CI runs `npm run audit:ci` (blocking, in the "Lint and type check" job) plus a
-non-blocking `pip-audit` of the resolved backend environment (in the "Backend
-tests" job).
+Dependencies are watched three ways: **Dependabot** (`.github/dependabot.yml`) opens
+grouped weekly update PRs for npm, pip (backend + `python/`), cargo, and Actions;
+CI runs `npm run audit:ci` (blocking, in the "Lint and type check" job) plus a
+non-blocking `pip-audit` of the resolved backend *test* environment (in the "Backend
+tests" job); and the **Supply chain** workflow (`.github/workflows/supply-chain.yml`,
+on every PR, push to `main`, tag, release and weekly) writes a CycloneDX SBOM per
+lockfile (`npm run sbom`, from `package-lock.json`, the sidecar's `uv.lock` and the
+desktop `Cargo.lock`, lockfiles only, no install) and runs **blocking** audits of
+what ships: `pip-audit --strict --no-deps` over the sidecar lock written out as
+fully pinned requirement sets (one per version slot, because `uv.lock` can hold a
+package at two versions), and `cargo audit` over the desktop lock, where
+vulnerabilities fail and the unmaintained/unsound *warnings* on Tauri's GTK
+bindings print without failing. `npm run audit:deps` runs the same gate locally
+(`-- --only pip|cargo|npm`, `-- --skip-missing` when a tool is absent).
+Vulnerabilities the pip and cargo gates may ignore live in
+`scripts/audit-allowlist.json`, each with the same two-part reason as the npm
+allowlist below and an expiry date after which the gate fails again. The shipped
+Python lock is audited blocking while the test environment stays advisory because
+the lock is exactly what the desktop and the image install, and its fix is a
+`uv lock` upgrade in this repository, not an upstream transitive.
 
 `audit:ci` is `scripts/audit-check.mjs`, a thin wrapper over `npm audit
 --omit=dev` that still fails on every high/critical advisory _except_ the ones
