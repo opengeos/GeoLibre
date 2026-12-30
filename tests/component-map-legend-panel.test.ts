@@ -1,4 +1,4 @@
-import { act, render, useAppStore } from "./helpers/dom";
+import { act, render, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
@@ -9,6 +9,8 @@ import { geojsonLayer } from "./helpers/layer-fixtures";
 
 const { MapLegendPanel } =
   await import("../apps/geolibre-desktop/src/components/legend/MapLegendPanel");
+const { LazyDialogMount, MapLegendPanel: LazyMapLegendPanel } =
+  await import("../apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs");
 
 // What the on-map Legend panel draws. tests/auto-legend.test.ts covers the rows
 // it is given.
@@ -121,5 +123,58 @@ describe("MapLegendPanel", () => {
       arrowsIn(host).map((arrow) => arrow.style.width),
       ["50px", "26px"],
     );
+  });
+
+  /** The lazy panel mounted the way DesktopShell mounts it, and the element its control lands in. */
+  function renderLazyPanel(): HTMLElement {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const engine = {
+      addControl: (control: IControl) => {
+        host.append(control.onAdd({} as MapLibreMap));
+        return true;
+      },
+      removeControl: (control: IControl) => control.onRemove({} as MapLibreMap),
+    };
+    const props = {
+      mapControllerRef: { current: engine } as unknown as RefObject<MapEngine | null>,
+      mapReadyGeneration: 1,
+    };
+    function Shell() {
+      const open = useAppStore((state) => state.legend.panelVisible === true);
+      return createElement(LazyDialogMount, {
+        open,
+        children: createElement(LazyMapLegendPanel, props),
+      });
+    }
+    render(createElement(Shell));
+    return host;
+  }
+
+  const setVisible = (panelVisible: boolean) =>
+    act(async () => {
+      const { legend } = useAppStore.getState();
+      useAppStore.setState({ legend: { ...legend, panelVisible } });
+    });
+
+  it("loads when the panel is first shown, and shows again after it is hidden", async () => {
+    useAppStore.setState({ layers: [geojsonLayer({ name: "Roads" })] });
+    await setVisible(false);
+    const host = renderLazyPanel();
+    assert.equal(host.childElementCount, 0);
+
+    await setVisible(true);
+    await waitFor(() => assert.match(host.textContent ?? "", /Roads/));
+    await setVisible(false);
+    assert.equal(host.childElementCount, 0);
+    await setVisible(true);
+    await waitFor(() => assert.match(host.textContent ?? "", /Roads/));
+  });
+
+  it("loads at once in a project that has the panel on", async () => {
+    useAppStore.setState({ layers: [geojsonLayer({ name: "Roads" })] });
+    await setVisible(true);
+    const host = renderLazyPanel();
+    await waitFor(() => assert.match(host.textContent ?? "", /Roads/));
   });
 });

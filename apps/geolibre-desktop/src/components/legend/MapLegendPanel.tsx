@@ -182,8 +182,8 @@ export function MapLegendPanel({
   mapReadyGeneration: number;
 }) {
   const { t, i18n } = useTranslation();
-  // Layers are only read while the legend panel is shown; hidden (the default),
-  // it stays mounted without re-rendering on layer edits.
+  // The shell mounts the panel when it is first shown. Layers are only read while
+  // it is shown; hidden again, it stays mounted without re-rendering on layer edits.
   const legendPanelVisible = useAppStore((state) => state.legend.panelVisible === true);
   const storeLayers = useLayersWhen(legendPanelVisible);
   const storyPresenting = useAppStore((state) => state.ui.storymapPresenting);

@@ -80,7 +80,6 @@ import { hasElevationConsent } from "../../lib/elevation-consent";
 import { useLineOfSightTool } from "../../lib/line-of-sight-store";
 import { getNetcdfCubeState, subscribeNetcdfCube } from "../../lib/netcdf-cube-store";
 import { FloorPickerPanel } from "../floor-picker/FloorPickerPanel";
-import { MapLegendPanel } from "../legend/MapLegendPanel";
 import { OverviewMapPanel } from "./OverviewMapPanel";
 import {
   AlongTrackProfileWindow,
@@ -89,6 +88,7 @@ import {
   CollaborateDialog,
   LazyDialogMount,
   LineOfSightPanel,
+  MapLegendPanel,
   NavigationPanel,
   NetcdfCubeWindow,
   OfflineDataPackagePanel,
@@ -255,6 +255,7 @@ export function DesktopShell({
   }, []);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const layerCount = useAppStore((s) => s.layers.length);
+  const legendPanelVisible = useAppStore((s) => s.legend.panelVisible === true);
   const hasStreamingLayers = useAppStore((s) => s.layers.some(isStreamingLayer));
   // Register the Browser as a movable/dockable right panel; its body is portaled
   // into a dedicated content host (below) that the dock slots adopt.
@@ -924,10 +925,12 @@ export function DesktopShell({
                       mapControllerRef={mapControllerRef}
                     />
                   </SilentErrorBoundary>
-                  <MapLegendPanel
-                    mapControllerRef={mapControllerRef}
-                    mapReadyGeneration={mapReadyGeneration}
-                  />
+                  <LazyDialogMount open={legendPanelVisible}>
+                    <MapLegendPanel
+                      mapControllerRef={mapControllerRef}
+                      mapReadyGeneration={mapReadyGeneration}
+                    />
+                  </LazyDialogMount>
                   <SilentErrorBoundary label="Overview map">
                     <OverviewMapPanel
                       mapControllerRef={mapControllerRef}
