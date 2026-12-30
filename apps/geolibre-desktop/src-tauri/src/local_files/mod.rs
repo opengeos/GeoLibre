@@ -42,9 +42,10 @@ pub(crate) const MAX_LOCAL_VECTOR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum bytes `write_local_geojson_file` will read or write when replacing a
 /// local GeoJSON layer source.
 const MAX_LOCAL_GEOJSON_WRITE_BYTES: u64 = 256 * 1024 * 1024;
-/// Maximum bytes `write_project_file` accepts for one serialized project
-/// (projects may embed vector layers and small rasters).
-const MAX_PROJECT_FILE_WRITE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum bytes of one project file, shared by `write_project_file` and
+/// `read_project_file` (`project_launch.rs`) so a project that saves can
+/// always be reopened from Recents or by double-click.
+pub(crate) const MAX_PROJECT_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum bytes read for any single shapefile sidecar in `read_shapefile_siblings`.
 const MAX_SHAPEFILE_SIBLING_FILE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum combined bytes read across all shapefile sidecars in one call.
@@ -83,7 +84,7 @@ pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> 
 #[tauri::command]
 pub(crate) async fn write_project_file(path: String, contents: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        write_project_file_bounded(&path, &contents, MAX_PROJECT_FILE_WRITE_BYTES)
+        write_project_file_bounded(&path, &contents, MAX_PROJECT_FILE_BYTES)
     })
     .await
     .map_err(|error| format!("Could not save project: {error}"))?

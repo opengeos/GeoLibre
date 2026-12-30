@@ -16,8 +16,9 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_fs::FsExt;
 
 const OPEN_PROJECT_FILES_EVENT: &str = "open-project-files";
-/// Maximum bytes `read_project_file` will read into memory over the IPC bridge.
-const MAX_PROJECT_FILE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum bytes `read_project_file` will read into memory over the IPC bridge;
+/// shared with `write_project_file` so what saves can be reopened.
+use crate::local_files::MAX_PROJECT_FILE_BYTES;
 /// Label prefix for secondary project workspace windows (matched by
 /// `capabilities/default.json` as `"workspace-*"`, keeping `"oauthPopup*"` out).
 const WORKSPACE_WINDOW_PREFIX: &str = "workspace-";
