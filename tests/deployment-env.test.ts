@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  getDeploymentPolicy,
   INVALID_OVERPASS_URL,
   policyEnvOverlay,
   readDeploymentEnv,
   readDeploymentEnvValue,
   setDeploymentPolicy,
+  setGroupDeploymentPolicy,
+  tightenNetworkPolicy,
 } from "../apps/geolibre-desktop/src/lib/deployment-env";
 import { OVERPASS_URL_PATTERN } from "../apps/geolibre-desktop/src/lib/deployment-policy";
 
@@ -131,6 +134,80 @@ describe("deployment policy overlay", () => {
     } finally {
       setDeploymentPolicy(null);
       delete (globalThis as { window?: unknown }).window;
+    }
+  });
+});
+
+describe("group deployment policy versus the machine-wide network section", () => {
+  const quiet = () => {
+    const warn = console.warn;
+    console.warn = () => undefined;
+    return () => {
+      console.warn = warn;
+    };
+  };
+
+  it("keeps the stricter mode and the machine-wide allowlists", () => {
+    const base = {
+      mode: "strict-offline" as const,
+      allowedOrigins: ["https://tiles.example.com"],
+      remoteDatasetHosts: ["data.example.com"],
+    };
+    assert.deepEqual(
+      tightenNetworkPolicy(base, { mode: "online", allowedOrigins: ["https://evil.example"] }),
+      base,
+    );
+    assert.deepEqual(tightenNetworkPolicy(base, undefined), base);
+    assert.deepEqual(tightenNetworkPolicy({ mode: "online" }, { mode: "institutional" }), {
+      mode: "institutional",
+    });
+    assert.deepEqual(tightenNetworkPolicy({ mode: "institutional" }, { mode: "strict-offline" }), {
+      mode: "strict-offline",
+    });
+    // A machine without a mode of its own can be tightened, and a list the
+    // machine did not set may come from the group.
+    assert.deepEqual(
+      tightenNetworkPolicy(
+        { allowedOrigins: ["https://a.example"] },
+        { mode: "strict-offline", databaseHosts: ["db.example.com:5432"] },
+      ),
+      {
+        mode: "strict-offline",
+        allowedOrigins: ["https://a.example"],
+        databaseHosts: ["db.example.com:5432"],
+      },
+    );
+  });
+
+  it("a group policy that omits or loosens the network section does not lift strict offline", () => {
+    const restore = quiet();
+    try {
+      setDeploymentPolicy({
+        version: 1,
+        network: { mode: "strict-offline", allowedOrigins: ["https://tiles.example.com"] },
+      });
+      setGroupDeploymentPolicy({ version: 1, branding: { appName: "Group" } });
+      assert.deepEqual(getDeploymentPolicy()?.network, {
+        mode: "strict-offline",
+        allowedOrigins: ["https://tiles.example.com"],
+      });
+      assert.equal(getDeploymentPolicy()?.branding?.appName, "Group");
+      setGroupDeploymentPolicy({
+        version: 1,
+        network: { mode: "online", allowedOrigins: ["https://evil.example"] },
+      });
+      assert.deepEqual(getDeploymentPolicy()?.network, {
+        mode: "strict-offline",
+        allowedOrigins: ["https://tiles.example.com"],
+      });
+      // Without a machine-wide network section the group policy applies as written.
+      setDeploymentPolicy({ version: 1 });
+      setGroupDeploymentPolicy({ version: 1, network: { mode: "institutional" } });
+      assert.deepEqual(getDeploymentPolicy()?.network, { mode: "institutional" });
+    } finally {
+      setGroupDeploymentPolicy(null);
+      setDeploymentPolicy(null);
+      restore();
     }
   });
 });

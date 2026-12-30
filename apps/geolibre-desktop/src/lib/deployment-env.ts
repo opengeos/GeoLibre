@@ -20,7 +20,7 @@
 // every reader that goes through `readDeploymentEnv` honours it.
 
 import { getBuildEnvironment } from "@geolibre/core";
-import type { DeploymentPolicy } from "./deployment-policy";
+import type { DeploymentPolicy, NetworkDeploymentPolicy } from "./deployment-policy";
 
 /** A `VITE_*`-keyed env record, from either the build or the deployment. */
 export type EnvRecord = Record<string, string | undefined> | undefined;
@@ -45,11 +45,52 @@ function notifyPolicyListeners(): void {
   }
 }
 
+/** Strictness order of the network modes; a group policy may only move up. */
+const NETWORK_MODE_RANK = { online: 0, institutional: 1, "strict-offline": 2 } as const;
+
+/**
+ * The network section that results when a group policy meets the machine's.
+ * The stricter mode wins (an unset mode counts as the least strict), and the
+ * allowlists are the machine-wide document's whenever it has them: a remote
+ * party must not widen what the operator opened, nor reopen what it closed.
+ */
+export function tightenNetworkPolicy(
+  base: NetworkDeploymentPolicy,
+  group: NetworkDeploymentPolicy | undefined,
+): NetworkDeploymentPolicy {
+  if (!group) return base;
+  const baseRank = base.mode ? NETWORK_MODE_RANK[base.mode] : -1;
+  const groupRank = group.mode ? NETWORK_MODE_RANK[group.mode] : -1;
+  const mode = groupRank > baseRank ? group.mode : base.mode;
+  const lists = (["allowedOrigins", "remoteDatasetHosts", "databaseHosts"] as const).flatMap(
+    (key) => {
+      const value = base[key] !== undefined ? base[key] : group[key];
+      return value === undefined ? [] : [[key, value] as const];
+    },
+  );
+  return { ...(mode ? { mode } : {}), ...Object.fromEntries(lists) };
+}
+
+function sameNetworkPolicy(a: NetworkDeploymentPolicy, b: NetworkDeploymentPolicy): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function sanitizeRemoteGroupPolicy(
   policy: DeploymentPolicy,
   base: DeploymentPolicy | null,
 ): DeploymentPolicy {
   let next: DeploymentPolicy = policy;
+  // The network egress policy of the machine belongs to its operator: a group
+  // policy from the projects server may tighten it, never lift it.
+  if (base?.network !== undefined) {
+    const network = tightenNetworkPolicy(base.network, next.network);
+    if (next.network === undefined || !sameNetworkPolicy(network, next.network)) {
+      console.warn(
+        "[deployment-policy] a group deployment policy can only tighten the machine-wide 'network' section; keeping the stricter mode and the machine-wide allowlists",
+      );
+    }
+    next = { ...next, network };
+  }
   if (next.plugins?.fileAccess !== undefined) {
     console.warn(
       "[deployment-policy] ignoring 'plugins.fileAccess' in group deployment policy; only machine-wide deployment.json is honoured",
