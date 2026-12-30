@@ -203,14 +203,23 @@ export async function localPathExists(path: string): Promise<boolean | undefined
     await stat(path);
     return true;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (
-      /no such file|os error 2\b|\benoent\b|cannot find the file|file not found|does not exist/i.test(
-        message,
-      )
-    ) {
-      return false;
-    }
-    return undefined;
+    return isMissingLocalPathError(error) ? false : undefined;
   }
+}
+
+/**
+ * Whether a `stat` failure says the path is definitely gone: the file itself
+ * (`ENOENT`, Windows "cannot find the file", `os error 2`), or a parent
+ * directory that no longer exists, which Windows reports as "cannot find the
+ * path specified" (`os error 3`) and POSIX as `ENOTDIR` (`os error 20`) when a
+ * segment is now a file. A whole project folder that was moved or renamed
+ * produces exactly the parent-directory form, so it must count as missing or
+ * relocation never starts. Anything else (scope refusal, permissions) is
+ * "could not check".
+ */
+export function isMissingLocalPathError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such file|os error 2\b|\benoent\b|cannot find the file|file not found|does not exist|cannot find the path|os error 3\b|not a directory|\benotdir\b|os error 20\b/i.test(
+    message,
+  );
 }
