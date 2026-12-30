@@ -53,6 +53,7 @@ import { hasReverseGeocodeConsent } from "../../lib/reverse-geocode-consent";
 import {
   createAppAPI,
   getPluginManager,
+  heldChoicesLostTheirMap,
   markPluginActivationSettled,
   reportPluginError,
   savePluginChoicesAfterRestore,
@@ -189,7 +190,9 @@ export function usePluginStateRestore({
     // A basemap change reports the same map ready again: not a project load.
     const styleReloaded = sameEngine && restoredPluginGeneration.current === projectGeneration;
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
-      mapReplaced: restoredPluginEngine.current !== null && !sameEngine,
+      // Before the first restore, only a plugin the user chose can be on a map.
+      mapReplaced:
+        restoredPluginEngine.current !== null ? !sameEngine : heldChoicesLostTheirMap(appAPI),
       styleReloaded,
       keepChoices: unsavedPluginChoices(appAPI),
     });

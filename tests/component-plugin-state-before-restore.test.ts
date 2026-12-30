@@ -1,0 +1,265 @@
+import { act, useAppStore } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { renderHook } from "@testing-library/react";
+import {
+  createEmptyProject,
+  DEFAULT_LAYER_STYLE,
+  type GeoLibreLayer,
+  type ProjectPluginState,
+} from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
+import type { GeoLibreMapControlPosition } from "@geolibre/plugins";
+import { SWIPE_PLUGIN_ID, TIME_SLIDER_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
+
+const { usePluginStateRestore } =
+  await import("../apps/geolibre-desktop/src/hooks/desktop-shell/usePluginStateRestore");
+const {
+  activatePluginForAssistant,
+  activateTimeSliderForBinding,
+  createAppAPI,
+  deactivatePluginForLiveMcp,
+  getPluginManager,
+  usePluginRegistry,
+  useSwipeSplitViewExclusivity,
+  useTimeSliderAutoClose,
+} = await import("../apps/geolibre-desktop/src/hooks/usePlugins");
+const { rendererCapabilities } = await import("@geolibre/map");
+
+const A = "made-up-a";
+const B = "made-up-b";
+const manager = getPluginManager();
+const listing = (...activePluginIds: string[]): ProjectPluginState => ({
+  manifestUrls: [],
+  activePluginIds,
+  mapControlPositions: {},
+  settings: {},
+});
+const engineWith = (map: object) =>
+  ({
+    kind: "mapbox",
+    capabilities: rendererCapabilities("mapbox"),
+    getMap: () => null,
+    getMapboxMap: () => map,
+    setBuiltInControlVisible: () => true,
+  }) as unknown as MapEngine;
+const mapControllerRef = { current: engineWith({}) };
+const app = createAppAPI(mapControllerRef);
+const enforceViewerPlugins = () => {};
+const saved = () => useAppStore.getState().projectPlugins?.activePluginIds;
+let projectLoadCount = 0;
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Replaces the plugin with this id by one that only counts its activations. */
+function register(id: string) {
+  const counts = { on: 0 };
+  manager.unregister(id, app);
+  manager.register({
+    id,
+    name: id,
+    version: "1.0.0",
+    engines: ["maplibre", "mapbox"],
+    activate: () => {
+      counts.on += 1;
+    },
+    deactivate: () => undefined,
+  });
+  return counts;
+}
+
+function renderPlugins() {
+  // The app never counts a load twice, but the store is reset after each test.
+  projectLoadCount += 10;
+  useAppStore.setState({ projectLoadCount });
+  const hook = renderHook(
+    ({ ready, map }) => {
+      usePluginStateRestore({
+        mapControllerRef,
+        externalPluginsReady: ready,
+        enforceViewerPlugins,
+        mapReadyGeneration: map,
+        projectGeneration: useAppStore((state) => state.projectGeneration),
+        projectUrlSettled: true,
+      });
+      useSwipeSplitViewExclusivity(mapControllerRef);
+      useTimeSliderAutoClose(mapControllerRef);
+      return usePluginRegistry();
+    },
+    { initialProps: { ready: false, map: 1 } },
+  );
+  return {
+    toggle: (id: string) => act(() => hook.result.current.toggle(id, app)),
+    move: (id: string, position: GeoLibreMapControlPosition) =>
+      act(() => hook.result.current.setMapControlPosition(id, app, position)),
+    restore: () => hook.rerender({ ready: true, map: 1 }),
+    holdRestore: () => hook.rerender({ ready: false, map: 1 }),
+    replaceMap: () => {
+      mapControllerRef.current = engineWith({});
+      hook.rerender({ ready: false, map: 2 });
+    },
+    restoreOnNewMap: () => hook.rerender({ ready: true, map: 2 }),
+  };
+}
+
+const open = (plugins: ProjectPluginState, patch: object = {}) =>
+  act(() =>
+    useAppStore.getState().loadProject({ ...createEmptyProject(), plugins, ...patch }, null),
+  );
+
+const boundLayer: GeoLibreLayer = {
+  id: "points",
+  name: "points",
+  type: "geojson",
+  source: { type: "geojson" },
+  visible: true,
+  opacity: 1,
+  style: { ...DEFAULT_LAYER_STYLE },
+  metadata: { timeBinding: { property: "date", valueKind: "iso" } },
+};
+
+describe("plugin state before the open project's plugins are restored", () => {
+  beforeEach(() => {
+    mapControllerRef.current = engineWith({});
+    register(A);
+    register(B);
+  });
+  afterEach(() => {
+    manager.unregister(A, app);
+    manager.unregister(B, app);
+  });
+
+  it("keeps the new project's list when its load closes the Time Slider", () => {
+    register(TIME_SLIDER_PLUGIN_ID);
+    const plugins = renderPlugins();
+    open(listing(A));
+    plugins.restore();
+    act(() => useAppStore.setState({ layers: [boundLayer] }));
+    act(() => activateTimeSliderForBinding(mapControllerRef));
+    assert.deepEqual(saved()?.toSorted(), [A, TIME_SLIDER_PLUGIN_ID].toSorted());
+
+    open(listing(B));
+    assert.equal(manager.isActive(TIME_SLIDER_PLUGIN_ID), false);
+    assert.deepEqual(saved(), [B]);
+    assert.equal(useAppStore.getState().isDirty, false);
+    assert.equal(manager.isActive(A), false);
+    assert.equal(manager.isActive(B), true);
+  });
+
+  it("keeps the new project's list when its split view closes Layer Swipe", () => {
+    register(SWIPE_PLUGIN_ID);
+    const plugins = renderPlugins();
+    open(listing(A, SWIPE_PLUGIN_ID));
+    plugins.restore();
+    plugins.holdRestore();
+    act(() => {
+      useAppStore.getState().loadProject({ ...createEmptyProject(), plugins: listing(B) }, null);
+      useAppStore.setState({
+        mapLayout: { ...useAppStore.getState().mapLayout, rows: 1, cols: 2 },
+      });
+    });
+    assert.equal(manager.isActive(SWIPE_PLUGIN_ID), false);
+    assert.deepEqual(saved(), [B]);
+    assert.equal(useAppStore.getState().isDirty, false);
+    act(() => useAppStore.getState().setMapGrid(1, 1));
+  });
+
+  it("still saves that Layer Swipe was closed by split view in the open project", () => {
+    register(SWIPE_PLUGIN_ID);
+    const plugins = renderPlugins();
+    open(listing(A, SWIPE_PLUGIN_ID));
+    plugins.restore();
+    act(() => useAppStore.getState().setMapGrid(1, 2));
+    assert.deepEqual(saved(), [A]);
+    act(() => useAppStore.getState().setMapGrid(1, 1));
+  });
+
+  it("keeps a plugin the assistant turned on beside the project's own", async () => {
+    const plugins = renderPlugins();
+    open(listing(B));
+    assert.equal(await activatePluginForAssistant(A, mapControllerRef), true);
+    assert.deepEqual(saved(), [B]);
+    plugins.restore();
+    assert.deepEqual(saved()?.toSorted(), [A, B]);
+    assert.equal(manager.isActive(B), true);
+  });
+
+  it("keeps a plugin the assistant turned on that is still loading", async () => {
+    let arrive!: () => void;
+    const code = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    manager.unregister(A, app);
+    manager.register({
+      id: A,
+      name: A,
+      version: "1.0.0",
+      engines: ["maplibre", "mapbox"],
+      activate: () => code.then(() => true),
+      deactivate: () => undefined,
+    });
+    const plugins = renderPlugins();
+    open(listing(B));
+    const activation = activatePluginForAssistant(A, mapControllerRef);
+    plugins.restore();
+    await act(async () => {
+      arrive();
+      await settle();
+    });
+    assert.equal(await activation, true);
+    assert.deepEqual(saved()?.toSorted(), [A, B]);
+  });
+
+  it("keeps off a plugin Live MCP turned off", async () => {
+    const plugins = renderPlugins();
+    open(listing(A, B));
+    await activatePluginForAssistant(A, mapControllerRef);
+    assert.equal(await deactivatePluginForLiveMcp(A, mapControllerRef), false);
+    plugins.restore();
+    assert.deepEqual(saved(), [B]);
+  });
+
+  it("puts a plugin on the map that replaced the one it was turned on for", () => {
+    const counts = register(A);
+    const plugins = renderPlugins();
+    open(listing(B));
+    plugins.toggle(A);
+    assert.equal(counts.on, 1);
+    plugins.replaceMap();
+    plugins.restoreOnNewMap();
+    assert.equal(counts.on, 2);
+    assert.equal(manager.isActive(A), true);
+    assert.deepEqual(saved()?.toSorted(), [A, B]);
+  });
+
+  it("keeps a control position chosen before the restore, and the project's list", () => {
+    let position: GeoLibreMapControlPosition = "top-right";
+    manager.unregister(B, app);
+    manager.register({
+      id: B,
+      name: B,
+      version: "1.0.0",
+      engines: ["maplibre", "mapbox"],
+      activate: () => undefined,
+      deactivate: () => undefined,
+      getMapControlPosition: () => position,
+      setMapControlPosition: (_app, next) => {
+        position = next;
+      },
+    });
+    const plugins = renderPlugins();
+    open(listing(B));
+    plugins.move(B, "bottom-left");
+    assert.deepEqual(saved(), [B]);
+    plugins.restore();
+    assert.equal(position, "bottom-left");
+  });
+
+  it("does not remount a plugin whose map is still there", () => {
+    const counts = register(A);
+    const plugins = renderPlugins();
+    open(listing(B));
+    plugins.toggle(A);
+    plugins.restore();
+    assert.equal(counts.on, 1);
+  });
+});

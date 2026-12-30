@@ -779,12 +779,73 @@ const toggledActivations = new WeakMap<Promise<boolean>, { project: number; map:
 let restoredProject: number | null = null;
 
 /**
- * The plugins `toggle` switched on or off before the open project's plugins
- * were restored, oldest choice first, with the `projectLoadCount` they belong
- * to and whether they were switched on. Saving one right away would make the few
- * plugins that are on so far the project's whole list.
+ * The plugins switched on or off before the open project's plugins were
+ * restored, oldest choice first, with the `projectLoadCount` they belong to,
+ * whether they were switched on, and the map they were switched on for. Saving
+ * one right away would make the few plugins that are on so far the project's
+ * whole list.
  */
-const heldChoices = new Map<string, { project: number; on: boolean }>();
+const heldChoices = new Map<string, { project: number; on: boolean; map: unknown }>();
+
+/** Whether the open project's plugins are on the map, so the live ones are its own. */
+function projectPluginsRestored(): boolean {
+  return restoredProject === useAppStore.getState().projectLoadCount;
+}
+
+/**
+ * Notes for which project and map a plugin that is still loading was switched
+ * on, so a restore in the meantime can keep it (see {@link unsavedPluginChoices}).
+ *
+ * @param id - The plugin that was just switched on.
+ * @param appApi - The app API it was switched on with.
+ * @returns The pending activation, or undefined when nothing is loading.
+ */
+function trackPendingChoice(
+  id: string,
+  appApi: ReturnType<typeof createAppAPI>,
+): Promise<boolean> | undefined {
+  const pending = manager.pendingActivation(id);
+  if (pending) {
+    const { projectLoadCount } = useAppStore.getState();
+    toggledActivations.set(pending, { project: projectLoadCount, map: getControlMap(appApi) });
+  }
+  return pending;
+}
+
+/**
+ * Saves a plugin that was switched on or off to the project, or holds the
+ * choice until the project's own plugins are restored.
+ *
+ * @param id - The plugin.
+ * @param before - The JSON of the plugin state before the choice.
+ * @param map - The map the plugin was switched on for.
+ */
+function savePluginChoice(id: string, before: string, map: unknown): void {
+  if (projectPluginsRestored()) {
+    persistProjectPluginState(before);
+  } else if (JSON.stringify(projectPluginStateSnapshot()) !== before) {
+    const project = useAppStore.getState().projectLoadCount;
+    // Delete first, so the newest choice comes last.
+    heldChoices.delete(id);
+    heldChoices.set(id, { project, on: manager.isActive(id), map });
+  }
+}
+
+/**
+ * Whether a plugin the user switched on before the first restore was put on a
+ * map that has been replaced since. That restore has to put it on the new one.
+ *
+ * @param appApi - The app API of the primary map engine.
+ * @returns Whether such a plugin is on.
+ */
+export function heldChoicesLostTheirMap(appApi: ReturnType<typeof createAppAPI>): boolean {
+  const { projectLoadCount } = useAppStore.getState();
+  const current = getControlMap(appApi);
+  return [...heldChoices].some(
+    ([id, { project, on, map }]) =>
+      project === projectLoadCount && on && manager.isActive(id) && map !== null && map !== current,
+  );
+}
 
 /**
  * The plugins the user switched on or off in the open project that the project
@@ -847,19 +908,13 @@ export function usePluginRegistry() {
       // workspace (#844). The reverse direction (entering split view turns
       // swipe off) is handled by useSwipeSplitViewExclusivity.
       const collapseGridForSwipe = id === SWIPE_PLUGIN_ID && !manager.isActive(id);
+      const map = getControlMap(appApi);
       const persistSettledToggle = () => {
         if (collapseGridForSwipe && manager.isActive(id)) {
           const { mapLayout, setMapGrid } = useAppStore.getState();
           if (mapLayout.rows * mapLayout.cols > 1) setMapGrid(1, 1);
         }
-        const { projectLoadCount } = useAppStore.getState();
-        if (restoredProject === projectLoadCount) {
-          persistProjectPluginState(before);
-        } else if (JSON.stringify(projectPluginStateSnapshot()) !== before) {
-          // Delete first, so the newest choice comes last.
-          heldChoices.delete(id);
-          heldChoices.set(id, { project: projectLoadCount, on: manager.isActive(id) });
-        }
+        savePluginChoice(id, before, map ?? getControlMap(appApi));
       };
       // Plugin controls are imperative MapLibre code, so a throw here escapes
       // React's error boundaries. Contain it so one bad plugin can't break the
@@ -867,10 +922,9 @@ export function usePluginRegistry() {
       // persisting so a half-applied failure is not written to the project.
       try {
         manager.toggle(id, appApi);
-        const pending = manager.pendingActivation(id);
+        const project = useAppStore.getState().projectLoadCount;
+        const pending = trackPendingChoice(id, appApi);
         if (pending) {
-          const project = useAppStore.getState().projectLoadCount;
-          toggledActivations.set(pending, { project, map: getControlMap(appApi) });
           // Wait for the actual mount before changing the layout or saving its
           // settings. A failed or cancelled lazy import leaves the grid intact,
           // and a project opened in the meantime does not get the choice.
@@ -906,6 +960,14 @@ export function usePluginRegistry() {
         manager.setMapControlPosition(id, appApi, position);
       } catch (error) {
         reportPluginError(id, "reposition", error);
+        return;
+      }
+      const { projectPlugins, setProjectPlugins } = useAppStore.getState();
+      if (!projectPluginsRestored() && projectPlugins) {
+        // The live plugins are not the project's yet; add only the position, so
+        // the restore puts the control there.
+        const mapControlPositions = { ...projectPlugins.mapControlPositions, [id]: position };
+        setProjectPlugins({ ...projectPlugins, mapControlPositions });
         return;
       }
       persistProjectPluginState(before);
@@ -1404,8 +1466,9 @@ export function bindTemporalLayer(
 export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEngine | null>): void {
   if (manager.isActive(TIME_SLIDER_PLUGIN_ID)) return;
   const before = JSON.stringify(projectPluginStateSnapshot());
+  const app = createAppAPI(mapControllerRef);
   try {
-    void manager.activate(TIME_SLIDER_PLUGIN_ID, createAppAPI(mapControllerRef));
+    void manager.activate(TIME_SLIDER_PLUGIN_ID, app);
   } catch (error) {
     // Plugin controls are imperative MapLibre code, so a throw here would escape
     // React's error boundaries. Contain it, exactly as usePluginRegistry.toggle
@@ -1414,7 +1477,7 @@ export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEng
     return;
   }
   setTimeSliderOpenedByBinding(manager.isActive(TIME_SLIDER_PLUGIN_ID));
-  persistProjectPluginState(before);
+  savePluginChoice(TIME_SLIDER_PLUGIN_ID, before, getControlMap(app));
 }
 
 /**
@@ -1645,14 +1708,21 @@ export async function activatePluginForAssistant(
 ): Promise<boolean> {
   if (manager.isActive(pluginId)) return true;
   const before = JSON.stringify(projectPluginStateSnapshot());
+  const app = createAppAPI(mapControllerRef);
+  const map = getControlMap(app);
+  const project = useAppStore.getState().projectLoadCount;
   try {
-    const activated = await manager.activate(pluginId, createAppAPI(mapControllerRef));
-    if (!activated || !manager.isActive(pluginId)) return false;
+    const activation = manager.activate(pluginId, app);
+    void trackPendingChoice(pluginId, app);
+    if (!(await activation) || !manager.isActive(pluginId)) return false;
   } catch (error) {
     reportPluginError(pluginId, "activate", error);
     return false;
   }
-  persistProjectPluginState(before);
+  // A project opened in the meantime does not get the choice.
+  if (useAppStore.getState().projectLoadCount === project) {
+    savePluginChoice(pluginId, before, map ?? getControlMap(app));
+  }
   return true;
 }
 
@@ -1669,16 +1739,28 @@ export async function deactivatePluginForLiveMcp(
   mapControllerRef: RefObject<MapEngine | null>,
 ): Promise<boolean> {
   const before = JSON.stringify(projectPluginStateSnapshot());
+  const app = createAppAPI(mapControllerRef);
+  const project = useAppStore.getState().projectLoadCount;
   try {
-    await manager.deactivate(pluginId, createAppAPI(mapControllerRef));
+    await manager.deactivate(pluginId, app);
   } catch (error) {
     reportPluginError(pluginId, "deactivate", error);
   }
-  persistProjectPluginState(before);
+  if (useAppStore.getState().projectLoadCount === project) {
+    savePluginChoice(pluginId, before, getControlMap(app));
+  }
   return manager.isActive(pluginId);
 }
 
+/**
+ * Saves the live plugin state to the open project, unless it did not change or
+ * the project's plugins are not restored yet: the live ones are then still the
+ * previous project's, such as when one of them closes because this one opened.
+ *
+ * @param previousJson - The JSON of the plugin state before the change.
+ */
 function persistProjectPluginState(previousJson: string): void {
+  if (!projectPluginsRestored()) return;
   const nextState = projectPluginStateSnapshot();
   if (JSON.stringify(nextState) === previousJson) return;
   useAppStore.getState().setProjectPlugins(nextState);
