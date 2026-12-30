@@ -183,6 +183,10 @@ export function isLoadedModel(layer: LoadedLayer): layer is LoadedModel {
  * entry or the first of its display name. A saved key that matches nothing means
  * the file has changed: the name then only counts when a single entry has it.
  *
+ * A layer without a key gets the only entry under any name. Most were imported
+ * from a file with one layer and may have been renamed; one saved before keys
+ * were, from a file with several, cannot be told from them.
+ *
  * @param loaded - The file's vector layers, as just read.
  * @param layer - The layer to find.
  * @returns The matching entry, or undefined when there is none or no telling which.
