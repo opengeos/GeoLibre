@@ -141,8 +141,8 @@ describe("plugin state before the open project's plugins are restored", () => {
     register(B);
   });
   afterEach(() => {
-    manager.unregister(A, app);
-    manager.unregister(B, app);
+    act(() => useAppStore.getState().setMapGrid(1, 1));
+    for (const id of [A, B, SWIPE_PLUGIN_ID, TIME_SLIDER_PLUGIN_ID]) manager.unregister(id, app);
   });
 
   it("keeps the new project's list when its load closes the Time Slider", () => {
@@ -177,7 +177,6 @@ describe("plugin state before the open project's plugins are restored", () => {
     assert.equal(manager.isActive(SWIPE_PLUGIN_ID), false);
     assert.deepEqual(saved(), [B]);
     assert.equal(useAppStore.getState().isDirty, false);
-    act(() => useAppStore.getState().setMapGrid(1, 1));
   });
 
   it("still saves that Layer Swipe was closed by split view in the open project", () => {
@@ -187,7 +186,6 @@ describe("plugin state before the open project's plugins are restored", () => {
     plugins.restore();
     act(() => useAppStore.getState().setMapGrid(1, 2));
     assert.deepEqual(saved(), [A]);
-    act(() => useAppStore.getState().setMapGrid(1, 1));
   });
 
   it("keeps a plugin the assistant turned on beside the project's own", async () => {
@@ -224,6 +222,53 @@ describe("plugin state before the open project's plugins are restored", () => {
     });
     assert.equal(await activation, true);
     assert.deepEqual(saved()?.toSorted(), [A, B]);
+  });
+
+  it("opens the Time Slider of a binding on the map that replaced its first one", async () => {
+    let arrive!: () => void;
+    const code = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const maps: unknown[] = [];
+    manager.unregister(TIME_SLIDER_PLUGIN_ID, app);
+    manager.register({
+      id: TIME_SLIDER_PLUGIN_ID,
+      name: "Time Slider",
+      version: "1.0.0",
+      engines: ["maplibre", "mapbox"],
+      activate: (api) => {
+        maps.push(api.getMapboxMap?.());
+        return code.then(() => true);
+      },
+      deactivate: () => undefined,
+    });
+    const plugins = renderPlugins();
+    open(listing(B));
+    act(() => useAppStore.setState({ layers: [boundLayer] }));
+    act(() => activateTimeSliderForBinding(mapControllerRef));
+    plugins.replaceMap();
+    plugins.restoreOnNewMap();
+    await act(async () => {
+      arrive();
+      await settle();
+    });
+    assert.equal(maps.length, 2);
+    assert.equal(maps[1], createAppAPI(mapControllerRef).getMapboxMap?.());
+    assert.equal(manager.isActive(TIME_SLIDER_PLUGIN_ID), true);
+    assert.deepEqual(saved()?.toSorted(), [B, TIME_SLIDER_PLUGIN_ID].toSorted());
+  });
+
+  it("keeps off a plugin whose panel was closed", () => {
+    const plugins = renderPlugins();
+    open(listing(A));
+    plugins.restore();
+    plugins.holdRestore();
+    open(listing(A, B));
+    act(() => assert.equal(app.deactivatePlugin?.(A), true));
+    assert.deepEqual(saved(), [A, B]);
+    plugins.restore();
+    assert.equal(manager.isActive(A), false);
+    assert.deepEqual(saved(), [B]);
   });
 
   it("keeps off a plugin Live MCP turned off", async () => {

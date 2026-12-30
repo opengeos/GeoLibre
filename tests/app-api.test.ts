@@ -154,7 +154,7 @@ function fakeHost(overrides: Partial<AppApiHost> = {}): { host: AppApiHost; call
       subscribe: () => () => undefined,
     },
     projectPluginStateSnapshot: () => ({ active: [...active] }),
-    persistProjectPluginState: (previousJson: string) => {
+    savePluginChoice: (_pluginId: string, previousJson: string) => {
       calls.persisted.push(previousJson);
     },
     reportPluginError: (pluginId: string, action: string, error: unknown) => {

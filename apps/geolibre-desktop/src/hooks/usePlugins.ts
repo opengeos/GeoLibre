@@ -898,8 +898,18 @@ export function savePluginChoicesAfterRestore(appApi: ReturnType<typeof createAp
       reportPluginError(id, "reposition", error);
     }
   }
+  const timeSlider = heldChoices.get(TIME_SLIDER_PLUGIN_ID);
   heldChoices.clear();
   heldPositions.clear();
+  if (
+    timeSlider?.project === projectLoadCount &&
+    timeSlider.on &&
+    !manager.isActive(TIME_SLIDER_PLUGIN_ID) &&
+    !isTimeSliderIdle()
+  ) {
+    // A binding opened it, and the map was replaced while its code was loading.
+    openTimeSliderForBinding(appApi);
+  }
   if (waiting) setProjectPlugins(projectPluginStateSnapshot());
 }
 
@@ -1481,8 +1491,11 @@ export function bindTemporalLayer(
  */
 export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEngine | null>): void {
   if (manager.isActive(TIME_SLIDER_PLUGIN_ID)) return;
+  openTimeSliderForBinding(createAppAPI(mapControllerRef));
+}
+
+function openTimeSliderForBinding(app: ReturnType<typeof createAppAPI>): void {
   const before = JSON.stringify(projectPluginStateSnapshot());
-  const app = createAppAPI(mapControllerRef);
   try {
     void manager.activate(TIME_SLIDER_PLUGIN_ID, app);
     void trackPendingChoice(TIME_SLIDER_PLUGIN_ID, app);
@@ -1564,7 +1577,8 @@ const appApiHost: AppApiHost = {
     id === "minimap" ? isOverviewMapPanelVisible() : isPluginControlPanelVisible(id),
   plugins: manager,
   projectPluginStateSnapshot,
-  persistProjectPluginState,
+  // Nothing is mounted by it, so it does not matter for which map it was made.
+  savePluginChoice: (pluginId, before) => savePluginChoice(pluginId, before, null),
   reportPluginError,
   bindTemporalLayer,
   buildProjectSnapshot: buildProjectEgressSnapshot,
