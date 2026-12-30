@@ -182,16 +182,28 @@ export function frameToolResult(result: ToolResultBlock, source: string): ToolRe
 
 type DirectInvoke = (input: unknown, context?: ToolContext) => Promise<unknown>;
 
+/** Marks a tool {@link frameAssistantTool} produced, so it is never framed twice. */
+const FRAMED = Symbol("geolibre.assistant.framed");
+
+/** Whether `tool` already frames its results as untrusted data. */
+export function isFramedAssistantTool(tool: Tool): boolean {
+  return (tool as { [FRAMED]?: true })[FRAMED] === true;
+}
+
 /**
  * A copy of `tool` whose streamed results are framed as untrusted data, so the
  * model only ever sees them inside the delimiter. A tool whose results are a
- * bundled catalog is returned as is. A direct `invoke` (tests, scripting) keeps
- * returning the raw value, as the SDK's FunctionTool does.
+ * bundled catalog is returned as is, and so is a tool that is already framed,
+ * so a caller may frame defensively without nesting frames. A direct `invoke`
+ * (tests, scripting) keeps returning the raw value, as the SDK's FunctionTool
+ * does.
  */
 export function frameAssistantTool(tool: Tool, providerId?: string): Tool {
+  if (isFramedAssistantTool(tool)) return tool;
   const source = untrustedSourceFor(tool.name, providerId);
   if (!source) return tool;
-  const framed: Tool & { invoke?: DirectInvoke } = {
+  const framed: Tool & { invoke?: DirectInvoke; [FRAMED]: true } = {
+    [FRAMED]: true,
     name: tool.name,
     description: tool.description,
     toolSpec: tool.toolSpec,

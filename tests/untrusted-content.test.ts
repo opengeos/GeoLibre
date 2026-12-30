@@ -14,8 +14,10 @@ import {
   UNTRUSTED_CONTENT_GUIDELINES,
   UNTRUSTED_TAG,
   frameAssistantTool,
+  frameAssistantTools,
   frameToolResult,
   frameUntrusted,
+  isFramedAssistantTool,
   layerContextMessage,
   neutralizeUntrusted,
   pluginOwnerLookup,
@@ -172,6 +174,12 @@ describe("untrusted-content framing", () => {
     assert.match((result.content[0] as TextBlock).text, /^<untrusted-data source="plugin:test">/);
     const direct = framed as unknown as { invoke(input: unknown): Promise<unknown> };
     assert.deepEqual(await direct.invoke({}), { ranking: ["a"] });
+    // Framing a framed tool is a no-op, so a defensive caller cannot nest frames.
+    assert.ok(isFramedAssistantTool(framed));
+    assert.ok(!isFramedAssistantTool(plugin));
+    assert.equal(frameAssistantTool(framed, "other"), framed);
+    const twice = await run(frameAssistantTools([framed]).at(0)!, {});
+    assert.equal((twice.content[0] as TextBlock).text.match(/<untrusted-data /g)?.length, 1);
   });
 
   it("frameToolResult passes binary blocks through", () => {
