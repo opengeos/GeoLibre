@@ -1,9 +1,9 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { getLayerFeatureCount, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import { fetchSqlStatus, runSedonaSql } from "@geolibre/processing";
-import type { FeatureCollection } from "geojson";
 import { tableFromIPC } from "apache-arrow";
 import { IS_MAS_BUILD } from "./build-flags";
 import { loadCereusDb, type CereusInstance } from "./cereus-loader";
+import { buildGeometryProjectionQuery } from "./pglite-sql";
 import {
   assignTableNames,
   cleanStatement,
@@ -117,7 +117,7 @@ async function registerLayerTables(
 
   const registered: SqlWorkspaceTable[] = [];
   for (const { layer, tableName } of assignTableNames(layers)) {
-    const featureCount = (layer.geojson as FeatureCollection).features?.length ?? 0;
+    const featureCount = getLayerFeatureCount(layer);
     if (featureCount > MAX_CEREUS_FEATURES) {
       throw new Error(
         `Layer "${layer.name}" has ${featureCount} features, exceeding the ` +
@@ -125,8 +125,10 @@ async function registerLayerTables(
           `engine. Run the SedonaDB sidecar for larger layers.`,
       );
     }
+    const geojson = materializeLayerGeoJson(layer);
+    if (!geojson) continue;
     const sourceName = `${tableName}${VIEW_SOURCE_SUFFIX}`;
-    db.registerGeoJSON(sourceName, layer.geojson as object);
+    db.registerGeoJSON(sourceName, geojson);
     const geom = quoteIdentifier(RAW_GEOMETRY_COLUMN);
     const props = quoteIdentifier(PROPERTIES_COLUMN);
     await db.sqlJSON(
@@ -140,66 +142,111 @@ async function registerLayerTables(
   return registered;
 }
 
+/** Parse a single CereusDB `properties` cell into a plain attribute map. */
+function parsePropertiesCell(raw: unknown): Record<string, unknown> {
+  if (typeof raw === "string") {
+    try {
+      const value = JSON.parse(raw);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        return value as Record<string, unknown>;
+      }
+    } catch {
+      // Leave non-JSON text out of the flattened columns.
+    }
+    return {};
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
 /**
- * Expand a `properties` column holding GeoJSON-style attribute JSON (CereusDB
- * returns it as a JSON string) into top-level columns, so the results grid and
- * "Add as layer" match the DuckDB/PostGIS engines. No-op when the result has no
- * `properties` column. The hidden GeoJSON geometry column is preserved on each
+ * Expand `properties` columns holding GeoJSON-style attribute JSON (CereusDB
+ * returns each as a JSON string) into top-level columns, so the results grid
+ * and "Add as layer" match the DuckDB/PostGIS engines, including across JOINs
+ * that produce `properties`, `properties_2`, etc. No-op when the result has no
+ * properties columns. The hidden GeoJSON geometry column is preserved on each
  * row for {@link rowsToFeatureCollection}.
  */
 function flattenProperties(
   rows: Record<string, unknown>[],
   columns: string[],
+  propertiesColumns: ReadonlySet<string> = new Set([PROPERTIES_COLUMN]),
 ): { rows: Record<string, unknown>[]; columns: string[] } {
-  if (!columns.includes(PROPERTIES_COLUMN)) return { rows, columns };
-  const keyOrder: string[] = [];
-  const seen = new Set<string>();
-  const parsed = rows.map((row) => {
-    const raw = row[PROPERTIES_COLUMN];
-    let obj: Record<string, unknown> = {};
-    if (typeof raw === "string") {
-      try {
-        const value = JSON.parse(raw);
-        if (value && typeof value === "object" && !Array.isArray(value)) {
-          obj = value as Record<string, unknown>;
+  const activePropsCols = columns.filter((column) => propertiesColumns.has(column));
+  if (activePropsCols.length === 0) return { rows, columns };
+
+  const nonPropsColumns = new Set(columns.filter((column) => !propertiesColumns.has(column)));
+  const parsedPerCol = new Map<string, Record<string, unknown>[]>();
+  const keyMappings = new Map<string, Array<{ sourceKey: string; outputKey: string }>>();
+  const usedOutputKeys = new Set<string>([GEOMETRY_JSON_COLUMN, ...nonPropsColumns]);
+
+  for (const propCol of activePropsCols) {
+    const keyOrder: string[] = [];
+    const seen = new Set<string>();
+    const parsedRows = rows.map((row) => {
+      const obj = parsePropertiesCell(row[propCol]);
+      for (const key of Object.keys(obj)) {
+        if (!seen.has(key)) {
+          seen.add(key);
+          keyOrder.push(key);
         }
-      } catch {
-        // Leave non-JSON text out of the flattened columns.
       }
-    } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      obj = raw as Record<string, unknown>;
-    }
-    for (const key of Object.keys(obj)) {
-      if (!seen.has(key)) {
-        seen.add(key);
-        keyOrder.push(key);
+      return obj;
+    });
+    parsedPerCol.set(propCol, parsedRows);
+    const mappings: Array<{ sourceKey: string; outputKey: string }> = [];
+    for (const sourceKey of keyOrder) {
+      // Preserve single-table behavior when a property collides with a non-properties
+      // column (such as `geometry`), while deduplicating collisions across joined
+      // properties columns with `_2`, `_3`, ... suffixes.
+      if (nonPropsColumns.has(sourceKey)) continue;
+      let outputKey = sourceKey;
+      if (usedOutputKeys.has(outputKey)) {
+        let suffix = 2;
+        while (usedOutputKeys.has(`${sourceKey}_${suffix}`)) {
+          suffix += 1;
+        }
+        outputKey = `${sourceKey}_${suffix}`;
       }
+      usedOutputKeys.add(outputKey);
+      mappings.push({ sourceKey, outputKey });
     }
-    return { row, obj };
-  });
+    keyMappings.set(propCol, mappings);
+  }
+
   const nextColumns: string[] = [];
   for (const column of columns) {
-    if (column === PROPERTIES_COLUMN) {
-      for (const key of keyOrder) {
-        if (!nextColumns.includes(key)) nextColumns.push(key);
+    if (propertiesColumns.has(column)) {
+      for (const { outputKey } of keyMappings.get(column) ?? []) {
+        if (!nextColumns.includes(outputKey)) nextColumns.push(outputKey);
       }
     } else if (!nextColumns.includes(column)) {
       nextColumns.push(column);
     }
   }
-  const nextRows = parsed.map(({ row, obj }) => {
-    const { [PROPERTIES_COLUMN]: _dropped, ...rest } = row;
-    for (const key of keyOrder) {
-      if (!(key in rest)) rest[key] = obj[key] ?? null;
+
+  const nextRows = rows.map((row, rowIndex) => {
+    const rest: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (!propertiesColumns.has(key)) rest[key] = value;
+    }
+    for (const propCol of activePropsCols) {
+      const obj = parsedPerCol.get(propCol)?.[rowIndex] ?? {};
+      for (const { sourceKey, outputKey } of keyMappings.get(propCol) ?? []) {
+        if (!(outputKey in rest)) rest[outputKey] = obj[sourceKey] ?? null;
+      }
     }
     return rest;
   });
+
   return { rows: nextRows, columns: nextColumns };
 }
 
 interface DescribedQuery {
   columnNames: string[];
-  geometryColumn: string | null;
+  geometryColumnIndex: number;
 }
 
 /**
@@ -223,19 +270,17 @@ async function describeQuery(
     const ipc = await db.sql(statement);
     const fields = tableFromIPC(ipc).schema.fields;
     const columnNames = fields.map((field) => String(field.name));
-    const byExtension = fields.find((field) => {
+    const byExtensionIndex = fields.findIndex((field) => {
       const ext = field.metadata?.get?.("ARROW:extension:name");
       return typeof ext === "string" && ext.toLowerCase().startsWith("geoarrow");
-    })?.name;
-    const geometryColumn =
-      byExtension ??
-      columnNames.find((name) => GEOMETRY_COLUMN_NAMES.has(name.toLowerCase())) ??
-      null;
-    // Keep null as null: stringifying it would yield the literal "null", which
-    // would wrongly trigger the geometry projection and reference `sub."null"`.
+    });
+    const geometryColumnIndex =
+      byExtensionIndex >= 0
+        ? byExtensionIndex
+        : columnNames.findIndex((name) => GEOMETRY_COLUMN_NAMES.has(name.toLowerCase()));
     return {
       columnNames,
-      geometryColumn: geometryColumn == null ? null : String(geometryColumn),
+      geometryColumnIndex,
     };
   } catch {
     return null;
@@ -258,35 +303,46 @@ async function runCereusQuery(statement: string, layers: GeoLibreLayer[]): Promi
     await registerLayerTables(db, layers);
 
     const described = await describeQuery(db, statement);
-    const geometryColumn = described?.geometryColumn ?? null;
 
-    if (described && geometryColumn) {
-      const sub = quoteIdentifier(SQL_SUBQUERY_ALIAS);
-      const geomId = quoteIdentifier(geometryColumn);
-      const hiddenId = quoteIdentifier(GEOMETRY_JSON_COLUMN);
-      // Pass each column through, but render the geometry column as WKT text for
-      // the grid and append the hidden GeoJSON column for the layer/export path.
-      const projection = described.columnNames
-        .filter((name) => name !== GEOMETRY_JSON_COLUMN)
-        .map((name) => {
-          const id = quoteIdentifier(name);
-          return name === geometryColumn
-            ? `ST_AsText(${sub}.${geomId}) AS ${geomId}`
-            : `${sub}.${id} AS ${id}`;
-        });
-      projection.push(`ST_AsGeoJSON(${sub}.${geomId}) AS ${hiddenId}`);
-      const queryRows = await db.sqlJSON(
-        `SELECT ${projection.join(", ")} FROM (${statement}) AS ${sub}`,
+    if (described && described.geometryColumnIndex >= 0) {
+      // Pass each column through via positional subquery aliases so duplicate
+      // JOIN column names never fail as ambiguous, render the geometry column as
+      // WKT text for the grid, and append the hidden GeoJSON column.
+      const projected = buildGeometryProjectionQuery(
+        statement,
+        described.columnNames,
+        described.geometryColumnIndex,
+        {
+          subqueryAlias: SQL_SUBQUERY_ALIAS,
+          hiddenGeometryColumn: GEOMETRY_JSON_COLUMN,
+          disambiguateInnerSubquery: true,
+        },
       );
-      const baseColumns = described.columnNames.filter((name) => name !== GEOMETRY_JSON_COLUMN);
-      const { rows: flatRows, columns } = flattenProperties(queryRows, baseColumns);
-      const geojson = rowsToFeatureCollection(flatRows, geometryColumn);
+      const queryRows = await db.sqlJSON(projected.sql);
+      // Track every output alias that originated from a `properties` column so
+      // JOINs flatten both sides symmetrically (not only the left-hand column).
+      const propertiesColumns = new Set<string>();
+      let outputIndex = 0;
+      for (let index = 0; index < described.columnNames.length; index += 1) {
+        const rawName = described.columnNames[index];
+        if (index !== described.geometryColumnIndex && rawName === GEOMETRY_JSON_COLUMN) continue;
+        if (rawName === PROPERTIES_COLUMN) {
+          propertiesColumns.add(projected.columns[outputIndex]);
+        }
+        outputIndex += 1;
+      }
+      const { rows: flatRows, columns } = flattenProperties(
+        queryRows,
+        projected.columns,
+        propertiesColumns,
+      );
+      const geojson = rowsToFeatureCollection(flatRows, projected.geometryColumn);
       const rows = flatRows.map((row) => normalizeRow(row, columns));
       return {
         columns,
         rows,
         rowCount: rows.length,
-        geometryColumn,
+        geometryColumn: projected.geometryColumn,
         geojson,
       } satisfies SqlQueryResult;
     }
@@ -320,10 +376,10 @@ async function runSidecarQuery(
 ): Promise<SqlQueryResult> {
   // Send the same sanitised table names the workspace shows the user, so SQL
   // written against the "Queryable layers" names resolves on the sidecar too.
-  const payloadLayers = assignTableNames(layers).map(({ layer, tableName }) => ({
-    name: tableName,
-    geojson: layer.geojson as FeatureCollection,
-  }));
+  const payloadLayers = assignTableNames(layers).flatMap(({ layer, tableName }) => {
+    const geojson = materializeLayerGeoJson(layer);
+    return geojson ? [{ name: tableName, geojson }] : [];
+  });
   const result = await runSedonaSql({ sql: statement, layers: payloadLayers });
   return {
     columns: result.columns,

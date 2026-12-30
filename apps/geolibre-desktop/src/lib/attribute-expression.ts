@@ -78,9 +78,13 @@ export const EXPRESSION_HELPERS: Record<string, Helper> = {
   // end (`substr("hello", -3)` → "llo"), matching QGIS / Python / JS slice.
   substr: (x, start, len) => {
     const str = x == null ? "" : String(x);
-    const from = Math.trunc(toNumber(start)) || 0;
-    if (len == null) return str.slice(from);
-    return str.slice(from, from + (Math.trunc(toNumber(len)) || 0));
+    const rawFrom = Math.trunc(toNumber(start)) || 0;
+    const from = rawFrom < 0 ? str.length + rawFrom : rawFrom;
+    if (len == null) return str.slice(Math.max(0, from));
+    const count = Math.max(0, Math.trunc(toNumber(len)) || 0);
+    // A start before the first character eats into the requested length.
+    if (from < 0) return str.slice(0, Math.max(0, from + count));
+    return str.slice(from, from + count);
   },
   // A null/undefined search is a no-op (returns the input); a null replacement
   // is treated as the empty string — both avoid coercing to "null"/"undefined".

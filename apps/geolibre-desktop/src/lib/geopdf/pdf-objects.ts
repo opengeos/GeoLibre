@@ -53,6 +53,10 @@ const DELIMITERS = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f
 const MAX_STREAM_BYTES = 64 * 1024 * 1024;
 /** The most a document may inflate in total, so many large streams cannot add up. */
 const MAX_DECODED_BYTES = 512 * 1024 * 1024;
+/** Maximum container nesting depth when parsing PDF arrays and dictionaries. */
+const MAX_NESTING_DEPTH = 64;
+/** Maximum number of chained filters allowed on a single PDF stream. */
+const MAX_FILTER_CHAIN = 8;
 
 function isRegular(byte: number): boolean {
   return !WHITESPACE.has(byte) && !DELIMITERS.has(byte);
@@ -85,6 +89,7 @@ function decodeTextString(bytes: number[]): string {
 /** Tokenizes and parses PDF objects from a byte buffer. */
 class Parser {
   pos: number;
+  private depth = 0;
 
   constructor(
     private readonly bytes: Uint8Array,
@@ -232,32 +237,48 @@ class Parser {
   }
 
   private parseArray(): PdfValue[] {
-    this.pos++;
-    const items: PdfValue[] = [];
-    for (;;) {
-      this.skipSpace();
-      if (this.pos >= this.bytes.length) throw new PdfReadError("Unterminated PDF array");
-      if (this.bytes[this.pos] === 0x5d) {
-        this.pos++;
-        return items;
+    this.depth++;
+    try {
+      if (this.depth > MAX_NESTING_DEPTH) {
+        throw new PdfReadError("PDF nesting too deep");
       }
-      items.push(this.parseObject());
+      this.pos++;
+      const items: PdfValue[] = [];
+      for (;;) {
+        this.skipSpace();
+        if (this.pos >= this.bytes.length) throw new PdfReadError("Unterminated PDF array");
+        if (this.bytes[this.pos] === 0x5d) {
+          this.pos++;
+          return items;
+        }
+        items.push(this.parseObject());
+      }
+    } finally {
+      this.depth--;
     }
   }
 
   private parseDict(): PdfDict {
-    this.pos += 2;
-    const dict: PdfDict = new Map();
-    for (;;) {
-      this.skipSpace();
-      if (this.pos >= this.bytes.length) throw new PdfReadError("Unterminated PDF dictionary");
-      if (this.bytes[this.pos] === 0x3e && this.bytes[this.pos + 1] === 0x3e) {
-        this.pos += 2;
-        return dict;
+    this.depth++;
+    try {
+      if (this.depth > MAX_NESTING_DEPTH) {
+        throw new PdfReadError("PDF nesting too deep");
       }
-      const key = this.parseObject();
-      if (!(key instanceof PdfName)) throw new PdfReadError("PDF dictionary key is not a name");
-      dict.set(key.name, this.parseObject());
+      this.pos += 2;
+      const dict: PdfDict = new Map();
+      for (;;) {
+        this.skipSpace();
+        if (this.pos >= this.bytes.length) throw new PdfReadError("Unterminated PDF dictionary");
+        if (this.bytes[this.pos] === 0x3e && this.bytes[this.pos + 1] === 0x3e) {
+          this.pos += 2;
+          return dict;
+        }
+        const key = this.parseObject();
+        if (!(key instanceof PdfName)) throw new PdfReadError("PDF dictionary key is not a name");
+        dict.set(key.name, this.parseObject());
+      }
+    } finally {
+      this.depth--;
     }
   }
 
@@ -379,24 +400,20 @@ function isUint(word: string): boolean {
 export function boundedInflate(data: Uint8Array, limit: number, raw: boolean): Uint8Array {
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let overflow = false;
   const onData = (chunk: Uint8Array) => {
-    if (overflow) return;
     total += chunk.length;
     if (total > limit) {
-      overflow = true;
-      return;
+      throw new PdfStreamTooLargeError("PDF stream too large");
     }
     chunks.push(chunk);
   };
   const inflater = raw ? new Inflate(onData) : new Unzlib(onData);
   // Feed in slices so the size check runs while decoding, not after.
   const SLICE = 64 * 1024;
-  for (let at = 0; at < data.length && !overflow; at += SLICE) {
+  for (let at = 0; at < data.length; at += SLICE) {
     const end = Math.min(data.length, at + SLICE);
     inflater.push(data.subarray(at, end), end === data.length);
   }
-  if (overflow) throw new PdfStreamTooLargeError("PDF stream too large");
   const out = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -414,13 +431,18 @@ export class PdfDocument {
   private readonly xref = new Map<number, XrefEntry>();
   private readonly cache = new Map<number, PdfValue>();
   private decodedBytes = 0;
+  private readonly maxDecodedBytes: number;
   private readonly objectStreams = new Map<
     number,
     { data: Uint8Array; offsets: Map<number, number> }
   >();
   readonly trailer: PdfDict;
 
-  constructor(private readonly bytes: Uint8Array) {
+  constructor(
+    private readonly bytes: Uint8Array,
+    options?: { maxDecodedBytes?: number },
+  ) {
+    this.maxDecodedBytes = options?.maxDecodedBytes ?? MAX_DECODED_BYTES;
     if (indexOf(bytes.subarray(0, 1024), "%PDF-") < 0) throw new PdfReadError("Not a PDF file");
     let trailer: PdfDict | null = null;
     try {
@@ -624,20 +646,32 @@ export class PdfDocument {
       : filter
         ? [nameOf(filter)]
         : [];
+    if (filters.length > MAX_FILTER_CHAIN) {
+      throw new PdfReadError("Too many PDF stream filters");
+    }
     const parms = this.resolve(stream.dict.get("DecodeParms") ?? stream.dict.get("DP"));
     let data = stream.raw;
-    filters.forEach((name, i) => {
+    if (filters.length === 0) {
+      this.decodedBytes += data.length;
+      if (this.decodedBytes > this.maxDecodedBytes) throw new PdfReadError("PDF too large to read");
+      return data;
+    }
+    for (let i = 0; i < filters.length; i += 1) {
+      const name = filters[i];
       if (name !== "FlateDecode" && name !== "Fl") {
         throw new PdfReadError(`Unsupported PDF stream filter ${name}`);
       }
+      const remaining = this.maxDecodedBytes - this.decodedBytes;
+      if (remaining < 0) throw new PdfReadError("PDF too large to read");
+      const stepLimit = Math.min(MAX_STREAM_BYTES, remaining);
       const encoded = data;
       try {
-        data = boundedInflate(encoded, MAX_STREAM_BYTES, false);
+        data = boundedInflate(encoded, stepLimit, false);
       } catch (error) {
         if (error instanceof PdfStreamTooLargeError) throw new PdfReadError(error.message);
         // Some writers emit raw deflate without the zlib header.
         try {
-          data = boundedInflate(encoded, MAX_STREAM_BYTES, true);
+          data = boundedInflate(encoded, stepLimit, true);
         } catch (rawError) {
           throw new PdfReadError(
             rawError instanceof PdfStreamTooLargeError ? rawError.message : "Corrupt PDF stream",
@@ -657,9 +691,9 @@ export class PdfDocument {
           throw new PdfReadError(`Unsupported PDF predictor ${predictor}`);
         }
       }
-    });
-    this.decodedBytes += data.length;
-    if (this.decodedBytes > MAX_DECODED_BYTES) throw new PdfReadError("PDF too large to read");
+      this.decodedBytes += data.length;
+      if (this.decodedBytes > this.maxDecodedBytes) throw new PdfReadError("PDF too large to read");
+    }
     return data;
   }
 
@@ -671,16 +705,24 @@ export class PdfDocument {
     // Guard against a self-referencing /Length while this object parses.
     this.cache.set(ref.num, null);
     let value: PdfValue;
-    if (entry.type === 1) {
-      const parser = new Parser(this.bytes, entry.offset, (r) => this.get(r));
-      parser.readWord(); // object number
-      parser.readWord(); // generation
-      if (parser.readWord() !== "obj") throw new PdfReadError(`Object ${ref.num} not found`);
-      value = parser.parseObject();
-    } else {
-      const objectStream = this.objectStream(entry.stream);
-      const offset = objectStream.offsets.get(ref.num);
-      value = offset === undefined ? null : new Parser(objectStream.data, offset).parseObject();
+    try {
+      if (entry.type === 1) {
+        const parser = new Parser(this.bytes, entry.offset, (r) => this.get(r));
+        parser.readWord(); // object number
+        parser.readWord(); // generation
+        if (parser.readWord() !== "obj") throw new PdfReadError(`Object ${ref.num} not found`);
+        value = parser.parseObject();
+      } else {
+        const objectStream = this.objectStream(entry.stream);
+        const offset = objectStream.offsets.get(ref.num);
+        value = offset === undefined ? null : new Parser(objectStream.data, offset).parseObject();
+      }
+    } catch (error) {
+      // Drop the cycle-guard null if parsing fails so a failed object probed
+      // during xref recovery still raises when walked by pages() instead of
+      // silently resolving to null and shifting later page indices.
+      this.cache.delete(ref.num);
+      throw error;
     }
     this.cache.set(ref.num, value);
     return value;

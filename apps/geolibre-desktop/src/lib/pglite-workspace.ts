@@ -1,11 +1,12 @@
-import type { GeoLibreLayer } from "@geolibre/core";
-import type { FeatureCollection } from "geojson";
+import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import { loadPgliteModules } from "./pglite-loader";
 import {
   buildCreateTableStatement,
+  buildGeometryProjectionQuery,
   buildInsertChunk,
   inferPropertyColumns,
   pickGeometryColumnName,
+  POSTGRES_MAX_IDENTIFIER_BYTES,
   quoteIdentifier,
 } from "./pglite-sql";
 import {
@@ -117,8 +118,9 @@ async function registerLayerTables(
 
   const registered: SqlWorkspaceTable[] = [];
   for (const { layer, tableName } of assignTableNames(layers)) {
-    const collection = layer.geojson as FeatureCollection | undefined;
-    const features = collection?.features ?? [];
+    const collection = materializeLayerGeoJson(layer);
+    if (!collection) continue;
+    const features = collection.features ?? [];
     const qualifiedTable = `${quoteIdentifier(WORKSPACE_SCHEMA)}.${quoteIdentifier(tableName)}`;
     const columns = inferPropertyColumns(features);
     const geometryColumn = pickGeometryColumnName(columns.map((c) => c.name));
@@ -140,7 +142,7 @@ async function registerLayerTables(
 
 interface DescribedQuery {
   columnNames: string[];
-  geometryColumn: string | null;
+  geometryColumnIndex: number;
 }
 
 /**
@@ -159,11 +161,11 @@ async function describeQuery(
       `SELECT * FROM (${statement}) AS ${quoteIdentifier("__geolibre_sql_subquery")} LIMIT 0`,
     );
     const columnNames = described.fields.map((field) => field.name);
-    const geometryColumn =
+    const geometryColumnIndex =
       geometryOid === null
-        ? null
-        : (described.fields.find((field) => field.dataTypeID === geometryOid)?.name ?? null);
-    return { columnNames, geometryColumn };
+        ? -1
+        : described.fields.findIndex((field) => field.dataTypeID === geometryOid);
+    return { columnNames, geometryColumnIndex };
   } catch {
     return null;
   }
@@ -200,35 +202,30 @@ export async function runPostgisQuery(
     await registerLayerTables(pg, layers);
 
     const described = await describeQuery(pg, geometryOid, cleaned);
-    const geometryColumn = described?.geometryColumn ?? null;
 
-    if (described && geometryColumn) {
-      const geomId = quoteIdentifier(geometryColumn);
-      const sub = quoteIdentifier("__geolibre_sql_subquery");
-      const hiddenId = quoteIdentifier(GEOMETRY_JSON_COLUMN);
+    if (described && described.geometryColumnIndex >= 0) {
       // Build an explicit projection (Postgres has no DuckDB `SELECT * REPLACE`):
-      // pass each column through, but render the geometry column as WKT text for
-      // the grid, and append the hidden GeoJSON column for the layer/export path.
-      const projection = described.columnNames
-        .filter((name) => name !== GEOMETRY_JSON_COLUMN)
-        .map((name) => {
-          const id = quoteIdentifier(name);
-          return name === geometryColumn
-            ? `ST_AsText(${sub}.${geomId}) AS ${geomId}`
-            : `${sub}.${id} AS ${id}`;
-        });
-      projection.push(`ST_AsGeoJSON(${sub}.${geomId}) AS ${hiddenId}`);
-      const result = await pg.query(`SELECT ${projection.join(", ")} FROM (${cleaned}) AS ${sub}`);
-      const columns = result.fields
-        .map((field) => field.name)
-        .filter((name) => name !== GEOMETRY_JSON_COLUMN);
-      const geojson = rowsToFeatureCollection(result.rows, geometryColumn);
+      // pass each column through via positional subquery aliases so duplicate
+      // JOIN column names never fail as ambiguous, render the geometry column as
+      // WKT text for the grid, and append the hidden GeoJSON column.
+      const projected = buildGeometryProjectionQuery(
+        cleaned,
+        described.columnNames,
+        described.geometryColumnIndex,
+        {
+          hiddenGeometryColumn: GEOMETRY_JSON_COLUMN,
+          maxIdentifierBytes: POSTGRES_MAX_IDENTIFIER_BYTES,
+        },
+      );
+      const result = await pg.query(projected.sql);
+      const columns = projected.columns;
+      const geojson = rowsToFeatureCollection(result.rows, projected.geometryColumn);
       const rows = result.rows.map((row) => normalizeRow(row, columns));
       return {
         columns,
         rows,
         rowCount: rows.length,
-        geometryColumn,
+        geometryColumn: projected.geometryColumn,
         geojson,
       } satisfies SqlQueryResult;
     }

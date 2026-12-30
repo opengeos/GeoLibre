@@ -179,6 +179,19 @@ describe("LandXML parser", () => {
     assert.throws(() => parseLandXml("<root />"), /does not contain a LandXML document/);
     assert.throws(() => parseLandXml("<LandXML />"), /No supported LandXML/);
   });
+
+  it("handles alignments with more than 125k coordinates without overflowing the call stack", () => {
+    // Each full-circle Curve samples 73 coordinates; 2,000 curves produce >140k vertices.
+    const curve = "<Curve><Start>0 1</Start><Center>0 0</Center><End>0 1</End></Curve>";
+    const xml = `<LandXML><Alignments><Alignment name="Long"><CoordGeom>${curve.repeat(2000)}</CoordGeom></Alignment></Alignments></LandXML>`;
+    const result = parseLandXml(xml);
+    assert.equal(result.alignmentCount, 1);
+    const alignment = result.layers[0]?.features.features[0]?.geometry;
+    assert.equal(alignment?.type, "LineString");
+    if (!alignment || alignment.type !== "LineString") return;
+    assert.ok(alignment.coordinates.length > 125_000);
+    assert.equal(result.coordinatesLookGeographic, true);
+  });
 });
 
 describe("LandXML reprojection", () => {
