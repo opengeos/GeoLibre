@@ -1766,9 +1766,9 @@ const mapricotProvider: GeocodingProvider = {
 const TIANDITU_GEOCODE_ENDPOINT = "https://api.tianditu.gov.cn/geocoder";
 
 const TIANDITU_AUTH_ERROR_PATTERN =
-  /(?:(?:invalid|missing|illegal|expired)\s*(?:key|tk|token)|(?:key|tk|token)\s*(?:invalid|missing|illegal|expired|不能为空)|forbidden|unauthori|\btk\b|白名单|非法\s*(?:key|密钥)|无效\s*(?:key|密钥)|密钥|无权限)/i;
+  /(?:(?:invalid|missing|illegal|expired)\s*(?:key|tk|token)|(?:key|tk|token)\s*(?:invalid|missing|illegal|expired|不能为空|无效|错误|缺失)|forbidden|unauthori|白名单|无权限|(?:非法|无效|错误|缺失)\s*(?:key|tk|密钥)|密钥\s*(?:非法|无效|错误|缺失|不能为空|过期))/i;
 const TIANDITU_QUOTA_ERROR_PATTERN =
-  /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率)/i;
+  /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率|限流)/i;
 
 /**
  * Detect a Tianditu error embedded in an HTTP 200 body. Tianditu returns
@@ -1807,8 +1807,8 @@ function tiandituServiceError(data: unknown): GeocoderServiceError | null {
 
   const rawCode = Number(code ?? status);
   let mappedCode = Number.isFinite(rawCode) ? rawCode : undefined;
-  if (isAuthMsg || rawCode === 401 || rawCode === 403) mappedCode = 401;
-  else if (isQuotaMsg || rawCode === 429) mappedCode = 429;
+  if (isQuotaMsg || rawCode === 429) mappedCode = 429;
+  else if (isAuthMsg || rawCode === 401 || rawCode === 403) mappedCode = 401;
 
   const detail = msg
     ? `Tianditu geocoder error: ${msg}`

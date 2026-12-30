@@ -1886,6 +1886,15 @@ describe("Tianditu provider", () => {
       () => provider.parseReverse({ msg: "调用配额超限" }),
       (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable,
     );
+    // Quota/rate-limit messages mentioning tk or 密钥 must map to retryable 429, not 401.
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "密钥调用频率超限" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable && !err.isAuthError,
+    );
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "该tk已限流" }),
+      (err: unknown) => err instanceof GeocoderServiceError && err.isRetryable && !err.isAuthError,
+    );
     assert.throws(
       () => provider.parseForward({ status: "404", msg: "参数错误" }),
       (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
