@@ -367,7 +367,7 @@ export function usePluginDeepLink({
   const trust = useCallback(() => {
     if (pending.length === 0) return;
     // Pin each reviewed hash before the URLs are installed and loaded.
-    pending.forEach(pinRegistryEntryBundle);
+    pending.forEach((entry) => pinRegistryEntryBundle(entry));
     const current = useDesktopSettingsStore.getState().desktopSettings;
     useDesktopSettingsStore.getState().setDesktopSettings({
       ...current,
