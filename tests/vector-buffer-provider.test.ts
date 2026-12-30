@@ -329,6 +329,39 @@ describe("vector.buffer provider", () => {
     assert.equal(run.error, "Cancelled");
   });
 
+  it("a cancel that lands while the sidecar works discards its result", async () => {
+    const { deps } = fakeSidecar(SIDECAR_UP);
+    const controller = new AbortController();
+    const sidecarRun = deps.runVectorTool!;
+    let signalSeen: AbortSignal | undefined;
+    register(
+      createVectorBufferProvider({
+        ...deps,
+        runVectorTool: async (request, options) => {
+          signalSeen = options?.signal;
+          controller.abort(); // the user presses Cancel while GeoPandas buffers
+          return sidecarRun(request); // ...and the sidecar still answers
+        },
+      }),
+    );
+    const layerId = useAppStore.getState().addGeoJsonLayer("Site A", SITE);
+    await assert.rejects(
+      runProviderTool({
+        providerId: VECTOR_BUFFER_PROVIDER_ID,
+        toolId: VECTOR_BUFFER_TOOL_ID,
+        parameters: { layer: layerId, distance: 500, units: "meters", engine: "sidecar" },
+        actor: "user",
+        signal: controller.signal,
+      }),
+      /Cancelled/,
+    );
+    assert.ok(signalSeen, "the provider passes its abort signal to the sidecar request");
+    assert.equal(useAppStore.getState().layers.length, 1, "no output layer is added");
+    const run = useAppStore.getState().processingHistory[0];
+    assert.equal(run.status, "error");
+    assert.equal(run.error, "Cancelled");
+  });
+
   it("reports health for both engines", async () => {
     const { deps } = fakeSidecar(SIDECAR_UP);
     const provider = createVectorBufferProvider(deps);

@@ -111,6 +111,9 @@ export async function runProviderTool(
     } finally {
       unsubscribe();
     }
+    // A provider whose engine cannot be interrupted may still resolve after a
+    // cancel; the result is then discarded rather than recorded as a success.
+    if (options.signal?.aborted) throw new Error("Cancelled");
     if (
       result.provenance.engine.version &&
       result.provenance.engine.version !== provider.engine.version

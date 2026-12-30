@@ -45,7 +45,10 @@ export type VectorBufferEngineId = "client" | "sidecar";
 /** Hooks a test or another host supplies; every one has a production default. */
 export interface VectorBufferProviderDeps {
   fetchVectorStatus?: () => Promise<VectorStatus>;
-  runVectorTool?: (request: VectorToolRequest) => Promise<VectorToolResult>;
+  runVectorTool?: (
+    request: VectorToolRequest,
+    options?: { signal?: AbortSignal },
+  ) => Promise<VectorToolResult>;
   /** Whether the deployment policy lets this host reach the sidecar at all. */
   sidecarAllowed?: () => boolean;
   /** Version recorded for client runs; defaults to the app bundle version. */
@@ -254,12 +257,28 @@ export function createVectorBufferProvider(
       let geojson: FeatureCollection | null = null;
       if (engine === "sidecar") {
         log(`Running "Buffer" on the Python sidecar...`);
-        const runVectorTool = deps.runVectorTool ?? (await loadProcessing()).runVectorTool;
-        const response = await runVectorTool({
-          tool_id: UPSTREAM_BUFFER_TOOL_ID,
-          geojson: layer.geojson,
-          parameters: engineParameters,
-        });
+        const runVectorTool =
+          deps.runVectorTool ??
+          (async (request: VectorToolRequest, options?: { signal?: AbortSignal }) =>
+            (await loadProcessing()).runVectorTool(request, undefined, options));
+        let response: VectorToolResult;
+        try {
+          response = await runVectorTool(
+            {
+              tool_id: UPSTREAM_BUFFER_TOOL_ID,
+              geojson: layer.geojson,
+              parameters: engineParameters,
+            },
+            { signal: controller.signal },
+          );
+        } catch (error) {
+          // An aborted request surfaces as a connection error; name the cause.
+          if (controller.signal.aborted) throw new Error("Cancelled");
+          throw error;
+        }
+        // The sidecar does not stop a job that is already running, so a cancel
+        // that lands while it works must still discard the result.
+        if (controller.signal.aborted) throw new Error("Cancelled");
         for (const message of response.messages ?? []) log(message);
         if (!isFeatureCollection(response.geojson)) {
           throw new Error("The sidecar engine returned invalid GeoJSON.");

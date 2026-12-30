@@ -872,6 +872,7 @@ export async function fetchVectorStatus(baseUrl = DEFAULT_SIDECAR_URL): Promise<
 export async function runVectorTool(
   request: VectorToolRequest,
   baseUrl = DEFAULT_SIDECAR_URL,
+  options: { signal?: AbortSignal } = {},
 ): Promise<VectorToolResult> {
   let res: Response;
   try {
@@ -879,6 +880,7 @@ export async function runVectorTool(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch (error) {
     throw sidecarConnectionError(baseUrl, error);
