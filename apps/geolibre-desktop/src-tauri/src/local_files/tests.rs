@@ -1389,6 +1389,20 @@ async fn write_project_file_creates_replaces_and_refuses_safely() {
         .is_err());
     assert_eq!(fs::read_to_string(&config).unwrap(), r#"{"theme":"dark"}"#);
 
+    // A plain `.json` that does not exist yet is not created either...
+    let new_json = dir.join("new-settings.json");
+    assert!(write_project_file(new_json.to_string_lossy().into_owned(), first.into())
+        .await
+        .is_err());
+    assert!(!new_json.exists());
+    // ...while an existing `.json` that already holds a project is replaced.
+    let legacy = dir.join("legacy.json");
+    fs::write(&legacy, first).unwrap();
+    write_project_file(legacy.to_string_lossy().into_owned(), second.into())
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), second);
+
     // A relative path is refused before touching the disk.
     assert!(write_project_file("relative.geolibre".into(), first.into()).await.is_err());
     fs::remove_dir_all(&dir).unwrap();

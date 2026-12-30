@@ -13,7 +13,10 @@
 //! project extension, off network shares, whose parent directory exists. An
 //! existing `.json` target is only replaced when it already holds a GeoLibre
 //! project document, so the command cannot clobber an unrelated JSON file the
-//! user mistyped in a dialog. New files are allowed (Save As creates them).
+//! user mistyped in a dialog. New files are allowed (Save As creates them)
+//! when they carry a `.geolibre` or `.geolibre.json` name: a plain `.json`
+//! that does not exist yet has no contents to vouch for it, and nothing in
+//! the app creates one.
 
 use super::paths::{is_safe_absolute_path, is_unc_resolved_path};
 use crate::fs_util;
@@ -116,6 +119,10 @@ pub(super) fn write_project_file_bounded(
             }
         }
         preserve_permissions = Some(metadata.permissions());
+    } else if !(resolved.ends_with(".geolibre") || resolved.ends_with(".geolibre.json")) {
+        return Err(format!(
+            "Refusing to write \"{path}\": a new project file needs a .geolibre or .geolibre.json name"
+        ));
     }
     fs_util::write_file_atomic(
         &target,
