@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import html
 import re
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote, unquote_plus
 
 from ._constants import _PROJECT_CONSTANTS
 
@@ -344,13 +346,75 @@ def _redact_layer_config_field(field: str, value: Any) -> Any:
     return _redact_config(value)
 
 
+def _escape_svg_url(url: str, quote_char: str) -> str:
+    """Escape a redacted URL for safe re-insertion into an SVG attribute."""
+    escaped = url.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if quote_char == '"':
+        escaped = escaped.replace('"', "&quot;")
+    elif quote_char == "'":
+        escaped = escaped.replace("'", "&#39;")
+    return escaped
+
+
+def _redact_inline_svg(markup: str) -> str:
+    """Redact credentialed URLs inside inline SVG markup, honoring XML entities."""
+    if "://" not in markup:
+        return markup
+
+    def _replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        start = match.start()
+        quote_char = markup[start - 1] if start > 0 and markup[start - 1] in ('"', "'") else ""
+        candidate, trailing = _split_unbalanced_trailing_parens(raw)
+        decoded = html.unescape(candidate)
+        redacted = _redact_single_url(decoded)
+        if redacted == decoded:
+            return raw
+        return _escape_svg_url(redacted, quote_char) + trailing
+
+    return _EMBEDDED_URL_RE.sub(_replace, markup)
+
+
+def _redact_svg_value(value: str) -> str:
+    """Redact credentials in a ``markerSvg`` / ``fillPatternSvg`` value."""
+    stripped = value.lstrip()
+    if stripped.lower().startswith("data:"):
+        header, sep, payload = value.partition(",")
+        if not sep:
+            return value
+        media_spec = header.lstrip()[5:].lower()
+        media_parts = [part.strip() for part in media_spec.split(";")]
+        if not media_parts or media_parts[0] != "image/svg+xml":
+            return value
+        if "base64" in media_parts[1:]:
+            try:
+                decoded = base64.b64decode(payload, validate=False).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                return value
+            redacted = _redact_inline_svg(decoded)
+            if redacted == decoded:
+                return value
+            reencoded = base64.b64encode(redacted.encode("utf-8")).decode("ascii")
+            return f"{header},{reencoded}"
+        decoded = unquote(payload)
+        redacted = _redact_inline_svg(decoded)
+        if redacted == decoded:
+            return value
+        # Escape '?' as %3F so subsequent URL parsers do not split on it.
+        quoted = quote(redacted, safe="-_.~!*'();:@&=+$,/")
+        return f"{header},{quoted}"
+    if "<" in value:
+        return _redact_inline_svg(value)
+    return _redact_url(value)
+
+
 def _sweep_style_svg_urls(style: Any) -> None:
-    """Redact standalone or embedded credential URLs in custom SVG style fields."""
+    """Redact standalone, data-URL, or embedded credential URLs in custom SVG style fields."""
     if not isinstance(style, dict):
         return
     for field in ("markerSvg", "fillPatternSvg"):
         if isinstance(style.get(field), str):
-            style[field] = _redact_url(style[field])
+            style[field] = _redact_svg_value(style[field])
 
 
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:

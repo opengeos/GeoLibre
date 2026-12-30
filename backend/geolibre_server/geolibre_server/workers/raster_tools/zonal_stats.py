@@ -3,7 +3,6 @@
 
 def main() -> None:
     import json
-    import re
     import sys
 
     import numpy as np
@@ -12,6 +11,8 @@ def main() -> None:
     from rasterio.errors import RasterioError
     from rasterio.mask import mask as rio_mask
     from rasterio.warp import transform_geom
+
+    from geolibre_server.workers.geojson_crs import parse_geojson_crs
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -36,33 +37,7 @@ def main() -> None:
 
     # Resolve the zones CRS: an explicit GeoJSON ``crs`` member if present, else the
     # GeoJSON default of WGS84 (EPSG:4326).
-    zone_crs = CRS.from_epsg(4326)
-    crs_member = gj.get("crs")
-    if isinstance(crs_member, dict):
-        name = str(crs_member.get("properties", {}).get("name", ""))
-        # Prefer a full parse (handles OGC URNs, ``EPSG:NNNN``, WKT, PROJ strings)
-        # so a descriptive name like "Custom Albers zone 2" isn't mis-read as EPSG:2
-        # by the trailing-digit fallback.
-        try:
-            zone_crs = CRS.from_user_input(name)
-        except Exception:
-            digits = re.search(r"(\d+)$", name)
-            if digits:
-                try:
-                    zone_crs = CRS.from_epsg(int(digits.group(1)))
-                except Exception as exc:
-                    print(
-                        f"Warning: could not parse zones CRS '{name}' "
-                        f"({exc}); assuming WGS84 (EPSG:4326)",
-                        file=sys.stderr,
-                    )
-            elif name:
-                # A non-empty name we could not interpret; an absent/blank name is
-                # just a missing field, not a parse failure, so stay silent there.
-                print(
-                    f"Warning: could not parse zones CRS '{name}'; assuming WGS84 (EPSG:4326)",
-                    file=sys.stderr,
-                )
+    zone_crs = parse_geojson_crs(gj, label="zones CRS")
 
     out_features = []
     with_data = 0

@@ -391,7 +391,8 @@ def test_zonal_statistics_reprojects_wgs84_geometry(
 @pytest.mark.parametrize(
     ("crs_name", "warning"),
     [
-        ("Custom zone 999999", "could not parse zones CRS 'Custom zone 999999' ("),
+        ("EPSG:999999", "could not parse zones CRS 'EPSG:999999' ("),
+        ("Custom zone 3857", "could not parse zones CRS 'Custom zone 3857';"),
         ("garbage name", "could not parse zones CRS 'garbage name'"),
     ],
 )
@@ -2452,6 +2453,11 @@ def test_interpolate_skips_malformed_and_non_finite_coordinates(
                     "properties": {"v": 8},
                     "geometry": {"type": "Point", "coordinates": {"x": 1, "y": 2}},
                 },
+                {
+                    "type": "Feature",
+                    "properties": {"v": None},
+                    "geometry": {"type": "Point", "coordinates": [10**400, 5]},
+                },
             ],
         },
     )
@@ -2468,7 +2474,7 @@ def test_interpolate_skips_malformed_and_non_finite_coordinates(
         },
     )
     captured = capsys.readouterr().out
-    assert "Skipped 5 feature(s)" in captured
+    assert "Skipped 6 feature(s)" in captured
     with rasterio.open(out) as ds:
         arr = ds.read(1)
     assert np.isfinite(arr).all()
@@ -2567,3 +2573,115 @@ def test_interpolate_and_clip_mask_parse_crs_from_user_input_not_trailing_digits
     )
     assert "could not parse mask CRS 'Custom Albers zone 3857';" in capsys.readouterr().err
     assert out_clip_digits.is_file()
+
+    # 3. Very long EPSG digit runs must not crash with int-to-str digit limit ValueError.
+    long_epsg = "EPSG:" + ("9" * 5000)
+    pts_long = _write_geojson(
+        tmp_path / "pts_long_epsg.geojson",
+        {
+            "type": "FeatureCollection",
+            "crs": _crs_member(long_epsg),
+            "features": [_point(0, 0, v=1), _point(1, 0, v=2), _point(0, 1, v=3)],
+        },
+    )
+    out_long = tmp_path / "long_epsg.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.interpolate",
+        {
+            "input_path": str(pts_long),
+            "output_path": str(out_long),
+            "field": "v",
+            "resolution": 0.5,
+        },
+    )
+    assert "could not use EPSG:" in capsys.readouterr().err
+    with rasterio.open(out_long) as ds:
+        assert ds.crs.to_epsg() == 4326
+
+    # 4. Loopback URLs and /vsicurl/ CRS names must never trigger outbound GDAL requests.
+    import socket
+    import threading
+
+    connections: list[bytes] = []
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    port = listener.getsockname()[1]
+    stop_accept = threading.Event()
+
+    def _accept_loop():
+        listener.settimeout(0.1)
+        while not stop_accept.is_set():
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                connections.append(conn.recv(256))
+
+    server_thread = threading.Thread(target=_accept_loop, daemon=True)
+    server_thread.start()
+    try:
+        for ssrf_crs in (
+            f"http://127.0.0.1:{port}/crs",
+            f"/vsicurl/http://127.0.0.1:{port}/crs",
+        ):
+            pts_ssrf = _write_geojson(
+                tmp_path / "pts_ssrf.geojson",
+                {
+                    "type": "FeatureCollection",
+                    "crs": _crs_member(ssrf_crs),
+                    "features": [_point(0, 0, v=1), _point(1, 0, v=2), _point(0, 1, v=3)],
+                },
+            )
+            _run_worker(
+                monkeypatch,
+                "raster_tools.interpolate",
+                {
+                    "input_path": str(pts_ssrf),
+                    "output_path": str(tmp_path / "ssrf_interp.tif"),
+                    "field": "v",
+                    "resolution": 0.5,
+                },
+            )
+            assert "could not parse CRS" in capsys.readouterr().err
+
+            mask_ssrf = _write_geojson(
+                tmp_path / "mask_ssrf.geojson",
+                {
+                    "type": "Feature",
+                    "crs": _crs_member(ssrf_crs),
+                    "properties": {},
+                    "geometry": _box(-0.001, -0.001, 0.001, 0.002),
+                },
+            )
+            _run_worker(
+                monkeypatch,
+                "raster_tools.clip_mask",
+                {
+                    "input_path": str(ramp),
+                    "output_path": str(tmp_path / "ssrf_clip.tif"),
+                    "mask_path": str(mask_ssrf),
+                },
+            )
+            assert "could not parse mask CRS" in capsys.readouterr().err
+
+            _run_worker(
+                monkeypatch,
+                "raster_tools.zonal_stats",
+                {
+                    "input_path": str(ramp),
+                    "output_path": str(tmp_path / "ssrf_zonal.geojson"),
+                    "zones_path": str(mask_ssrf),
+                },
+            )
+            assert "could not parse zones CRS" in capsys.readouterr().err
+    finally:
+        stop_accept.set()
+        listener.close()
+        server_thread.join(timeout=2.0)
+    assert connections == []

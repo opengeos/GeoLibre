@@ -1052,10 +1052,79 @@ def test_redact_credentials_covers_descriptive_links_overview_map_and_svg_styles
     assert safe["overviewMap"]["basemapStyleUrl"] == "https://tiles.example.com/style.json"
     assert safe["styleLibrary"][0]["style"]["markerSvg"] == "https://cdn.example.com/m.svg"
 
+    # Inline SVG XML entities (&amp;, &#38;, &#x26;) must be decoded before redaction
+    # in both parameter orders, and data: SVG URLs with literal '?' text must stay intact.
+    from urllib.parse import quote
+
+    literal_q_svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>?token=legend</text></svg>'
+    data_url_literal_q = "data:image/svg+xml;utf8," + quote(literal_q_svg, safe="?=")
+    data_url_secret = "data:image/svg+xml;utf8," + quote(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:dpass@cdn.example.com/i.png?size=20&amp;token=dtok"/>'
+        "<text>?token=legend</text></svg>",
+        safe="?=",
+    )
+    svg_project = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-1",
+                "name": "Entities",
+                "type": "geojson",
+                "style": {
+                    "markerSvg": (
+                        '<svg xmlns="http://www.w3.org/2000/svg">'
+                        '<image href="https://h.example/a.png?token=priv1&amp;size=20"/>'
+                        '<image href="https://h.example/b.png?size=20&amp;token=priv2"/>'
+                        '<image href="https://h.example/c.png?a=1&#38;token=priv3&#x26;b=2"/>'
+                        "</svg>"
+                    ),
+                    "fillPatternSvg": data_url_literal_q,
+                },
+            },
+            {
+                "id": "svg-2",
+                "name": "DataUrlSecret",
+                "type": "geojson",
+                "style": {"markerSvg": data_url_secret},
+            },
+        ],
+    }
+    svg_safe = redact_credentials(svg_project)
+    marker_out = svg_safe["layers"][0]["style"]["markerSvg"]
+    assert "priv1" not in marker_out
+    assert "priv2" not in marker_out
+    assert "priv3" not in marker_out
+    assert 'href="https://h.example/a.png?size=20"' in marker_out
+    assert 'href="https://h.example/b.png?size=20"' in marker_out
+    assert 'href="https://h.example/c.png?a=1&amp;b=2"' in marker_out
+    # Data URL with non-credential '?token=legend' text stays untouched and valid.
+    assert svg_safe["layers"][0]["style"]["fillPatternSvg"] == data_url_literal_q
+    # Data URL carrying a credentialed embedded URL scrubs the credential and escapes '?'.
+    data_out = svg_safe["layers"][1]["style"]["markerSvg"]
+    assert "dpass" not in data_out
+    assert "dtok" not in data_out
+    assert "%3Fsize=20" in data_out
+    assert "%3Ftoken=legend" in data_out
+
 
 def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relations() -> None:
     from geolibre.authoring import remove_layer
 
+    shared_geojson = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "code": "A1",
+                    "a_name": "Alpha",
+                    "c_name": "Charlie",
+                },
+                "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+            }
+        ],
+    }
     project = {
         "version": 1,
         "overviewMap": {
@@ -1067,23 +1136,16 @@ def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relatio
             {"id": "lookup-a", "name": "Lookup A", "type": "geojson"},
             {"id": "lookup-c", "name": "Lookup C", "type": "geojson"},
             {
+                "id": "snapshot",
+                "name": "Snapshot",
+                "type": "geojson",
+                "geojson": shared_geojson,
+            },
+            {
                 "id": "parcels",
                 "name": "Parcels",
                 "type": "geojson",
-                "geojson": {
-                    "type": "FeatureCollection",
-                    "features": [
-                        {
-                            "type": "Feature",
-                            "properties": {
-                                "code": "A1",
-                                "a_name": "Alpha",
-                                "c_name": "Charlie",
-                            },
-                            "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
-                        }
-                    ],
-                },
+                "geojson": shared_geojson,
                 "joins": [
                     {
                         "id": "j-a",
@@ -1139,3 +1201,10 @@ def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relatio
     assert "joins" not in parcels
     assert "c_name" not in parcels["geojson"]["features"][0]["properties"]
     assert "valueRelation" not in parcels["attributeForm"]["fields"][1]
+    # Unjoined layer sharing the original GeoJSON object must not be mutated.
+    snapshot = next(layer for layer in project["layers"] if layer["id"] == "snapshot")
+    assert snapshot["geojson"]["features"][0]["properties"] == {
+        "code": "A1",
+        "a_name": "Alpha",
+        "c_name": "Charlie",
+    }

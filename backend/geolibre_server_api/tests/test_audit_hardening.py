@@ -384,6 +384,7 @@ def test_oidc_fetch_json_enforces_identity_header_bounded_gzip_and_deadline(
     import socket
     import threading
     import time
+    import zlib
 
     import httpx
     from geolibre_server_api import egress, oidc
@@ -400,6 +401,10 @@ def test_oidc_fetch_json_enforces_identity_header_bounded_gzip_and_deadline(
             for offset in range(0, len(self._data), self._chunk_size):
                 yield self._data[offset : offset + self._chunk_size]
 
+    def _raw_deflate(data: bytes) -> bytes:
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        return compressor.compress(data) + compressor.flush()
+
     def _handler(request: httpx.Request) -> httpx.Response:
         seen_headers.append(request.headers)
         if request.url.path == "/plain":
@@ -408,6 +413,26 @@ def test_oidc_fetch_json_enforces_identity_header_bounded_gzip_and_deadline(
             payload = gzip.compress(b'{"compressed": true}')
             return httpx.Response(
                 200, stream=_ChunkedStream(payload), headers={"Content-Encoding": "gzip"}
+            )
+        if request.url.path == "/deflate-zlib-ok":
+            payload = zlib.compress(b'{"deflate": "zlib"}')
+            return httpx.Response(
+                200,
+                stream=_ChunkedStream(payload, chunk_size=1),
+                headers={"Content-Encoding": "deflate"},
+            )
+        if request.url.path == "/deflate-raw-ok":
+            payload = _raw_deflate(b'{"deflate": "raw"}')
+            return httpx.Response(
+                200,
+                stream=_ChunkedStream(payload, chunk_size=1),
+                headers={"Content-Encoding": "deflate"},
+            )
+        if request.url.path == "/deflate-raw-bomb":
+            bomb = _raw_deflate(b'{"a":"' + (b"0" * (oidc.MAX_BODY + 65_536)) + b'"}')
+            assert len(bomb) < oidc.MAX_BODY
+            return httpx.Response(
+                200, stream=_ChunkedStream(bomb), headers={"Content-Encoding": "deflate"}
             )
         if request.url.path == "/gzip-bomb":
             # 2 MiB of zeros compresses to ~2 KiB, well under MAX_BODY raw, > MAX_BODY decoded.
@@ -432,14 +457,22 @@ def test_oidc_fetch_json_enforces_identity_header_bounded_gzip_and_deadline(
         assert seen_headers[-1]["accept-encoding"] == "identity"
 
         assert oidc.fetch_json(client, "GET", "https://idp.example/gzip-ok") == {"compressed": True}
+        assert oidc.fetch_json(client, "GET", "https://idp.example/deflate-zlib-ok") == {
+            "deflate": "zlib"
+        }
+        assert oidc.fetch_json(client, "GET", "https://idp.example/deflate-raw-ok") == {
+            "deflate": "raw"
+        }
 
-        # Gzip bomb must fail with "response too large" without calling httpx's iter_bytes().
+        # Gzip and raw-DEFLATE bombs must fail with "response too large" via iter_raw().
         def _forbid_iter_bytes(self, *args, **kwargs):
             raise AssertionError("fetch_json must use iter_raw(), not iter_bytes()")
 
         monkeypatch.setattr(httpx.Response, "iter_bytes", _forbid_iter_bytes)
         with pytest.raises(oidc.OidcError, match="response too large"):
             oidc.fetch_json(client, "GET", "https://idp.example/gzip-bomb")
+        with pytest.raises(oidc.OidcError, match="response too large"):
+            oidc.fetch_json(client, "GET", "https://idp.example/deflate-raw-bomb")
         with pytest.raises(oidc.OidcError, match="unsupported content encoding"):
             oidc.fetch_json(client, "GET", "https://idp.example/brotli")
 

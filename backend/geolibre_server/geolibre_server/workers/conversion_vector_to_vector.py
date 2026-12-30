@@ -43,6 +43,9 @@ def _move_shapefile_sidecars(produced: list[str], out_dir: str, stem: str) -> No
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
+            # Defense-in-depth fallback when staging and output are on different filesystems
+            # (e.g. if out_dir did not exist yet when mkdtemp ran): copy to a temp file in
+            # out_dir first so the final replacement stays atomic and never follows symlinks.
             fd, staged = tempfile.mkstemp(prefix=".geolibre-sidecar-", dir=out_dir_abs)
             try:
                 os.close(fd)

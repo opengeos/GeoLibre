@@ -12,6 +12,7 @@ one generic page so a failed sign-in reveals nothing about which check failed.
 from __future__ import annotations
 
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ import ssl
 import time
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 import httpx
@@ -99,6 +100,76 @@ def build_http_client(transport: httpx.BaseTransport) -> httpx.Client:
     )
 
 
+def _decompress_bounded(
+    chunks: Iterable[bytes],
+    *,
+    wbits: int,
+    deadline: float,
+    allow_raw_deflate_fallback: bool = False,
+) -> bytes:
+    """Decompress *chunks* with *wbits*, bounded by ``MAX_BODY`` and *deadline*."""
+    decompressor = zlib.decompressobj(wbits)
+    body = bytearray()
+    raw_bytes = 0
+    buffered_raw = bytearray() if allow_raw_deflate_fallback else None
+    iterator = iter(chunks)
+    for chunk in iterator:
+        if time.monotonic() > deadline:
+            raise OidcError("timeout")
+        if not chunk:
+            continue
+        raw_bytes += len(chunk)
+        if raw_bytes > MAX_BODY:
+            raise OidcError("response too large")
+        if decompressor.eof:
+            raise OidcError("invalid encoding")
+        if buffered_raw is not None:
+            buffered_raw.extend(chunk)
+        remaining = MAX_BODY - len(body)
+        try:
+            out = decompressor.decompress(chunk, remaining + 1)
+        except zlib.error:
+            if buffered_raw is not None and not body:
+                return _decompress_bounded(
+                    itertools.chain((bytes(buffered_raw),), iterator),
+                    wbits=-zlib.MAX_WBITS,
+                    deadline=deadline,
+                    allow_raw_deflate_fallback=False,
+                )
+            raise OidcError("invalid encoding") from None
+        if len(body) + len(out) > MAX_BODY or decompressor.unconsumed_tail:
+            raise OidcError("response too large")
+        if decompressor.unused_data:
+            raise OidcError("invalid encoding")
+        body.extend(out)
+        if buffered_raw is not None and body:
+            buffered_raw = None
+    if time.monotonic() > deadline:
+        raise OidcError("timeout")
+    try:
+        tail = decompressor.flush()
+    except zlib.error:
+        if buffered_raw is not None and not body:
+            return _decompress_bounded(
+                (bytes(buffered_raw),),
+                wbits=-zlib.MAX_WBITS,
+                deadline=deadline,
+                allow_raw_deflate_fallback=False,
+            )
+        raise OidcError("invalid encoding") from None
+    if len(body) + len(tail) > MAX_BODY:
+        raise OidcError("response too large")
+    body.extend(tail)
+    if buffered_raw is not None and not body and not decompressor.eof and buffered_raw:
+        return _decompress_bounded(
+            (bytes(buffered_raw),),
+            wbits=-zlib.MAX_WBITS,
+            deadline=deadline,
+            allow_raw_deflate_fallback=False,
+        )
+    return bytes(body)
+
+
 def _read_bounded_json_body(response: httpx.Response, deadline: float) -> bytes:
     """Stream-read an OIDC response up to ``MAX_BODY`` without unbounded decompression."""
     if time.monotonic() > deadline:
@@ -109,8 +180,8 @@ def _read_bounded_json_body(response: httpx.Response, deadline: float) -> bytes:
             raise OidcError("response too large")
         return data
     encoding = (response.headers.get("content-encoding") or "").strip().lower()
-    body = bytearray()
     if encoding in ("", "identity"):
+        body = bytearray()
         for chunk in response.iter_raw():
             if time.monotonic() > deadline:
                 raise OidcError("timeout")
@@ -120,36 +191,19 @@ def _read_bounded_json_body(response: httpx.Response, deadline: float) -> bytes:
         if time.monotonic() > deadline:
             raise OidcError("timeout")
         return bytes(body)
-    if encoding in ("gzip", "x-gzip", "deflate"):
-        decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
-        raw_bytes = 0
-        try:
-            for chunk in response.iter_raw():
-                if time.monotonic() > deadline:
-                    raise OidcError("timeout")
-                if not chunk:
-                    continue
-                raw_bytes += len(chunk)
-                if raw_bytes > MAX_BODY or decompressor.eof:
-                    raise OidcError("response too large")
-                remaining = MAX_BODY - len(body)
-                out = decompressor.decompress(chunk, remaining + 1)
-                if (
-                    len(body) + len(out) > MAX_BODY
-                    or decompressor.unconsumed_tail
-                    or decompressor.unused_data
-                ):
-                    raise OidcError("response too large")
-                body.extend(out)
-            if time.monotonic() > deadline:
-                raise OidcError("timeout")
-            tail = decompressor.flush()
-            if len(body) + len(tail) > MAX_BODY:
-                raise OidcError("response too large")
-            body.extend(tail)
-        except zlib.error:
-            raise OidcError("invalid encoding") from None
-        return bytes(body)
+    if encoding in ("gzip", "x-gzip"):
+        return _decompress_bounded(
+            response.iter_raw(),
+            wbits=zlib.MAX_WBITS | 32,
+            deadline=deadline,
+        )
+    if encoding == "deflate":
+        return _decompress_bounded(
+            response.iter_raw(),
+            wbits=zlib.MAX_WBITS,
+            deadline=deadline,
+            allow_raw_deflate_fallback=True,
+        )
     raise OidcError("unsupported content encoding")
 
 

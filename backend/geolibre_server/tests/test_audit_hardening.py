@@ -464,6 +464,8 @@ def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
 
     from worker_test_helpers import run_worker
 
+    from geolibre_server.workers.conversion_vector_to_vector import _move_shapefile_sidecars
+
     duckdb = pytest.importorskip("duckdb")
     monkeypatch.delenv("DUCKDB_EXTENSION_DIRECTORY", raising=False)
     try:
@@ -494,17 +496,6 @@ def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
     dbf_symlink = out_dir / "pts.dbf"
     dbf_symlink.symlink_to(outside)
 
-    # Simulate cross-filesystem rename failure so the old shutil.move path would copy through
-    # the symlink and overwrite the outside target file.
-    real_rename = os.rename
-
-    def _exdev_rename(src_path, dst_path, *args, **kwargs):
-        if str(dst_path).endswith(".dbf"):
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
-        return real_rename(src_path, dst_path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "rename", _exdev_rename)
-
     with pytest.raises(SystemExit, match="symlink"):
         run_worker(
             monkeypatch,
@@ -521,6 +512,29 @@ def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
     # Refusing before moving any sidecar leaves no partial .shp behind.
     assert not (out_dir / "pts.shp").exists()
 
+    # Exercise the EXDEV copy-and-replace fallback by patching os.replace directly.
+    stage_dir = tmp_path / "foreign_fs"
+    stage_dir.mkdir()
+    staged_dbf = stage_dir / "layer.dbf"
+    staged_dbf.write_bytes(b"DBF-BYTES")
+    exdev_out = tmp_path / "exdev_out"
+    exdev_out.mkdir()
+    real_replace = os.replace
+    exdev_triggered = False
+
+    def _exdev_replace(src_path, dst_path, *args, **kwargs):
+        nonlocal exdev_triggered
+        if str(src_path) == str(staged_dbf):
+            exdev_triggered = True
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_replace(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", _exdev_replace)
+    _move_shapefile_sidecars([str(staged_dbf)], str(exdev_out), "layer")
+    assert exdev_triggered is True
+    assert (exdev_out / "layer.dbf").read_bytes() == b"DBF-BYTES"
+    assert not staged_dbf.exists()
+
 
 def test_obia_and_pointcloud_hide_runtime_bootstrap_errors_in_503(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -528,7 +542,10 @@ def test_obia_and_pointcloud_hide_runtime_bootstrap_errors_in_503(
     from geolibre_server.app import pointcloud
     from geolibre_server.app.runtime import RuntimeBootstrapError
 
-    secret_detail = "uv pip install failed at /home/secret-user/.cache/uv: stderr boom"
+    secret_detail = (
+        "uv pip install failed at /home/secret-user/.cache/uv using "
+        "https://alice:topsecret@packages.example.com/simple/pkg.whl?token=tok123&v=1: stderr boom"
+    )
 
     def _boom_runtime() -> str:
         raise RuntimeBootstrapError(secret_detail)
@@ -540,7 +557,12 @@ def test_obia_and_pointcloud_hide_runtime_bootstrap_errors_in_503(
     assert obia_exc.value.status_code == 503
     assert "/home/secret-user" not in str(obia_exc.value.detail)
     assert "uv pip install" not in str(obia_exc.value.detail)
-    assert secret_detail in caplog.text
+    assert "topsecret" not in str(obia_exc.value.detail)
+    assert "tok123" not in str(obia_exc.value.detail)
+    assert "topsecret" not in caplog.text
+    assert "tok123" not in caplog.text
+    assert "packages.example.com/simple/pkg.whl?v=1" in caplog.text
+    assert "stderr boom" in caplog.text
 
     las_in = tmp_path / "in.las"
     las_in.write_bytes(b"LASF")
@@ -558,4 +580,9 @@ def test_obia_and_pointcloud_hide_runtime_bootstrap_errors_in_503(
     assert pc_exc.value.status_code == 503
     assert "/home/secret-user" not in str(pc_exc.value.detail)
     assert "uv pip install" not in str(pc_exc.value.detail)
-    assert secret_detail in caplog.text
+    assert "topsecret" not in str(pc_exc.value.detail)
+    assert "tok123" not in str(pc_exc.value.detail)
+    assert "topsecret" not in caplog.text
+    assert "tok123" not in caplog.text
+    assert "packages.example.com/simple/pkg.whl?v=1" in caplog.text
+    assert "stderr boom" in caplog.text

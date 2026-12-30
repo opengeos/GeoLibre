@@ -667,11 +667,18 @@ def _strip_layer_feature_properties(layer: dict[str, Any], fields: set[str]) -> 
     features = geojson.get("features") if isinstance(geojson, dict) else None
     if not isinstance(features, list):
         return
+    changed = False
+    next_features: list[Any] = []
     for feature in features:
         props = feature.get("properties") if isinstance(feature, dict) else None
-        if isinstance(props, dict):
-            for field in fields:
-                props.pop(field, None)
+        if isinstance(props, dict) and any(field in props for field in fields):
+            changed = True
+            next_props = {key: value for key, value in props.items() if key not in fields}
+            next_features.append({**feature, "properties": next_props})
+        else:
+            next_features.append(feature)
+    if changed:
+        layer["geojson"] = {**geojson, "features": next_features}
 
 
 def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
