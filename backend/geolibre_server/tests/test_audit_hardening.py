@@ -454,3 +454,108 @@ def test_sedona_rejects_set_alias_and_set_statements() -> None:
         _validate_read_only_sql("SET search_path = public")
     with pytest.raises(ValueError):
         _validate_read_only_sql("UPDATE a SET x = 1")
+
+
+def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import os
+
+    from worker_test_helpers import run_worker
+
+    duckdb = pytest.importorskip("duckdb")
+    monkeypatch.delenv("DUCKDB_EXTENSION_DIRECTORY", raising=False)
+    try:
+        duckdb.connect().execute("LOAD spatial;")
+    except Exception:
+        pytest.skip("DuckDB spatial extension is not installed")
+
+    src = tmp_path / "pts.geojson"
+    src.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"name": "a"},
+                        "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    outside = tmp_path / "outside_secret.txt"
+    outside.write_text("ORIGINAL", encoding="utf-8")
+    dbf_symlink = out_dir / "pts.dbf"
+    dbf_symlink.symlink_to(outside)
+
+    # Simulate cross-filesystem rename failure so the old shutil.move path would copy through
+    # the symlink and overwrite the outside target file.
+    real_rename = os.rename
+
+    def _exdev_rename(src_path, dst_path, *args, **kwargs):
+        if str(dst_path).endswith(".dbf"):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", _exdev_rename)
+
+    with pytest.raises(SystemExit, match="symlink"):
+        run_worker(
+            monkeypatch,
+            "conversion_vector_to_vector",
+            {
+                "input_path": str(src),
+                "output_path": str(out_dir / "pts.shp"),
+                "output_kind": "gdal",
+                "output_driver": "ESRI Shapefile",
+            },
+        )
+    assert outside.read_text(encoding="utf-8") == "ORIGINAL"
+    assert dbf_symlink.is_symlink()
+    # Refusing before moving any sidecar leaves no partial .shp behind.
+    assert not (out_dir / "pts.shp").exists()
+
+
+def test_obia_and_pointcloud_hide_runtime_bootstrap_errors_in_503(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from geolibre_server.app import pointcloud
+    from geolibre_server.app.runtime import RuntimeBootstrapError
+
+    secret_detail = "uv pip install failed at /home/secret-user/.cache/uv: stderr boom"
+
+    def _boom_runtime() -> str:
+        raise RuntimeBootstrapError(secret_detail)
+
+    monkeypatch.setattr(obia, "_ensure_obia_runtime", _boom_runtime)
+    with caplog.at_level("WARNING"):
+        with pytest.raises(HTTPException) as obia_exc:
+            obia._start("obia-segment", "pass", {"segmentation": {"method": "slic", "bands": [1]}})
+    assert obia_exc.value.status_code == 503
+    assert "/home/secret-user" not in str(obia_exc.value.detail)
+    assert "uv pip install" not in str(obia_exc.value.detail)
+    assert secret_detail in caplog.text
+
+    las_in = tmp_path / "in.las"
+    las_in.write_bytes(b"LASF")
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", (str(tmp_path.resolve()),))
+    monkeypatch.setattr(pointcloud, "_ensure_pointcloud_runtime", _boom_runtime)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        with pytest.raises(HTTPException) as pc_exc:
+            pointcloud.pointcloud_apply_labels(
+                pointcloud.ApplyLabelsRequest(
+                    input_path=str(las_in),
+                    output_path=str(tmp_path / "out.las"),
+                )
+            )
+    assert pc_exc.value.status_code == 503
+    assert "/home/secret-user" not in str(pc_exc.value.detail)
+    assert "uv pip install" not in str(pc_exc.value.detail)
+    assert secret_detail in caplog.text

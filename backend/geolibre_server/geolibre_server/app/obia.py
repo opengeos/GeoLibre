@@ -271,7 +271,11 @@ def _start(tool_id: str, script: str, params: dict, uses: str | None = None):
     try:
         _ensure_obia_runtime()
     except RuntimeBootstrapError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("OBIA runtime unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Native OBIA runtime is unavailable. Check the sidecar logs.",
+        ) from exc
     out_dir = _new_job_dir(protect=uses)
     try:
         job = _start_job(

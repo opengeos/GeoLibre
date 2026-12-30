@@ -38,24 +38,34 @@ def main() -> None:
     mask_crs = CRS.from_epsg(4326)
     crs_member = gj.get("crs")
     if isinstance(crs_member, dict):
-        name = crs_member.get("properties", {}).get("name", "")
-        digits = re.search(r"(\d+)$", str(name))
-        if digits:
+        name = str((crs_member.get("properties") or {}).get("name") or "").strip()
+        if name:
+            # Prefer a full parse (handles OGC URNs, ``EPSG:NNNN``, WKT, PROJ strings)
+            # so an arbitrary string ending in digits is not misread as EPSG:<n>.
             try:
-                mask_crs = CRS.from_epsg(int(digits.group(1)))
-            except Exception as exc:
-                print(
-                    f"Warning: could not parse mask CRS '{name}' "
-                    f"({exc}); assuming WGS84 (EPSG:4326)",
-                    file=sys.stderr,
+                mask_crs = CRS.from_user_input(name)
+            except Exception:
+                legacy = re.fullmatch(
+                    r"(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[^:]*:)?(\d+)",
+                    name,
+                    re.IGNORECASE,
                 )
-        elif name:
-            # Consistent with the zones/interpolate sections: warn on a non-empty
-            # name we could not interpret, stay silent for an absent/blank field.
-            print(
-                f"Warning: could not parse mask CRS '{name}'; assuming WGS84 (EPSG:4326)",
-                file=sys.stderr,
-            )
+                if legacy:
+                    try:
+                        mask_crs = CRS.from_epsg(int(legacy.group(1)))
+                    except Exception as exc:
+                        print(
+                            f"Warning: could not parse mask CRS '{name}' "
+                            f"({exc}); assuming WGS84 (EPSG:4326)",
+                            file=sys.stderr,
+                        )
+                else:
+                    # Consistent with the zones/interpolate sections: warn on a non-empty
+                    # name we could not interpret, stay silent for an absent/blank field.
+                    print(
+                        f"Warning: could not parse mask CRS '{name}'; assuming WGS84 (EPSG:4326)",
+                        file=sys.stderr,
+                    )
 
     with rasterio.open(input_path) as src:
         if src.crs is None:

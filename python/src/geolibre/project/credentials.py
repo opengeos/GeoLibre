@@ -344,11 +344,28 @@ def _redact_layer_config_field(field: str, value: Any) -> Any:
     return _redact_config(value)
 
 
+def _sweep_style_svg_urls(style: Any) -> None:
+    """Redact standalone or embedded credential URLs in custom SVG style fields."""
+    if not isinstance(style, dict):
+        return
+    for field in ("markerSvg", "fillPatternSvg"):
+        if isinstance(style.get(field), str):
+            style[field] = _redact_url(style[field])
+
+
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:
     """Redact a layer's credential-bearing config fields in place."""
     for field in _LAYER_CREDENTIAL_FIELDS:
         if field in layer:
             layer[field] = _redact_layer_config_field(field, layer[field])
+    descriptive = layer.get("descriptiveMetadata")
+    if isinstance(descriptive, dict):
+        links = descriptive.get("links")
+        if isinstance(links, list):
+            for link in links:
+                if isinstance(link, dict) and isinstance(link.get("href"), str):
+                    link["href"] = _redact_url(link["href"])
+    _sweep_style_svg_urls(layer.get("style"))
 
 
 def redact_layer_field(value: Any) -> Any:
@@ -422,6 +439,9 @@ def redact_credentials(
     safe = copy.deepcopy(project)
     if isinstance(safe.get("basemapStyleUrl"), str):
         safe["basemapStyleUrl"] = _redact_url(safe["basemapStyleUrl"])
+    overview_map = safe.get("overviewMap")
+    if isinstance(overview_map, dict) and isinstance(overview_map.get("basemapStyleUrl"), str):
+        overview_map["basemapStyleUrl"] = _redact_url(overview_map["basemapStyleUrl"])
     preferences = safe.get("preferences")
     if isinstance(preferences, dict):
         # Only rows explicitly marked non-secret travel (same rule as the app's
@@ -497,6 +517,15 @@ def redact_credentials(
     for section in ("storymap", "processingHistory", "obia"):
         if section in safe and safe[section] is not None:
             safe[section] = _redact_config(safe[section])
+    style_library = safe.get("styleLibrary")
+    if isinstance(style_library, list):
+        for entry in style_library:
+            if isinstance(entry, dict):
+                _sweep_style_svg_urls(entry.get("style"))
+    styles_map = safe.get("styles")
+    if isinstance(styles_map, dict):
+        for style in styles_map.values():
+            _sweep_style_svg_urls(style)
     if "metadata" in safe:
         safe["metadata"] = _redact_config(safe["metadata"])
     return safe

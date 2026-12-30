@@ -40,6 +40,7 @@ from .credentials import (
     _redact_url,
     _split_unbalanced_trailing_parens,
     _sweep_layer_credentials,
+    _sweep_style_svg_urls,
     redact_app_parameter,
     redact_credentials,
     redact_layer,

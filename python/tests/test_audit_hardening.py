@@ -960,3 +960,182 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
 
     remove_layer(project, "all")
     assert project["interaction"]["identify"] is None
+
+
+def test_redact_credentials_covers_descriptive_links_overview_map_and_svg_styles() -> None:
+    from geolibre.project.credentials import redact_credentials, redact_layer
+
+    layer = {
+        "id": "l1",
+        "name": "Sites",
+        "type": "geojson",
+        "descriptiveMetadata": {
+            "title": "Sites",
+            "links": [
+                {
+                    "label": "Docs",
+                    "href": "https://user:linkpass@docs.example.com/spec?token=linktok&v=1",
+                }
+            ],
+        },
+        "style": {
+            "markerShape": "custom",
+            "markerSvg": "https://user:markpass@cdn.example.com/pin.svg?apiKey=markkey",
+            "fillPattern": "svg",
+            "fillPatternSvg": (
+                '<svg xmlns="http://www.w3.org/2000/svg">'
+                '<image href="https://user:patpass@cdn.example.com/p.png?sig=patsig"/>'
+                "</svg>"
+            ),
+        },
+    }
+    project = {
+        "version": 1,
+        "overviewMap": {
+            "visible": True,
+            "basemapStyleUrl": "https://user:ovpass@tiles.example.com/style.json?access_token=ovtok",
+            "layerIds": ["l1"],
+        },
+        "layers": [layer],
+        "styles": {
+            "l1": {
+                "markerSvg": "https://user:stpass@cdn.example.com/s.svg?token=sttok",
+            }
+        },
+        "styleLibrary": [
+            {
+                "id": "sl1",
+                "name": "Custom",
+                "kind": "symbol",
+                "tags": [],
+                "updatedAt": "",
+                "style": {
+                    "markerSvg": "https://user:libmpass@cdn.example.com/m.svg?api_key=libmkey",
+                    "fillPatternSvg": (
+                        '<svg xmlns="http://www.w3.org/2000/svg">'
+                        '<image href="https://user:libppass@cdn.example.com/f.png?token=libptok"/>'
+                        "</svg>"
+                    ),
+                },
+            }
+        ],
+    }
+
+    safe_layer = redact_layer(layer)
+    assert (
+        safe_layer["descriptiveMetadata"]["links"][0]["href"] == "https://docs.example.com/spec?v=1"
+    )
+    assert safe_layer["style"]["markerSvg"] == "https://cdn.example.com/pin.svg"
+    assert "patpass" not in safe_layer["style"]["fillPatternSvg"]
+    assert "patsig" not in safe_layer["style"]["fillPatternSvg"]
+    assert "http://www.w3.org/2000/svg" in safe_layer["style"]["fillPatternSvg"]
+
+    safe = redact_credentials(project)
+    dumped = json.dumps(safe)
+    for secret in (
+        "linkpass",
+        "linktok",
+        "markpass",
+        "markkey",
+        "patpass",
+        "patsig",
+        "ovpass",
+        "ovtok",
+        "stpass",
+        "sttok",
+        "libmpass",
+        "libmkey",
+        "libppass",
+        "libptok",
+    ):
+        assert secret not in dumped, f"secret leaked: {secret}"
+    assert safe["overviewMap"]["basemapStyleUrl"] == "https://tiles.example.com/style.json"
+    assert safe["styleLibrary"][0]["style"]["markerSvg"] == "https://cdn.example.com/m.svg"
+
+
+def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relations() -> None:
+    from geolibre.authoring import remove_layer
+
+    project = {
+        "version": 1,
+        "overviewMap": {
+            "visible": True,
+            "datasetMode": "custom",
+            "layerIds": ["lookup-a", "parcels", "lookup-c"],
+        },
+        "layers": [
+            {"id": "lookup-a", "name": "Lookup A", "type": "geojson"},
+            {"id": "lookup-c", "name": "Lookup C", "type": "geojson"},
+            {
+                "id": "parcels",
+                "name": "Parcels",
+                "type": "geojson",
+                "geojson": {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "code": "A1",
+                                "a_name": "Alpha",
+                                "c_name": "Charlie",
+                            },
+                            "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                        }
+                    ],
+                },
+                "joins": [
+                    {
+                        "id": "j-a",
+                        "joinLayerId": "lookup-a",
+                        "targetField": "code",
+                        "joinField": "id",
+                        "addedFields": ["a_name"],
+                    },
+                    {
+                        "id": "j-c",
+                        "joinLayerId": "lookup-c",
+                        "targetField": "code",
+                        "joinField": "id",
+                        "addedFields": ["c_name"],
+                    },
+                ],
+                "attributeForm": {
+                    "fields": [
+                        {
+                            "field": "code",
+                            "widget": "valueMap",
+                            "valueMap": [{"value": "A1", "label": "Alpha"}],
+                            "valueRelation": {"layerId": "lookup-a", "keyField": "id"},
+                        },
+                        {
+                            "field": "cat",
+                            "widget": "valueMap",
+                            "valueRelation": {"layerId": "lookup-c", "keyField": "id"},
+                        },
+                    ]
+                },
+            },
+        ],
+    }
+
+    remove_layer(project, "lookup-a")
+
+    assert project["overviewMap"]["layerIds"] == ["parcels", "lookup-c"]
+    parcels = next(layer for layer in project["layers"] if layer["id"] == "parcels")
+    assert [j["id"] for j in parcels["joins"]] == ["j-c"]
+    props = parcels["geojson"]["features"][0]["properties"]
+    assert "a_name" not in props
+    assert props == {"code": "A1", "c_name": "Charlie"}
+    assert "valueRelation" not in parcels["attributeForm"]["fields"][0]
+    assert parcels["attributeForm"]["fields"][0]["valueMap"] == [{"value": "A1", "label": "Alpha"}]
+    assert parcels["attributeForm"]["fields"][1]["valueRelation"] == {
+        "layerId": "lookup-c",
+        "keyField": "id",
+    }
+
+    remove_layer(project, "lookup-c")
+    assert project["overviewMap"]["layerIds"] == ["parcels"]
+    assert "joins" not in parcels
+    assert "c_name" not in parcels["geojson"]["features"][0]["properties"]
+    assert "valueRelation" not in parcels["attributeForm"]["fields"][1]

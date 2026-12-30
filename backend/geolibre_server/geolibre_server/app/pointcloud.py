@@ -232,7 +232,11 @@ def pointcloud_apply_labels(request: ApplyLabelsRequest):
     try:
         _ensure_pointcloud_runtime()
     except RuntimeBootstrapError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("Point cloud runtime unavailable: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Point cloud runtime is unavailable. Check the sidecar logs.",
+        ) from exc
     # Labels can run to megabytes, past the per-argument limit of a command
     # line, so the job reads them from a private temporary file.
     payload_dir = _payload_dir()
