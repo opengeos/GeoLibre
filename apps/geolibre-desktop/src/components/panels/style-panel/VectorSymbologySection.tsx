@@ -324,11 +324,12 @@ export function VectorSymbologySection({
   };
   const updateDraftVectorStyleStop = (index: number, patch: Partial<VectorStyleStop>) => {
     // A new color or label keeps the breaks; only a moved break is manual.
-    if ("value" in patch && patch.value !== draftVectorStyleStops[index]?.value) {
-      markGraduatedStopsManual();
-    }
+    const valueChanged = "value" in patch && patch.value !== draftVectorStyleStops[index]?.value;
+    if (valueChanged) markGraduatedStopsManual();
+    // An imported label names the old value, so it does not follow a new one.
+    const update = valueChanged ? { label: undefined, ...patch } : patch;
     setDraftVectorStyleStops((stops) =>
-      stops.map((stop, stopIndex) => (stopIndex === index ? { ...stop, ...patch } : stop)),
+      stops.map((stop, stopIndex) => (stopIndex === index ? { ...stop, ...update } : stop)),
     );
   };
   const addDraftVectorStyleStop = () => {

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { featureCollectionToGeoArrow, VALUE_ARROW_MAX_VALUE } from "@geolibre/core";
+import { Color, createExpression, v8 } from "@maplibre/maplibre-gl-style-spec";
+import {
+  DEFAULT_LAYER_STYLE,
+  featureCollectionToGeoArrow,
+  sanitizeLayerStylePatch,
+  VALUE_ARROW_MAX_VALUE,
+  vectorColorExpression,
+  type VectorStyleStop,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
   createCategorizedStops,
@@ -22,6 +30,92 @@ import {
 } from "../apps/geolibre-desktop/src/components/panels/style-panel/classification-helpers";
 
 const tiledLayer = {};
+
+function categorizedColor(stops: VectorStyleStop[]) {
+  const style = {
+    ...DEFAULT_LAYER_STYLE,
+    ...sanitizeLayerStylePatch({
+      vectorStyleMode: "categorized",
+      vectorStyleProperty: "zone",
+      vectorStyleStops: stops,
+    }),
+  };
+  const value = vectorColorExpression(style, "#000000");
+  const compiled = createExpression(
+    value,
+    "layers[0].paint.fill-color",
+    v8.paint_fill["fill-color"] as never,
+  );
+  assert.ok(compiled.result === "success", JSON.stringify(compiled.value));
+  return (zone: unknown) =>
+    compiled.value.evaluate({ zoom: 0 }, { type: "Polygon", properties: { zone } });
+}
+
+describe("categorized vector colors", () => {
+  it("paints all observed spellings after generating and applying categories", () => {
+    const padded = [" A", "A ", " \tA\u00a0", "A"];
+    const stops = normalizeVectorStyleStops(
+      "categorized",
+      createCategorizedStops(tiledLayer, "zone", 3, "viridis", "first-values", [
+        ...padded,
+        "B",
+        "A B",
+        " ",
+      ]),
+    );
+
+    assert.deepEqual(
+      stops.map(({ value }) => value),
+      ["A", "B", "A B"],
+    );
+    const color = categorizedColor(stops);
+    for (const zone of padded) {
+      assert.deepEqual(color(zone), Color.parse(stops[0].color), JSON.stringify(zone));
+    }
+    assert.deepEqual(color("B"), Color.parse(stops[1].color));
+    assert.deepEqual(color("A B"), Color.parse(stops[2].color));
+    for (const zone of ["a", "A  B", " ", null]) {
+      assert.deepEqual(color(zone), Color.parse("#000000"), JSON.stringify(zone));
+    }
+  });
+
+  it("uses the first valid color when saved categories share a label", () => {
+    const color = categorizedColor([
+      { value: "A", color: "invalid" },
+      { value: "\tA ", color: "#ff0000" },
+      { value: " A", color: "#00ff00" },
+      { value: 1, color: "#0000ff" },
+      { value: "1", color: "#ffffff" },
+      { value: " ", color: "#00ff00" },
+    ]);
+
+    for (const zone of ["A", "\tA ", " A"]) {
+      assert.deepEqual(color(zone), Color.parse("#ff0000"), JSON.stringify(zone));
+    }
+    for (const zone of [1, "1"]) {
+      assert.deepEqual(color(zone), Color.parse("#0000ff"), JSON.stringify(zone));
+    }
+    for (const zone of ["2", " ", null, undefined]) {
+      assert.deepEqual(color(zone), Color.parse("#000000"), JSON.stringify(zone));
+    }
+  });
+
+  it("keeps a boolean category from a hand-written project", () => {
+    const style = {
+      ...DEFAULT_LAYER_STYLE,
+      vectorStyleMode: "categorized" as const,
+      vectorStyleProperty: "flag",
+      vectorStyleStops: [{ value: true as unknown as string, color: "#ff00ff" }],
+    };
+    assert.deepEqual(vectorColorExpression(style, "#000000"), [
+      "match",
+      ["to-string", ["get", "flag"]],
+      "true",
+      "#ff00ff",
+      "#000000",
+    ]);
+  });
+});
 
 describe("vector style classification", () => {
   it("does not count a blank as a category when offering a column", () => {

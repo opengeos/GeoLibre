@@ -1,6 +1,8 @@
 import {
   DEFAULT_LAYER_STYLE,
+  categorizedStopSpellings,
   isHexColor,
+  normalizeCategorizedStops,
   parseJsonExpression,
   STROKE_DASH_PRESETS,
   strokeBlurValue,
@@ -16,6 +18,7 @@ import {
 import type { FeatureCollection } from "geojson";
 import { detectGeometryProfile, type GeometryProfile } from "./geojson-loader";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
+import { xmlEscape } from "./xml-escape";
 
 /** Default font family written to exported QML label text-styles. */
 const DEFAULT_FONT_FAMILY = "Open Sans";
@@ -61,15 +64,6 @@ export interface QmlExportOptions {
 
 /** The QGIS symbol geometry class a layer uses, from its geometry profile. */
 type SymbolGeometry = "fill" | "line" | "marker";
-
-/** Escape a value for XML text/attribute content. */
-function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 /** Render a number without scientific notation or trailing zeros (never `-0`). */
 function num(value: number): string {
@@ -423,7 +417,7 @@ function singleRenderer(
   return `<renderer-v2 type="singleSymbol" forceraster="0" symbollevels="0" enableorderby="0"><symbols>${symbol}</symbols></renderer-v2>`;
 }
 
-/** The categorized renderer (one category + symbol per stop, plus a default). */
+/** The categorized renderer (one category + symbol per spelling, plus a default). */
 function categorizedRenderer(
   geometry: SymbolGeometry,
   style: LayerStyle,
@@ -436,19 +430,21 @@ function categorizedRenderer(
   const categories: string[] = [];
   const symbols: string[] = [];
   let index = 0;
-  let dropped = false;
-  for (const stop of stops) {
-    if (String(stop.value).trim().length === 0 || !isHexColor(stop.color)) {
-      dropped = true;
-      continue;
-    }
-    const value = xmlEscape(String(stop.value));
+  const dropped = stops.some(
+    (stop) => String(stop.value).trim().length === 0 || !isHexColor(stop.color),
+  );
+  for (const stop of normalizeCategorizedStops(stops)) {
     const label = xmlEscape(stop.label || String(stop.value));
-    categories.push(
-      `<category value="${value}" symbol="${index}" label="${label}" render="true"/>`,
-    );
-    symbols.push(symbolXml(geometry, String(index), stop.color, paint, opacity, warnings));
-    index += 1;
+    // QGIS compares strings exactly, so each raw spelling gets its own category.
+    // It also takes a symbol out of its lookup once a category uses it, so they
+    // cannot share one.
+    for (const spelling of categorizedStopSpellings(stop)) {
+      categories.push(
+        `<category value="${xmlEscape(spelling)}" symbol="${index}" label="${label}" render="true"/>`,
+      );
+      symbols.push(symbolXml(geometry, String(index), stop.color, paint, opacity, warnings));
+      index += 1;
+    }
   }
   if (dropped) {
     warnings.push(

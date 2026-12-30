@@ -14,6 +14,8 @@ import {
   getGeoArrowFeature,
   graduatedStops,
   isColumnValueValid,
+  categorizedStopSpellings,
+  normalizeCategorizedStops,
   styleValue,
   type GeoArrowBatch,
   type GeoArrowColumn,
@@ -1525,18 +1527,17 @@ export function buildGeoArrowDeckOptionsFromLayer(
     }
   } else if (
     style.vectorStyleMode === "categorized" &&
-    style.vectorStyleProperty &&
-    Array.isArray(style.vectorStyleStops) &&
-    style.vectorStyleStops.length > 0
+    style.vectorStyleProperty?.trim() &&
+    Array.isArray(style.vectorStyleStops)
   ) {
-    const colors: Record<string, string> = Object.create(null) as Record<string, string>;
-    for (const stop of style.vectorStyleStops) {
-      colors[String(stop.value)] = stop.color;
+    const stops = normalizeCategorizedStops(style.vectorStyleStops);
+    if (stops.length > 0) {
+      const colors: Record<string, string> = Object.create(null) as Record<string, string>;
+      for (const stop of stops) {
+        for (const spelling of categorizedStopSpellings(stop)) colors[spelling] = stop.color;
+      }
+      categorized = { field: style.vectorStyleProperty.trim(), colors };
     }
-    categorized = {
-      field: style.vectorStyleProperty,
-      colors,
-    };
   }
 
   return {

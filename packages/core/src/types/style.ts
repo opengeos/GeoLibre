@@ -204,6 +204,8 @@ export interface VectorStyleStop {
   value: string | number;
   color: string;
   label?: string;
+  /** Other raw spellings with the same trimmed value in a categorized style. */
+  aliases?: string[];
 }
 
 /** Attribute-driven labeling for a vector layer (rendered as a MapLibre symbol layer). */

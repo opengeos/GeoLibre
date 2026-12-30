@@ -350,6 +350,50 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(liveLayer instanceof deckLayers.ScatterplotLayer, true);
   });
 
+  it("paints categorized aliases with the first valid saved color", () => {
+    const values = ["A", " A", "A ", "B", " ", null];
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: values.map((zone, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { zone },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    const layer: GeoLibreLayer = {
+      id: "zones",
+      name: "Zones",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillColor: "#000000",
+        vectorStyleMode: "categorized",
+        vectorStyleProperty: "zone",
+        vectorStyleStops: [
+          { value: "A", color: "#ff0000", aliases: [" A"] },
+          { value: "A ", color: "#00ff00" },
+          { value: "B", color: "#0000ff" },
+        ],
+      },
+      metadata: {},
+    };
+    const options = buildGeoArrowDeckOptionsFromLayer(layer);
+    const { data } = buildGeoArrowDeckLayerDescriptor(layer.id, batch, options);
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    assert.deepEqual(
+      values.map((_, i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2])),
+      ["#ff0000", "#ff0000", "#ff0000", "#0000ff", "#000000", "#000000"],
+    );
+  });
+
   it("paints graduated classes with the native step expression's colors", () => {
     const values = [-10, 0, 25, 49.9, 50, 74, 99.99, 100, 1000];
     const batch = featureCollectionToGeoArrow(

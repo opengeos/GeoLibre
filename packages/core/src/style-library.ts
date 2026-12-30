@@ -204,11 +204,15 @@ export function sanitizeLayerStylePatch(value: unknown): Partial<LayerStyle> {
           ) {
             return [];
           }
+          const aliases = Array.isArray(stop.aliases)
+            ? stop.aliases.filter((value): value is string => typeof value === "string")
+            : [];
           return [
             {
               value: stop.value,
               color: stop.color,
               ...(typeof stop.label === "string" ? { label: stop.label } : {}),
+              ...(aliases.length > 0 ? { aliases } : {}),
             },
           ];
         });

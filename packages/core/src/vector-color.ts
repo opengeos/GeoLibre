@@ -5,6 +5,7 @@ import {
   type LayerStyle,
   type StrokeDashPreset,
   type VectorRule,
+  type VectorStyleStop,
 } from "./types";
 import { getVectorColorRamp } from "./color-ramp";
 import { getActiveSemiMajorAxisMeters } from "./ellipsoids";
@@ -454,6 +455,72 @@ export function parseJsonExpression(expression: string): unknown[] | null {
   }
 }
 
+/** The label shared by categorized strings and finite numbers with the same spelling. */
+export function categorizedValueLabel(value: unknown): string | null {
+  if (typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) {
+    return null;
+  }
+  return String(value).trim() || null;
+}
+
+/**
+ * One stop per label, with the first paintable color and every raw spelling
+ * from the stops. Imported and saved styles may hold a separate row per spelling.
+ */
+export function mergeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+  const categories = new Map<string, { stop: VectorStyleStop; aliases: Set<string> }>();
+  for (const stop of stops) {
+    // Not categorizedValueLabel: a hand-written project may hold a boolean
+    // category, which the `to-string` input matches by its text.
+    const label = String(stop.value).trim();
+    if (!label) continue;
+
+    let category = categories.get(label);
+    if (!category) {
+      category = {
+        stop: {
+          value: typeof stop.value === "number" ? stop.value : label,
+          color: stop.color,
+          ...(stop.label !== undefined ? { label: stop.label } : {}),
+        },
+        aliases: new Set(),
+      };
+      categories.set(label, category);
+    } else if (!isHexColor(category.stop.color) && isHexColor(stop.color)) {
+      // The renderer skips other colors, so one must not hide a usable color.
+      category.stop.color = stop.color;
+    }
+
+    const raw = String(stop.value);
+    if (raw !== label) category.aliases.add(raw);
+    if (Array.isArray(stop.aliases)) {
+      for (const alias of stop.aliases) {
+        if (typeof alias === "string" && alias !== label && alias.trim() === label) {
+          category.aliases.add(alias);
+        }
+      }
+    }
+  }
+
+  return Array.from(categories.values(), ({ stop, aliases }) =>
+    aliases.size > 0 ? { ...stop, aliases: [...aliases] } : stop,
+  );
+}
+
+/** {@link mergeCategorizedStops} over the stops the renderer can paint (`#rrggbb` colors). */
+export function normalizeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+  return mergeCategorizedStops(
+    stops
+      .filter((stop) => isHexColor(stop.color))
+      .map((stop) => ({ ...stop, color: stop.color.trim() })),
+  );
+}
+
+/** Every raw value a normalized categorized stop matches, its own label first. */
+export function categorizedStopSpellings(stop: VectorStyleStop): string[] {
+  return [String(stop.value), ...(stop.aliases ?? [])];
+}
+
 /**
  * Builds the data-driven color value for a vector layer's current style mode.
  * `single` (or any mode that cannot produce a valid expression) returns the
@@ -488,15 +555,18 @@ export function vectorColorExpression(style: LayerStyle, fallbackColor: string):
   if (!property) return fallbackColor;
 
   if (mode === "categorized") {
-    const stops = styleValue(style, "vectorStyleStops").filter(
-      (stop) => String(stop.value).trim().length > 0 && isHexColor(stop.color),
-    );
+    const stops = normalizeCategorizedStops(styleValue(style, "vectorStyleStops"));
     if (stops.length === 0) return fallbackColor;
 
     return [
       "match",
       ["to-string", ["get", property]],
-      ...stops.flatMap((stop) => [String(stop.value).trim(), stop.color]),
+      // MapLibre compares strings exactly. Match the known raw spellings
+      // together so they share one color without repeating a match label.
+      ...stops.flatMap((stop) => [
+        stop.aliases ? categorizedStopSpellings(stop) : String(stop.value),
+        stop.color,
+      ]),
       fallbackColor,
     ];
   }

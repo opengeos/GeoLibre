@@ -128,6 +128,51 @@ function roundTrip(
 }
 
 describe("parseMapboxStyle round-trips exported symbology", () => {
+  it("keeps every raw spelling of a category as one stop", () => {
+    const input = style({
+      vectorStyleMode: "categorized",
+      vectorStyleProperty: "zone",
+      vectorStyleStops: [
+        { value: "A", color: "#ff0000", aliases: [" A", "A ", "\tA\u00a0"] },
+        { value: "1", color: "#00ff00", aliases: [" 1"] },
+        { value: "B", color: "#0000ff", aliases: ["B "] },
+      ],
+    });
+    assert.deepEqual(
+      parseMapboxStyle(buildMapboxStyle(layer({ style: input }), polygons()).style).style
+        .vectorStyleStops,
+      input.vectorStyleStops,
+    );
+  });
+
+  it("keeps a usable color when another spelling has an unsupported one", () => {
+    const parsed = parseMapboxStyle({
+      version: 8,
+      sources: {},
+      layers: [
+        {
+          id: "zones",
+          type: "fill",
+          source: "s",
+          paint: {
+            "fill-color": [
+              "match",
+              ["to-string", ["get", "zone"]],
+              " A",
+              "red",
+              "A",
+              "#00ff00",
+              "#000000",
+            ],
+          },
+        },
+      ],
+    });
+    assert.deepEqual(parsed.style.vectorStyleStops, [
+      { value: "A", color: "#00ff00", aliases: [" A"] },
+    ]);
+  });
+
   it("recovers a single-symbol polygon fill and stroke", () => {
     const original = style({
       fillColor: "#123456",

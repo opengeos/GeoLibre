@@ -3,6 +3,7 @@ import {
   type GraduatedClassificationScheme,
   type VectorStyleStop,
   VALUE_ARROW_MAX_VALUE,
+  categorizedValueLabel,
   createGraduatedClassBreaks,
   getGeoArrowColumnValue,
   interpolateRampColors,
@@ -70,19 +71,6 @@ export function numericBounds(values: number[]): { min: number; max: number } {
 export function clampClassCount(value: number, min: number, max = 12): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, Math.round(value)));
-}
-
-/**
- * The label a scalar gets as a categorized stop, or null when it cannot be one.
- * The renderer matches categories by trimmed label (see vectorColorExpression in
- * packages/core/src/vector-color.ts) and MapLibre rejects a repeated label, so
- * `"A"` and `" A"`, or `1` and `"1"`, are one category.
- */
-function categorizedValueLabel(value: unknown): string | null {
-  if (typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) {
-    return null;
-  }
-  return String(value).trim() || null;
 }
 
 /**
@@ -195,20 +183,20 @@ export function createCategorizedStops(
       value: string | number;
       count: number;
       firstSeen: number;
+      aliases?: Set<string>;
     }
   >();
   for (const value of propertyValues ?? getPropertyValues(layer, property)) {
     const label = categorizedValueLabel(value);
     if (label === null) continue;
-    const category = categories.get(label);
-    if (category) {
-      category.count += 1;
-    } else {
-      categories.set(label, {
-        value: value as string | number,
-        count: 1,
-        firstSeen: categories.size,
-      });
+    let category = categories.get(label);
+    if (!category) {
+      category = { value: value as string | number, count: 0, firstSeen: categories.size };
+      categories.set(label, category);
+    }
+    category.count += 1;
+    if (typeof value === "string" && value !== label && value !== category.value) {
+      (category.aliases ??= new Set()).add(value);
     }
   }
 
@@ -232,6 +220,7 @@ export function createCategorizedStops(
 
   return sortedCategories.map((category, index) => ({
     value: category.value,
+    ...(category.aliases ? { aliases: [...category.aliases] } : {}),
     color:
       colors[index] ??
       CLASSIFICATION_FALLBACK_COLORS[index % CLASSIFICATION_FALLBACK_COLORS.length]!,

@@ -6,6 +6,7 @@ import {
   type VectorRule,
   type VectorStyleStop,
   isStrokeDashPattern,
+  mergeCategorizedStops,
 } from "@geolibre/core";
 import { XMLParser } from "fast-xml-parser";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
@@ -409,12 +410,12 @@ function readTitle(node: XmlNode): string | null {
  * A scalar literal, parsed to a number when it is written in canonical decimal
  * form so numeric filters round-trip (`"1.0"`, `"0.00"`, `"-3.5"`, `"1e3"` all
  * become numbers). A leading zero before another digit (`"01"`) or any other
- * non-canonical text is kept as a string so zero-padded categories survive.
+ * non-canonical text, including padded text, is kept as a string so those
+ * categories survive.
  */
 function literalValue(literal: string): string | number {
-  const trimmed = literal.trim();
-  if (/^[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)) {
-    const parsed = Number(trimmed);
+  if (/^[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(literal)) {
+    const parsed = Number(literal);
     if (Number.isFinite(parsed)) return parsed;
   }
   return literal;
@@ -900,7 +901,7 @@ function classifyRenderRules(
     if (stops.length > 0) {
       patch.vectorStyleMode = "categorized";
       patch.vectorStyleProperty = property;
-      patch.vectorStyleStops = stops;
+      patch.vectorStyleStops = mergeCategorizedStops(stops);
       // The ElseFilter rule's fill is the `match` fallback color.
       const elseColor = elseRule ? renderRuleColor(elseRule.paint) : undefined;
       if (elseColor) patch.fillColor = elseColor;
