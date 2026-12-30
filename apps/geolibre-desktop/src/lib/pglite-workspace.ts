@@ -6,6 +6,7 @@ import {
   buildInsertChunk,
   inferPropertyColumns,
   pickGeometryColumnName,
+  POSTGRES_MAX_IDENTIFIER_BYTES,
   quoteIdentifier,
 } from "./pglite-sql";
 import {
@@ -211,7 +212,10 @@ export async function runPostgisQuery(
         cleaned,
         described.columnNames,
         described.geometryColumnIndex,
-        { hiddenGeometryColumn: GEOMETRY_JSON_COLUMN },
+        {
+          hiddenGeometryColumn: GEOMETRY_JSON_COLUMN,
+          maxIdentifierBytes: POSTGRES_MAX_IDENTIFIER_BYTES,
+        },
       );
       const result = await pg.query(projected.sql);
       const columns = projected.columns;

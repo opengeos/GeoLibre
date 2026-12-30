@@ -70,7 +70,9 @@ describe("expression compilation", () => {
     assert.equal(compileExpression('substr("hello", -3, 3)', []).evaluate({}, 0), "llo");
     assert.equal(compileExpression('substr("hello", -1, 1)', []).evaluate({}, 0), "o");
     assert.equal(compileExpression('substr("hello", -3, 2)', []).evaluate({}, 0), "ll");
-    assert.equal(compileExpression('substr("hello", -10, 3)', []).evaluate({}, 0), "hel");
+    assert.equal(compileExpression('substr("hello", -6, 3)', []).evaluate({}, 0), "he");
+    assert.equal(compileExpression('substr("hello", -10, 3)', []).evaluate({}, 0), "");
+    assert.equal(compileExpression('substr("hello", -10)', []).evaluate({}, 0), "hello");
     assert.equal(compileExpression('substr("hello", 1, -2)', []).evaluate({}, 0), "");
     assert.equal(compileExpression('substr("hello", 1, 3)', []).evaluate({}, 0), "ell");
   });

@@ -18,6 +18,7 @@ import {
   classifyColumnType,
   inferPropertyColumns,
   pickGeometryColumnName,
+  POSTGRES_MAX_IDENTIFIER_BYTES,
 } from "../apps/geolibre-desktop/src/lib/pglite-sql";
 
 registerHooks(viteHooks);
@@ -95,7 +96,7 @@ describe("pickGeometryColumnName", () => {
 });
 
 describe("buildCreateTableStatement", () => {
-  it("quotes identifiers and appends a 4326 geometry column", () => {
+  it("quotes identifiers and appends an unconstrained geometry column", () => {
     const sql = buildCreateTableStatement(
       '"geolibre"."cities"',
       [
@@ -106,8 +107,7 @@ describe("buildCreateTableStatement", () => {
     );
     assert.equal(
       sql,
-      'CREATE TABLE "geolibre"."cities" ("name" text, "pop" double precision, ' +
-        '"geom" geometry(Geometry, 4326))',
+      'CREATE TABLE "geolibre"."cities" ("name" text, "pop" double precision, "geom" geometry)',
     );
   });
 
@@ -125,7 +125,7 @@ describe("buildCreateTableStatement", () => {
       ],
       "geom",
     );
-    assert.equal(sql, 'CREATE TABLE "t" ("name" text, "geom" geometry(Geometry, 4326))');
+    assert.equal(sql, 'CREATE TABLE "t" ("name" text, "geom" geometry)');
   });
 });
 
@@ -250,6 +250,24 @@ describe("buildGeometryProjectionQuery", () => {
       /FROM \(SELECT \* FROM \(SELECT a\.geometry, b\.geometry FROM a JOIN b ON true\) AS "__geolibre_sql_subquery_inner"\) AS "__geolibre_sql_subquery"\("c0", "c1"\)/,
     );
   });
+
+  it("keeps deduplicated PostgreSQL aliases within the 63-byte UTF-8 identifier limit", () => {
+    const longName = "x".repeat(63);
+    const projected = buildGeometryProjectionQuery(
+      "SELECT a.x, b.x, a.geom FROM a JOIN b ON true",
+      [longName, longName, "geom"],
+      2,
+      {
+        hiddenGeometryColumn: "__geolibre_sql_geometry_geojson",
+        maxIdentifierBytes: POSTGRES_MAX_IDENTIFIER_BYTES,
+      },
+    );
+    const secondAlias = `${"x".repeat(61)}_2`;
+    assert.deepEqual(projected.columns, [longName, secondAlias, "geom"]);
+    for (const column of projected.columns) {
+      assert.ok(new TextEncoder().encode(column).length <= POSTGRES_MAX_IDENTIFIER_BYTES);
+    }
+  });
 });
 
 function makeVectorLayer(id: string, name: string, patch: Partial<GeoLibreLayer>): GeoLibreLayer {
@@ -332,5 +350,55 @@ describe("runPostgisQuery", () => {
     assert.equal(result.rowCount, 1);
     assert.equal(result.rows[0].name, "ok");
     assert.equal(result.rows[0].geom, "POINT(1 2)");
+  });
+
+  it("registers 3D dataset-backed and mixed 2D/3D geometries while preserving SRID 4326", async () => {
+    const fc3d: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [feature({ id: 1 }, { type: "Point", coordinates: [1, 2, 3] })],
+    };
+    const batch = featureCollectionToGeoArrow(fc3d);
+    assert.ok(batch);
+    const datasetId = registerVectorDataset(batch);
+    const layer3d = makeVectorLayer("l-3d", "pts_3d", { datasetId });
+    const layer2d = makeVectorLayer("l-2d", "pts_2d", {
+      geojson: {
+        type: "FeatureCollection",
+        features: [feature({ id: 2 }, { type: "Point", coordinates: [4, 5] })],
+      },
+    });
+
+    const result = await runPostgisQuery(
+      "SELECT id, ST_SRID(geom) AS srid, geom FROM pts_3d",
+      [layer3d, layer2d],
+    );
+    assert.equal(result.rowCount, 1);
+    assert.equal(result.rows[0].srid, 4326);
+    assert.equal(result.rows[0].geom, "POINT Z (1 2 3)");
+  });
+
+  it("preserves both values when joining duplicate 63-byte column names", async () => {
+    const longCol = "x".repeat(63);
+    const layerA = makeVectorLayer("l-long-a", "long_a", {
+      geojson: {
+        type: "FeatureCollection",
+        features: [feature({ [longCol]: 11 }, { type: "Point", coordinates: [0, 0] })],
+      },
+    });
+    const layerB = makeVectorLayer("l-long-b", "long_b", {
+      geojson: {
+        type: "FeatureCollection",
+        features: [feature({ [longCol]: 22 }, { type: "Point", coordinates: [1, 1] })],
+      },
+    });
+
+    const result = await runPostgisQuery(
+      `SELECT a."${longCol}", b."${longCol}", a.geom FROM long_a a JOIN long_b b ON true`,
+      [layerA, layerB],
+    );
+    const expectedSecond = `${"x".repeat(61)}_2`;
+    assert.deepEqual(result.columns, [longCol, expectedSecond, "geom"]);
+    assert.equal(result.rows[0][longCol], 11);
+    assert.equal(result.rows[0][expectedSecond], 22);
   });
 });

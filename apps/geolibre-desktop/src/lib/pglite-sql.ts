@@ -9,6 +9,25 @@ import type { Feature } from "geojson";
 // property is already named `geom`, a non-colliding fallback is chosen.
 const DEFAULT_GEOMETRY_COLUMN = "geom";
 
+/** PostgreSQL NAMEDATALEN - 1 byte limit for identifiers in UTF-8. */
+export const POSTGRES_MAX_IDENTIFIER_BYTES = 63;
+
+const UTF8_ENCODER = new TextEncoder();
+
+/** Truncate a string to at most `maxBytes` UTF-8 bytes without splitting code points. */
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (UTF8_ENCODER.encode(value).length <= maxBytes) return value;
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = UTF8_ENCODER.encode(ch).length;
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 /** Quote a Postgres identifier (double quotes, doubling embedded quotes). */
 export function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -96,7 +115,9 @@ export function pickGeometryColumnName(propertyNames: Iterable<string>): string 
 
 /**
  * Build the `CREATE TABLE` statement for a registered layer: one column per
- * inferred property plus a `geometry(Geometry, 4326)` geometry column.
+ * inferred property plus a `geometry` column. Using unconstrained `geometry`
+ * accepts both 2D and 3D/4D coordinates (while `buildInsertChunk` tags every
+ * inserted geometry with SRID 4326 via `ST_SetSRID`).
  *
  * @param qualifiedTable Schema-qualified, already-quoted table name.
  * @param columns Inferred property columns.
@@ -110,7 +131,7 @@ export function buildCreateTableStatement(
 ): string {
   const validColumns = columns.filter((column) => column.name.length > 0);
   const columnDefs = validColumns.map((column) => `${quoteIdentifier(column.name)} ${column.type}`);
-  columnDefs.push(`${quoteIdentifier(geometryColumn)} geometry(Geometry, 4326)`);
+  columnDefs.push(`${quoteIdentifier(geometryColumn)} geometry`);
   return `CREATE TABLE ${qualifiedTable} (${columnDefs.join(", ")})`;
 }
 
@@ -181,6 +202,12 @@ export interface GeometryProjectionOptions {
    * duplicate column names fails with an ambiguous-field schema error.
    */
   disambiguateInnerSubquery?: boolean;
+  /**
+   * Maximum UTF-8 byte length for emitted output aliases (set to
+   * {@link POSTGRES_MAX_IDENTIFIER_BYTES} for PostgreSQL so deduplicated
+   * suffixes cannot be silently truncated back into a collision).
+   */
+  maxIdentifierBytes?: number;
 }
 
 /** Wrapped SQL query and deduplicated output metadata for a geometry result. */
@@ -211,9 +238,14 @@ export function buildGeometryProjectionQuery(
   const subqueryAlias = options.subqueryAlias ?? "__geolibre_sql_subquery";
   const sub = quoteIdentifier(subqueryAlias);
   const hiddenId = quoteIdentifier(options.hiddenGeometryColumn);
+  const maxBytes = options.maxIdentifierBytes;
+  const fitIdentifier = (value: string): string =>
+    maxBytes !== undefined ? truncateUtf8Bytes(value, maxBytes) : value;
   const positionalAliases = columnNames.map((_, index) => quoteIdentifier(`c${index}`));
   const reserved = new Set<string>(
-    columnNames.filter((name) => name.length > 0 && name !== options.hiddenGeometryColumn),
+    columnNames
+      .filter((name) => name.length > 0 && name !== options.hiddenGeometryColumn)
+      .map(fitIdentifier),
   );
   const used = new Set<string>([options.hiddenGeometryColumn]);
   const columns: string[] = [];
@@ -225,19 +257,29 @@ export function buildGeometryProjectionQuery(
     const isGeometry = index === geometryColumnIndex;
     if (!isGeometry && rawName === options.hiddenGeometryColumn) continue;
 
-    const base =
+    const rawBase =
       rawName.length === 0 || rawName === options.hiddenGeometryColumn
         ? isGeometry
           ? DEFAULT_GEOMETRY_COLUMN
           : "col"
         : rawName;
+    const base = fitIdentifier(rawBase);
     let displayName = base;
     if (used.has(displayName)) {
       let suffix = 2;
-      while (used.has(`${base}_${suffix}`) || reserved.has(`${base}_${suffix}`)) {
+      for (;;) {
+        const suffixText = `_${suffix}`;
+        const prefix =
+          maxBytes !== undefined
+            ? truncateUtf8Bytes(base, Math.max(0, maxBytes - suffixText.length))
+            : base;
+        const candidate = `${prefix}${suffixText}`;
+        if (!used.has(candidate) && !reserved.has(candidate)) {
+          displayName = candidate;
+          break;
+        }
         suffix += 1;
       }
-      displayName = `${base}_${suffix}`;
     }
     used.add(displayName);
     columns.push(displayName);

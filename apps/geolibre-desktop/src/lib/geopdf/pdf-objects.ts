@@ -237,10 +237,11 @@ class Parser {
   }
 
   private parseArray(): PdfValue[] {
-    if (++this.depth > MAX_NESTING_DEPTH) {
-      throw new PdfReadError("PDF nesting too deep");
-    }
+    this.depth++;
     try {
+      if (this.depth > MAX_NESTING_DEPTH) {
+        throw new PdfReadError("PDF nesting too deep");
+      }
       this.pos++;
       const items: PdfValue[] = [];
       for (;;) {
@@ -258,10 +259,11 @@ class Parser {
   }
 
   private parseDict(): PdfDict {
-    if (++this.depth > MAX_NESTING_DEPTH) {
-      throw new PdfReadError("PDF nesting too deep");
-    }
+    this.depth++;
     try {
+      if (this.depth > MAX_NESTING_DEPTH) {
+        throw new PdfReadError("PDF nesting too deep");
+      }
       this.pos += 2;
       const dict: PdfDict = new Map();
       for (;;) {
@@ -703,16 +705,24 @@ export class PdfDocument {
     // Guard against a self-referencing /Length while this object parses.
     this.cache.set(ref.num, null);
     let value: PdfValue;
-    if (entry.type === 1) {
-      const parser = new Parser(this.bytes, entry.offset, (r) => this.get(r));
-      parser.readWord(); // object number
-      parser.readWord(); // generation
-      if (parser.readWord() !== "obj") throw new PdfReadError(`Object ${ref.num} not found`);
-      value = parser.parseObject();
-    } else {
-      const objectStream = this.objectStream(entry.stream);
-      const offset = objectStream.offsets.get(ref.num);
-      value = offset === undefined ? null : new Parser(objectStream.data, offset).parseObject();
+    try {
+      if (entry.type === 1) {
+        const parser = new Parser(this.bytes, entry.offset, (r) => this.get(r));
+        parser.readWord(); // object number
+        parser.readWord(); // generation
+        if (parser.readWord() !== "obj") throw new PdfReadError(`Object ${ref.num} not found`);
+        value = parser.parseObject();
+      } else {
+        const objectStream = this.objectStream(entry.stream);
+        const offset = objectStream.offsets.get(ref.num);
+        value = offset === undefined ? null : new Parser(objectStream.data, offset).parseObject();
+      }
+    } catch (error) {
+      // Drop the cycle-guard null if parsing fails so a failed object probed
+      // during xref recovery still raises when walked by pages() instead of
+      // silently resolving to null and shifting later page indices.
+      this.cache.delete(ref.num);
+      throw error;
     }
     this.cache.set(ref.num, value);
     return value;

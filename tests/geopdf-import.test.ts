@@ -471,6 +471,39 @@ describe("PdfDocument hardening", () => {
     assert.equal(okDoc.pages().length, 1);
   });
 
+  it("propagates over-depth errors on referenced pages even after xref recovery", () => {
+    const deepArray = "[".repeat(100) + "]".repeat(100);
+    // Two-page PDF with broken startxref so recovery scans objects, and an
+    // over-depth Page 1 alongside a valid Page 2.
+    const twoPageBroken = encoder.encode(
+      [
+        "%PDF-1.4",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 600] >>\nendobj",
+        `3 0 obj\n<< /Type /Page /Parent 2 0 R /Deep ${deepArray} >>\nendobj`,
+        `4 0 obj\n<< /Type /Page /Parent 2 0 R ${viewportEntry()} >>\nendobj`,
+        "startxref\n1\n%%EOF\n",
+      ].join("\n"),
+    );
+    const brokenDoc = new PdfDocument(twoPageBroken);
+    assert.throws(() => brokenDoc.pages(), /nesting too deep/);
+
+    // An unrelated, unreferenced over-depth object does not block recovery.
+    const unreferencedBroken = encoder.encode(
+      [
+        "%PDF-1.4",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 600] >>\nendobj",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj",
+        `4 0 obj\n<< /Type /Page /Parent 2 0 R ${viewportEntry()} >>\nendobj`,
+        `5 0 obj\n<< /Deep ${deepArray} >>\nendobj`,
+        "startxref\n1\n%%EOF\n",
+      ].join("\n"),
+    );
+    const recoveredDoc = new PdfDocument(unreferencedBroken);
+    assert.equal(recoveredDoc.pages().length, 2);
+  });
+
   it("caps the /Filter chain length on PDF streams", () => {
     const doc = new PdfDocument(classicPdf(""));
     let data: Uint8Array = encoder.encode("hello");

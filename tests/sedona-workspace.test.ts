@@ -157,12 +157,10 @@ describe("runSedonaQuery", () => {
     );
     assert.equal(result.rowCount, 1);
     assert.equal(result.geometryColumn, "geometry");
-    assert.ok(result.columns.includes("geometry"));
-    assert.ok(result.columns.includes("geometry_2"));
-    assert.ok(result.columns.includes("properties_2"));
+    assert.deepEqual(result.columns, ["geometry", "name", "geometry_2", "name_2"]);
     assert.equal(result.rows[0].geometry, "POINT(0 0)");
     assert.equal(result.rows[0].name, "left");
-    assert.equal(result.rows[0].properties_2, '{"name":"right"}');
+    assert.equal(result.rows[0].name_2, "right");
     assert.deepEqual(result.geojson?.features[0].geometry, {
       type: "Point",
       coordinates: [0, 0],
