@@ -152,6 +152,8 @@ def _decompress_bounded(
     if len(body) + len(tail) > MAX_BODY:
         raise OidcError("response too large")
     body.extend(tail)
+    if raw_bytes and not decompressor.eof:
+        raise OidcError("invalid encoding")
     return bytes(body)
 
 

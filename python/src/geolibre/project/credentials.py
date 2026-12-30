@@ -388,7 +388,7 @@ def _redact_svg_value(value: str) -> str:
             return value
         if "base64" in media_parts[1:]:
             try:
-                decoded = base64.b64decode(payload, validate=False).decode("utf-8")
+                decoded = base64.b64decode(unquote(payload), validate=False).decode("utf-8")
             except (ValueError, UnicodeDecodeError):
                 return value
             redacted = _redact_inline_svg(decoded)

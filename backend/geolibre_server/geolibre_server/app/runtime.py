@@ -107,6 +107,8 @@ class RuntimeBootstrapError(RuntimeError):
 
 
 _LOG_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+# Standalone copy for the sidecar package (independent of the python/ wheel);
+# covers common credential and OAuth query parameter names in runtime setup URLs.
 _SENSITIVE_LOG_QUERY_KEYS = frozenset(
     {
         "accesstoken",
@@ -118,10 +120,12 @@ _SENSITIVE_LOG_QUERY_KEYS = frozenset(
         "awsaccesskeyid",
         "bearer",
         "clientsecret",
+        "idtoken",
         "key",
         "password",
         "privatekey",
         "pwd",
+        "refreshtoken",
         "sastoken",
         "secret",
         "secretkey",

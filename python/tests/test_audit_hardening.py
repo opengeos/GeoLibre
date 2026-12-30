@@ -1107,6 +1107,32 @@ def test_redact_credentials_covers_descriptive_links_overview_map_and_svg_styles
     assert "%3Fsize=20" in data_out
     assert "%3Ftoken=legend" in data_out
 
+    # Percent-encoded base64 SVG data URL is decoded before redaction.
+    import base64
+
+    b64_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:b64pass@cdn.example.com/x.png?token=b64tok&amp;size=10"/></svg>'
+    )
+    encoded_b64 = quote(base64.b64encode(b64_svg.encode("utf-8")).decode("ascii"), safe="")
+    b64_proj = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-b64",
+                "name": "B64",
+                "type": "geojson",
+                "style": {"markerSvg": f"data:image/svg+xml;base64,{encoded_b64}"},
+            }
+        ],
+    }
+    b64_safe = redact_credentials(b64_proj)
+    b64_out = b64_safe["layers"][0]["style"]["markerSvg"]
+    decoded_out = base64.b64decode(b64_out.split(",", 1)[1]).decode("utf-8")
+    assert "b64pass" not in decoded_out
+    assert "b64tok" not in decoded_out
+    assert 'href="https://cdn.example.com/x.png?size=10"' in decoded_out
+
 
 def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relations() -> None:
     from geolibre.authoring import remove_layer
