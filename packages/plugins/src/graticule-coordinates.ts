@@ -27,7 +27,8 @@ export function utmLatBand(lat: number): string {
 
 /** UTM zone designation such as "37T" for a longitude/latitude. */
 export function utmZoneDesignation(lon: number, lat: number): string {
-  return `${utmZoneForLon(lon)}${utmLatBand(lat)}`;
+  const band = utmLatBand(lat);
+  return band ? `${utmZoneNumber(lon, lat)}${band}` : String(utmZoneForLon(lon));
 }
 
 /** proj4 definition string for a WGS84 UTM zone (northern or southern). */
