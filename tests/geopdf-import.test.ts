@@ -14,7 +14,9 @@ import {
 import {
   boundedInflate,
   PdfDocument,
+  PdfName,
   PdfReadError,
+  PdfStream,
 } from "../apps/geolibre-desktop/src/lib/geopdf/pdf-objects";
 import {
   handOffDroppedPdfs,
@@ -436,6 +438,96 @@ describe("PdfDocument hardening", () => {
     const bomb = zlibSync(new Uint8Array(1_000_000));
     assert.throws(() => boundedInflate(bomb, 10_000, false), /too large/);
     assert.equal(boundedInflate(bomb, 2_000_000, false).length, 1_000_000);
+  });
+
+  it("throws PdfStreamTooLargeError immediately inside onData before reading later slices", () => {
+    // Fill >64 KB with pseudo-random bytes so the compressed stream spans
+    // multiple slices, then truncate the tail: slice 1 crosses the 10 KB limit
+    // and throws immediately inside onData without ever reaching the truncated EOF.
+    const raw = new Uint8Array(100_000);
+    let seed = 0x12345678;
+    for (let i = 0; i < raw.length; i += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      raw[i] = seed >>> 24;
+    }
+    const compressed = zlibSync(raw);
+    assert.ok(compressed.length > 64 * 1024);
+    const truncated = compressed.subarray(0, compressed.length - 10);
+    assert.throws(() => boundedInflate(truncated, 10_000, false), /too large/);
+  });
+
+  it("rejects deeply nested arrays and dictionaries with PdfReadError instead of stack overflow", () => {
+    const deepArray = "[".repeat(100) + "]".repeat(100);
+    const arrayDoc = new PdfDocument(classicPdf(`/Deep ${deepArray}`));
+    assert.throws(() => arrayDoc.pages(), PdfReadError);
+
+    const deepDict = "<< /A ".repeat(100) + "1" + " >>".repeat(100);
+    const dictDoc = new PdfDocument(classicPdf(`/Deep ${deepDict}`));
+    assert.throws(() => dictDoc.pages(), PdfReadError);
+
+    // Depth 64 stays within the safe cap (outer page dict = 1, plus 63 nested arrays).
+    const okArray = "[".repeat(63) + "]".repeat(63);
+    const okDoc = new PdfDocument(classicPdf(`/Ok ${okArray}`));
+    assert.equal(okDoc.pages().length, 1);
+  });
+
+  it("propagates over-depth errors on referenced pages even after xref recovery", () => {
+    const deepArray = "[".repeat(100) + "]".repeat(100);
+    // Two-page PDF with broken startxref so recovery scans objects, and an
+    // over-depth Page 1 alongside a valid Page 2.
+    const twoPageBroken = encoder.encode(
+      [
+        "%PDF-1.4",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 600] >>\nendobj",
+        `3 0 obj\n<< /Type /Page /Parent 2 0 R /Deep ${deepArray} >>\nendobj`,
+        `4 0 obj\n<< /Type /Page /Parent 2 0 R ${viewportEntry()} >>\nendobj`,
+        "startxref\n1\n%%EOF\n",
+      ].join("\n"),
+    );
+    const brokenDoc = new PdfDocument(twoPageBroken);
+    assert.throws(() => brokenDoc.pages(), /nesting too deep/);
+
+    // An unrelated, unreferenced over-depth object does not block recovery.
+    const unreferencedBroken = encoder.encode(
+      [
+        "%PDF-1.4",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 600] >>\nendobj",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj",
+        `4 0 obj\n<< /Type /Page /Parent 2 0 R ${viewportEntry()} >>\nendobj`,
+        `5 0 obj\n<< /Deep ${deepArray} >>\nendobj`,
+        "startxref\n1\n%%EOF\n",
+      ].join("\n"),
+    );
+    const recoveredDoc = new PdfDocument(unreferencedBroken);
+    assert.equal(recoveredDoc.pages().length, 2);
+  });
+
+  it("caps the /Filter chain length on PDF streams", () => {
+    const doc = new PdfDocument(classicPdf(""));
+    let data: Uint8Array = encoder.encode("hello");
+    for (let i = 0; i < 9; i += 1) data = zlibSync(data);
+    const filters = Array.from({ length: 9 }, () => new PdfName("FlateDecode"));
+    const stream = new PdfStream(new Map([["Filter", filters]]), data);
+    assert.throws(() => doc.decodeStream(stream), /Too many PDF stream filters/);
+  });
+
+  it("accumulates decodedBytes after every filter step against the document budget", () => {
+    const payload = new Uint8Array(600);
+    // level 0 produces a ~611-byte stored zlib stream; wrapping it again gives a
+    // two-step filter chain whose intermediate + final sizes total ~1211 bytes
+    // even though the final output alone is only 600 bytes.
+    const step1 = zlibSync(payload, { level: 0 });
+    const encoded = zlibSync(step1);
+    const filters = [new PdfName("FlateDecode"), new PdfName("FlateDecode")];
+    const stream = new PdfStream(new Map([["Filter", filters]]), encoded);
+
+    const strictDoc = new PdfDocument(classicPdf(""), { maxDecodedBytes: 1000 });
+    assert.throws(() => strictDoc.decodeStream(stream), /too large/);
+
+    const roomyDoc = new PdfDocument(classicPdf(""), { maxDecodedBytes: 2000 });
+    assert.equal(roomyDoc.decodeStream(stream).length, 600);
   });
 });
 

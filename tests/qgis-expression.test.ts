@@ -146,7 +146,15 @@ describe("QGIS expression subset", () => {
     const big = "rpad('a', 5000, 'a')";
     assert.equal(evaluateQgisExpression(`replace(${big}, 'a', 'aaaa')`).ok, false);
     assert.equal(evaluateQgisExpression(`${big} || ${big} || ${big}`).ok, false);
+    assert.equal(evaluateQgisExpression(`${big} + ${big} + ${big}`).ok, false);
     assert.equal(evaluateQgisExpression(`concat(${big}, ${big}, ${big})`).ok, false);
+  });
+
+  it("concatenates blank and whitespace strings under + instead of coercing to 0", () => {
+    assert.equal(value("'' + ''"), "");
+    assert.equal(value("'  ' + 'a'"), "  a");
+    assert.equal(value("'' + 5"), "5");
+    assert.equal(value("'2' + '3'"), 5);
   });
 
   it("lists the fields an expression reads and what makes it change", () => {

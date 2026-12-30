@@ -355,6 +355,151 @@ describe("Model Builder Control Flow - Condition Evaluation", () => {
       true,
     );
   });
+
+  it("does not coerce null, undefined, or blank strings to 0 in numeric comparisons", () => {
+    for (const blank of [null, undefined, "", "   "]) {
+      const feat: Feature = {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: { score: blank },
+      };
+      const vec = makeVectorValue([feat]);
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: "==", value: 0 },
+          inputValue: vec,
+        }),
+        false,
+        `expected ${String(blank)} == 0 to be false`,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: "!=", value: 0 },
+          inputValue: vec,
+        }),
+        true,
+        `expected ${String(blank)} != 0 to be true`,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: "<", value: 1 },
+          inputValue: vec,
+        }),
+        false,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: "<=", value: 0 },
+          inputValue: vec,
+        }),
+        false,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: ">", value: -1 },
+          inputValue: vec,
+        }),
+        false,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { property: "score", operator: ">=", value: 0 },
+          inputValue: vec,
+        }),
+        false,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { operator: "==", value: blank },
+          inputValue: { kind: "number", value: 0 },
+        }),
+        false,
+      );
+      assert.equal(
+        evaluateCondition({
+          parameters: { operator: "<=", value: blank },
+          inputValue: { kind: "number", value: 0 },
+        }),
+        false,
+      );
+    }
+  });
+
+  it("compares numeric strings consistently across equality and ordering operators", () => {
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: "10.0" },
+        inputValue: { kind: "string", value: "10" },
+      }),
+      true,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "!=", value: "10.0" },
+        inputValue: { kind: "string", value: "10" },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: ">", value: "2" },
+        inputValue: { kind: "string", value: "10" },
+      }),
+      true,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "<=", value: "10.0" },
+        inputValue: { kind: "string", value: "10" },
+      }),
+      true,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: "42" },
+        inputValue: { kind: "number", value: 42 },
+      }),
+      true,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { property: "missing", operator: "==", value: "0" },
+        inputValue: makeVectorValue([
+          { type: "Feature", geometry: { type: "Point", coordinates: [0, 0] }, properties: {} },
+        ]),
+      }),
+      false,
+    );
+    // Booleans are not coerced to 0/1 in numeric comparisons.
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: 0 },
+        inputValue: { kind: "boolean", value: false },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: 1 },
+        inputValue: { kind: "boolean", value: true },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "<", value: 1 },
+        inputValue: { kind: "boolean", value: false },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: "true" },
+        inputValue: { kind: "boolean", value: true },
+      }),
+      true,
+    );
+  });
 });
 
 describe("Model Builder Control Flow - Conditional Branch Execution", () => {

@@ -36,56 +36,6 @@ def main() -> None:
     mask_zero_fill = params.get("mask_zero_fill") is True
     nodata = -9999.0
 
-    def load_bands(path, letter, namespace, base):
-        # ``base`` is None for raster A, else (shape, crs, transform) of A to validate against.
-        with rasterio.open(path) as ds:
-            shape = (ds.height, ds.width)
-            crs = ds.crs
-            transform = ds.transform
-            if base is not None:
-                if shape != base[0]:
-                    raise SystemExit(
-                        f"Raster {letter} ({ds.width}x{ds.height}) must match the "
-                        f"dimensions of raster A ({base[0][1]}x{base[0][0]})."
-                    )
-                # Identical dimensions over different CRSs would compute band math on
-                # spatially unaligned pixels; reject rather than emit a silent
-                # mismatch.
-                if crs != base[1]:
-                    raise SystemExit(
-                        f"Raster {letter} CRS ({crs}) does not match raster A "
-                        f"({base[1]}); reproject before running the calculator."
-                    )
-                if not transform.almost_equals(base[2]):
-                    raise SystemExit(
-                        f"Raster {letter} geotransform does not match raster A; "
-                        "align grids before running the calculator."
-                    )
-            bands = [
-                np.ma.filled(ds.read(i, masked=True).astype("float64"), np.nan)
-                for i in range(1, ds.count + 1)
-            ]
-            profile = ds.profile.copy()
-        # ``A``/``B``/``C`` reference band 1; ``A1``, ``A2``, ... address each band.
-        namespace[letter] = bands[0]
-        for i, arr in enumerate(bands, start=1):
-            namespace[f"{letter}{i}"] = arr
-        return profile, shape, crs, transform
-
-    namespace = {}
-    profile, base_shape, base_crs, base_transform = load_bands(input_path, "A", namespace, None)
-    for letter, path in (("B", b_path), ("C", c_path)):
-        if path:
-            load_bands(path, letter, namespace, (base_shape, base_crs, base_transform))
-        # An expression that references B/C without a supplied path would otherwise
-        # fail deep in eval with an opaque "name 'B' is not defined". Catch the
-        # common case up front. The word-boundary match avoids false positives from
-        # function names that merely contain the letter (e.g. 'abs' has no bare 'B').
-        elif re.search(rf"(?<![A-Za-z0-9_]){letter}[0-9]*(?![A-Za-z0-9_])", expression):
-            raise SystemExit(
-                f"Expression references '{letter}' but no Raster {letter} path was provided."
-            )
-
     # Evaluate the expression in a restricted namespace: no builtins, only the band
     # arrays and a curated set of NumPy functions. The sidecar is local and confined
     # to the conversion roots, but stripping ``__builtins__`` still blocks arbitrary
@@ -112,14 +62,11 @@ def main() -> None:
         "pi": np.pi,
         "e": np.e,
     }
-    # Every name bound so far is a band array.
-    band_names = set(namespace)
-    namespace.update(safe_funcs)
     # Band arrays are full ndarrays, so attribute access (``A.tofile(...)``,
     # ``A.dump(...)``) would still write files even with an empty ``__builtins__``
-    # and no bare ``np``. Allowlist the expression AST before ``eval`` so only
-    # curated calls/operators run — and so list/bytes/tuple multiplication cannot
-    # allocate unbounded memory before the shape check.
+    # and no bare ``np``. Allowlist the expression AST before reading any raster
+    # bands or running ``eval`` so only curated calls/operators run, unbounded
+    # allocations are blocked early, and only referenced bands are read from disk.
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
@@ -208,6 +155,136 @@ def main() -> None:
             if not isinstance(node.func, ast.Name) or node.func.id not in allowed_calls:
                 name = node.func.id if isinstance(node.func, ast.Name) else type(node.func).__name__
                 raise SystemExit(f"Call to '{name}' is not allowed in band math")
+
+    referenced_names = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id not in safe_funcs
+    }
+
+    # Names outside short-circuiting branches (IfExp body/orelse and BoolOp tail)
+    # are guaranteed to execute, so out-of-range band references among them can
+    # fail eagerly before reading any raster bands. Conditional references are
+    # left unbound when out of range so short-circuiting expressions like
+    # ``A if True else A2`` preserve evaluation semantics.
+    def _collect_unconditional_names(root):
+        names = set()
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.Name):
+                if cur.id not in safe_funcs:
+                    names.add(cur.id)
+            elif isinstance(cur, ast.IfExp):
+                stack.append(cur.test)
+            elif isinstance(cur, ast.BoolOp):
+                if cur.values:
+                    stack.append(cur.values[0])
+            else:
+                stack.extend(ast.iter_child_nodes(cur))
+        return names
+
+    unconditional_names = _collect_unconditional_names(tree)
+
+    def _band_sort_key(name):
+        digits = name[1:]
+        return (int(digits), name) if digits.isdigit() else (0, name)
+
+    # An expression that references B/C without a supplied path would otherwise
+    # fail deep in eval with an opaque "name 'B' is not defined". Catch it before
+    # reading any raster bands. Checking AST identifiers avoids false positives
+    # from function names that merely contain the letter (e.g. 'abs').
+    for letter, path in (("B", b_path), ("C", c_path)):
+        if not path and any(re.fullmatch(rf"{letter}[0-9]*", name) for name in referenced_names):
+            raise SystemExit(
+                f"Expression references '{letter}' but no Raster {letter} path was provided."
+            )
+
+    band_counts = {}
+
+    def load_bands(path, letter, namespace, base):
+        # ``base`` is None for raster A, else (shape, crs, transform) of A to validate against.
+        # ``A``/``B``/``C`` reference band 1; ``A1``, ``A2``, ... address each band.
+        band_refs = {}
+        invalid_refs = []
+        pattern = re.compile(rf"{letter}([0-9]+)")
+        for name in sorted(referenced_names):
+            if name == letter:
+                band_refs[name] = 1
+            else:
+                match = pattern.fullmatch(name)
+                if match:
+                    digits = match.group(1)
+                    idx = int(digits)
+                    if digits.startswith("0") or idx < 1:
+                        invalid_refs.append(name)
+                    else:
+                        band_refs[name] = idx
+
+        with rasterio.open(path) as ds:
+            shape = (ds.height, ds.width)
+            crs = ds.crs
+            transform = ds.transform
+            band_counts[letter] = ds.count
+            if base is not None:
+                if shape != base[0]:
+                    raise SystemExit(
+                        f"Raster {letter} ({ds.width}x{ds.height}) must match the "
+                        f"dimensions of raster A ({base[0][1]}x{base[0][0]})."
+                    )
+                # Identical dimensions over different CRSs would compute band math on
+                # spatially unaligned pixels; reject rather than emit a silent
+                # mismatch.
+                if crs != base[1]:
+                    raise SystemExit(
+                        f"Raster {letter} CRS ({crs}) does not match raster A "
+                        f"({base[1]}); reproject before running the calculator."
+                    )
+                if not transform.almost_equals(base[2]):
+                    raise SystemExit(
+                        f"Raster {letter} geotransform does not match raster A; "
+                        "align grids before running the calculator."
+                    )
+
+            out_of_range = [
+                name
+                for name in (
+                    invalid_refs + [name for name, idx in band_refs.items() if idx > ds.count]
+                )
+                if name in unconditional_names
+            ]
+            if out_of_range:
+                bad = sorted(out_of_range, key=_band_sort_key)[0]
+                if letter == "A":
+                    raise SystemExit(
+                        f"Expression references band {bad}, which the input "
+                        "raster does not have. Check the band layout / sensor preset."
+                    )
+                raise SystemExit(
+                    f"Expression references band {bad}, which Raster {letter} "
+                    f"does not have (band count: {ds.count})."
+                )
+
+            in_range_refs = {name: idx for name, idx in band_refs.items() if idx <= ds.count}
+            loaded = {
+                idx: np.ma.filled(ds.read(idx, masked=True).astype("float64"), np.nan)
+                for idx in sorted(set(in_range_refs.values()))
+            }
+            profile = ds.profile.copy()
+
+        for name, idx in in_range_refs.items():
+            namespace[name] = loaded[idx]
+        return profile, shape, crs, transform
+
+    namespace = {}
+    profile, base_shape, base_crs, base_transform = load_bands(input_path, "A", namespace, None)
+    for letter, path in (("B", b_path), ("C", c_path)):
+        if path:
+            load_bands(path, letter, namespace, (base_shape, base_crs, base_transform))
+
+    # Every name bound so far is a band array.
+    band_names = set(namespace)
+    namespace.update(safe_funcs)
     read_bands = sorted(
         {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in band_names}
     )
@@ -266,15 +343,22 @@ def main() -> None:
     except SystemExit:
         raise
     except Exception as exc:
-        # A bare `A<n>` reference past the input's band count surfaces as an opaque
-        # NameError; hint at the real cause (e.g. a spectral index whose band layout
-        # exceeds the raster) instead of the raw "name 'A4' is not defined".
-        band_ref = re.search(r"name '(A\d+)' is not defined", str(exc))
+        # A bare `A<n>`/`B<n>`/`C<n>` reference past the raster's band count
+        # surfaces as an opaque NameError; hint at the real cause instead.
+        band_ref = re.search(r"name '([ABC]\d+)' is not defined", str(exc))
         if band_ref:
-            raise SystemExit(
-                f"Expression references band {band_ref.group(1)}, which the input "
-                "raster does not have. Check the band layout / sensor preset."
-            )
+            bad = band_ref.group(1)
+            letter = bad[0]
+            if letter == "A":
+                raise SystemExit(
+                    f"Expression references band {bad}, which the input "
+                    "raster does not have. Check the band layout / sensor preset."
+                )
+            if letter in band_counts:
+                raise SystemExit(
+                    f"Expression references band {bad}, which Raster {letter} "
+                    f"does not have (band count: {band_counts[letter]})."
+                )
         raise SystemExit(f"Failed to evaluate expression: {exc}")
 
     result = np.asarray(result, dtype="float64")

@@ -267,4 +267,30 @@ describe("removeTrailingJsonCommas sharing", () => {
     assert.deepEqual(parseJsonExpression('["get", "a",]'), ["get", "a"]);
     assert.equal(removeTrailingJsonCommas('["a", "b",]'), '["a", "b"]');
   });
+
+  it("strips trailing commas across whitespace while preserving strings and escapes", () => {
+    const input = '{\n  "arr": ["keep,]", "esc\\",]", "backslash\\\\",   \t\r\n ], \n}';
+    const stripped = removeTrailingJsonCommas(input);
+    assert.deepEqual(JSON.parse(stripped), {
+      arr: ["keep,]", 'esc",]', "backslash\\"],
+    });
+    assert.equal(removeTrailingJsonCommas("[1,\u00a0]"), "[1\u00a0]");
+  });
+
+  it("returns inputs without trailing commas unchanged", () => {
+    const clean = '["match", ["get", "code"], "a", "#ff0000", "#000000"]';
+    assert.equal(removeTrailingJsonCommas(clean), clean);
+  });
+
+  it("handles large match expressions with trailing commas in linear time", () => {
+    const stops: string[] = [];
+    for (let i = 0; i < 2000; i += 1) {
+      stops.push(`"k${i}", ${i},`);
+    }
+    const input = `["match", ["get", "k"], ${stops.join(" ")} -1, ]`;
+    const parsed = JSON.parse(removeTrailingJsonCommas(input)) as unknown[];
+    assert.equal(parsed.length, 4003);
+    assert.equal(parsed[0], "match");
+    assert.equal(parsed[parsed.length - 1], -1);
+  });
 });

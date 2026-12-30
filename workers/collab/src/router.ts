@@ -1,9 +1,10 @@
-import { isAllowedOrigin, isIdentityConfigured } from "@geolibre/collab-core";
+import { extractBearerToken, isAllowedOrigin, isIdentityConfigured } from "@geolibre/collab-core";
 import { sessionCreationRateStatus, type RateLimitLike } from "./session-rate-limit";
 
 // Unambiguous base32 alphabet (no 0/1/O/I) for human-shareable session codes.
 const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const CODE_LENGTH = 8;
+const SESSION_ID_RE = /^[2-9A-HJ-NP-Z]{8}$/;
 
 export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -39,10 +40,10 @@ function randomToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+    headers: { "Content-Type": "application/json", ...extraHeaders, ...CORS_HEADERS },
   });
 }
 
@@ -151,14 +152,28 @@ export async function routeCollabRequest(request: Request, env: RouterEnv): Prom
   // Join a session over WebSocket: /sessions/:id/ws
   const wsMatch = url.pathname.match(/^\/sessions\/([^/]+)\/ws$/);
   if (wsMatch && request.method === "GET") {
-    const stub = env.getSessionStub(wsMatch[1]);
+    const sessionId = wsMatch[1];
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Expected websocket", { status: 426 });
+    }
+    if (!SESSION_ID_RE.test(sessionId)) {
+      return new Response("Unknown session", { status: 404 });
+    }
+    const stub = env.getSessionStub(sessionId);
     return stub.fetch(new Request("https://collab/ws", request));
   }
 
   // Host-only session log: GET downloads it, DELETE clears it.
   const logMatch = url.pathname.match(/^\/sessions\/([^/]+)\/log$/);
   if (logMatch && (request.method === "GET" || request.method === "DELETE")) {
-    const stub = env.getSessionStub(logMatch[1]);
+    const sessionId = logMatch[1];
+    if (
+      !extractBearerToken(request.headers.get("Authorization")) ||
+      !SESSION_ID_RE.test(sessionId)
+    ) {
+      return json({ error: "Forbidden" }, 403);
+    }
+    const stub = env.getSessionStub(sessionId);
     const res = await stub.fetch(new Request("https://collab/log", request));
     return withCors(res);
   }
@@ -167,6 +182,12 @@ export async function routeCollabRequest(request: Request, env: RouterEnv): Prom
   const snapshotMatch = url.pathname.match(/^\/sessions\/([^/]+)\/snapshot$/);
   if (snapshotMatch && request.method === "GET") {
     const sessionId = snapshotMatch[1];
+    if (!extractBearerToken(request.headers.get("Authorization"))) {
+      return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
+    }
+    if (!SESSION_ID_RE.test(sessionId)) {
+      return json({ error: "Forbidden" }, 403);
+    }
     const stub = env.getSessionStub(sessionId);
     const internalUrl = new URL("https://collab/snapshot");
     internalUrl.search = url.search;
@@ -179,6 +200,12 @@ export async function routeCollabRequest(request: Request, env: RouterEnv): Prom
   const statsMatch = url.pathname.match(/^\/sessions\/([^/]+)\/stats$/);
   if (statsMatch && request.method === "GET") {
     const sessionId = statsMatch[1];
+    if (!extractBearerToken(request.headers.get("Authorization"))) {
+      return json({ error: "Unauthorized" }, 401, { "WWW-Authenticate": "Bearer" });
+    }
+    if (!SESSION_ID_RE.test(sessionId)) {
+      return json({ error: "Forbidden" }, 403);
+    }
     const stub = env.getSessionStub(sessionId);
     const internalUrl = new URL("https://collab/stats");
     internalUrl.searchParams.set("_sessionId", sessionId);

@@ -170,6 +170,10 @@ fn ensure_oauth_server(state: &EarthEngineOAuthState) -> Result<(), String> {
     *started = true;
     drop(started);
 
+    let bound_port = listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .unwrap_or(OAUTH_PORT);
     let shared = Arc::clone(&state.shared);
     let active_connections = Arc::new(AtomicUsize::new(0));
 
@@ -185,7 +189,7 @@ fn ensure_oauth_server(state: &EarthEngineOAuthState) -> Result<(), String> {
             let shared = Arc::clone(&shared);
             thread::spawn(move || {
                 let _permit = permit;
-                handle_connection(stream, &shared);
+                handle_connection_with_port(stream, &shared, bound_port);
             });
         }
     });
@@ -207,12 +211,30 @@ impl Request {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, shared: &SharedState) {
+fn is_allowed_host_header(host: &str, port: u16) -> bool {
+    host.eq_ignore_ascii_case(&format!("localhost:{port}"))
+        || host.eq_ignore_ascii_case(&format!("127.0.0.1:{port}"))
+        || host.eq_ignore_ascii_case(&format!("[::1]:{port}"))
+}
+
+#[cfg(test)]
+fn handle_connection(stream: TcpStream, shared: &SharedState) {
+    handle_connection_with_port(stream, shared, OAUTH_PORT);
+}
+
+fn handle_connection_with_port(mut stream: TcpStream, shared: &SharedState, bound_port: u16) {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let Ok(request) = read_request(&stream) else {
         let _ = write_response(&mut stream, 400, "text/plain", "Bad request", &[]);
         return;
     };
+    if !request
+        .header("host")
+        .is_some_and(|host| is_allowed_host_header(host, bound_port))
+    {
+        let _ = write_response(&mut stream, 403, "text/plain", "Forbidden", &[]);
+        return;
+    }
     let (path, query) = split_target(&request.target);
 
     match (request.method.as_str(), path) {
@@ -339,7 +361,11 @@ fn read_request(stream: &TcpStream) -> Result<Request, String> {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            let key = name.trim().to_ascii_lowercase();
+            if key == "host" && headers.contains_key("host") {
+                return Err("Duplicate Host header".to_string());
+            }
+            headers.insert(key, value.trim().to_string());
         }
     }
 
@@ -453,6 +479,7 @@ fn write_response(
         403 => "Forbidden",
         404 => "Not Found",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "OK",
     };
     let mut extra = String::new();
@@ -680,7 +707,7 @@ mod tests {
         roundtrip(
             shared,
             &format!(
-                "POST {TOKEN_PATH} HTTP/1.1\r\nOrigin: {origin}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                "POST {TOKEN_PATH} HTTP/1.1\r\nHost: localhost:{OAUTH_PORT}\r\nOrigin: {origin}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             ),
         )
@@ -720,7 +747,9 @@ mod tests {
 
         let ok = roundtrip(
             &shared,
-            &format!("GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\n\r\n"),
+            &format!(
+                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\nHost: localhost:{OAUTH_PORT}\r\n\r\n"
+            ),
         );
         assert!(ok.starts_with("HTTP/1.1 200 OK"));
         assert!(ok.contains("X-Frame-Options: DENY"));
@@ -736,7 +765,7 @@ mod tests {
         let xss = roundtrip(
             &shared,
             &format!(
-                "GET {AUTH_PATH}?client_id=%3C%2Fscript%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E&state={state} HTTP/1.1\r\n\r\n"
+                "GET {AUTH_PATH}?client_id=%3C%2Fscript%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E&state={state} HTTP/1.1\r\nHost: localhost:{OAUTH_PORT}\r\n\r\n"
             ),
         );
         assert!(xss.starts_with("HTTP/1.1 400"));
@@ -745,7 +774,7 @@ mod tests {
         let unknown_state = roundtrip(
             &shared,
             &format!(
-                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={STATE_PREFIX}{} HTTP/1.1\r\n\r\n",
+                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={STATE_PREFIX}{} HTTP/1.1\r\nHost: localhost:{OAUTH_PORT}\r\n\r\n",
                 "ab".repeat(16)
             ),
         );
@@ -873,5 +902,77 @@ mod tests {
     fn url_decode_tolerates_multibyte_after_percent() {
         assert_eq!(url_decode("%é1"), "%é1");
         assert_eq!(url_decode("a%2Fb+c"), "a/b c");
+    }
+
+    #[test]
+    fn write_response_503_uses_service_unavailable_reason() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let reader = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        write_response(&mut stream, 503, "text/plain", "Too many requests", &[]).unwrap();
+        drop(stream);
+        let response = reader.join().unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "unexpected status line: {response}"
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_dns_rebinding_host_headers() {
+        let shared = SharedState::default();
+        let state = issued_state(&shared);
+
+        for bad_request in [
+            format!("GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\n\r\n"),
+            format!(
+                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\nHost: evil.example:{OAUTH_PORT}\r\n\r\n"
+            ),
+            format!(
+                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\nHost: localhost:9999\r\n\r\n"
+            ),
+        ] {
+            let resp = roundtrip(&shared, &bad_request);
+            assert!(
+                resp.starts_with("HTTP/1.1 403 ") || resp.starts_with("HTTP/1.1 400 "),
+                "expected 403/400 for bad Host header, got: {resp}"
+            );
+        }
+
+        // Duplicate Host headers must also be refused.
+        let dup = roundtrip(
+            &shared,
+            &format!(
+                "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\nHost: evil.example:{OAUTH_PORT}\r\nHost: localhost:{OAUTH_PORT}\r\n\r\n"
+            ),
+        );
+        assert!(
+            dup.starts_with("HTTP/1.1 400 ") || dup.starts_with("HTTP/1.1 403 "),
+            "expected 400/403 for duplicate Host header, got: {dup}"
+        );
+
+        // Allowed loopback Host forms succeed.
+        for host in [
+            format!("LOCALHOST:{OAUTH_PORT}"),
+            format!("127.0.0.1:{OAUTH_PORT}"),
+            format!("[::1]:{OAUTH_PORT}"),
+        ] {
+            let ok = roundtrip(
+                &shared,
+                &format!(
+                    "GET {AUTH_PATH}?client_id={CLIENT_ID}&state={state} HTTP/1.1\r\nHost: {host}\r\n\r\n"
+                ),
+            );
+            assert!(
+                ok.starts_with("HTTP/1.1 200 OK"),
+                "expected 200 OK for allowed Host {host}, got: {ok}"
+            );
+        }
     }
 }

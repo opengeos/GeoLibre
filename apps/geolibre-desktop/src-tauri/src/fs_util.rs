@@ -167,24 +167,26 @@ pub(crate) fn copy_file_atomic(
 /// pre-read file metadata and actual bytes read (`Read::take(max_bytes + 1)`),
 /// so growing files or TOCTOU races cannot bypass the cap.
 pub(crate) fn read_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, AppError> {
+    // Reject non-regular files (such as FIFOs/named pipes) before `File::open`
+    // so opening a FIFO for reading cannot block waiting for a writer.
+    let pre_meta = fs::metadata(path)?;
+    if !pre_meta.is_file() {
+        return Err(AppError::InvalidInput("Not a regular file".into()));
+    }
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(AppError::InvalidInput("Not a regular file".into()));
     }
     if meta.len() > max_bytes {
-        return Err(AppError::InvalidInput(format!(
-            "File exceeds the {max_bytes}-byte size limit"
-        )));
+        return Err(AppError::FileTooLarge { max_bytes });
     }
     let initial_cap = usize::try_from(meta.len().min(max_bytes).min(8 * 1024 * 1024)).unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
-        return Err(AppError::InvalidInput(format!(
-            "File exceeds the {max_bytes}-byte size limit"
-        )));
+        return Err(AppError::FileTooLarge { max_bytes });
     }
     Ok(bytes)
 }
@@ -332,8 +334,30 @@ mod tests {
 
         assert_eq!(read_file_bounded(&exact, 5).unwrap(), b"12345");
         assert_eq!(read_to_string_bounded(&exact, 5).unwrap(), "12345");
-        let err = read_file_bounded(&over, 5).unwrap_err().to_string();
-        assert!(err.contains("size limit"), "{err}");
+        let err = read_file_bounded(&over, 5).unwrap_err();
+        assert!(matches!(err, AppError::FileTooLarge { max_bytes: 5 }));
+        assert!(err.to_string().contains("size limit"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_file_bounded_rejects_fifo_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("geolibre-fs-fifo-{}", random_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe.prj");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo should run on Unix");
+        assert!(status.success(), "mkfifo failed");
+
+        let err = read_file_bounded(&fifo, 1024)
+            .expect_err("FIFO must be rejected as a non-regular file without blocking");
+        assert!(
+            matches!(err, AppError::InvalidInput(_)),
+            "unexpected error variant: {err:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

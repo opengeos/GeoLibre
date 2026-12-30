@@ -20,6 +20,9 @@ use tauri::{AppHandle, Manager};
 pub(super) fn validate_bucket_name(bucket: &str) -> Result<(), String> {
     if bucket.is_empty()
         || bucket.len() > 255
+        || bucket.starts_with('.')
+        || bucket.ends_with('.')
+        || bucket.contains("..")
         || !bucket
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -233,6 +236,7 @@ pub(crate) fn build_s3_target_url(
 
     let encoded_key = encode_s3_key_segments(key);
 
+    let mut custom_prefix: Option<String> = None;
     let raw_url = if let Some(ep) = trimmed_endpoint {
         let with_scheme = if ep.contains("://") {
             ep.to_string()
@@ -252,6 +256,9 @@ pub(crate) fn build_s3_target_url(
         }
         let host_header = format_host_header(&base)?;
         let prefix = base.path().trim_end_matches('/');
+        if !prefix.is_empty() {
+            custom_prefix = Some(prefix.to_string());
+        }
         let base_host = base.host_str().unwrap_or_default();
         let bare = base_host.trim_start_matches('[').trim_end_matches(']');
         let force_path_style = path_style
@@ -282,6 +289,14 @@ pub(crate) fn build_s3_target_url(
 
     let url = reqwest::Url::parse(&raw_url)
         .map_err(|error| format!("Could not construct S3 object URL: {error}"))?;
+    if let Some(prefix) = custom_prefix.as_deref() {
+        let expected_prefix = format!("{prefix}/");
+        if !url.path().starts_with(&expected_prefix) {
+            return Err(
+                "Constructed S3 object URL escaped the custom endpoint path prefix.".to_string(),
+            );
+        }
+    }
     let host_header = format_host_header(&url)?;
     let canonical_uri = if url.path().is_empty() {
         "/".to_string()

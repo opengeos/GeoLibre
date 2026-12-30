@@ -519,17 +519,41 @@ export class StreamingRingBuffer {
       properties: { ...observation.properties },
       seq: track.nextSeq++,
     };
-    // When trailCapacity is 1, never let a late out-of-order sample overwrite
-    // the newer current position.
-    if (!(this.trailCapacity === 1 && isOlderThanLatest)) {
+    // Maintain retained samples in chronological order (timestampMs ascending,
+    // with equal-timestamp arrivals inserted after existing ones to preserve
+    // seq order) so bursts of late out-of-order observations can never evict
+    // the newest sample or desynchronize `lastTimestampMs`.
+    if (!isOlderThanLatest) {
       track.samples[track.head] = sample;
       track.head = (track.head + 1) % this.trailCapacity;
       if (track.size < this.trailCapacity) {
         track.size += 1;
       }
-    }
-    if (!isOlderThanLatest) {
       track.lastTimestampMs = observation.timestampMs;
+    } else if (track.size < this.trailCapacity) {
+      let insertAt = track.size;
+      while (insertAt > 0) {
+        const prev = track.samples[insertAt - 1]!;
+        if (prev.timestampMs <= sample.timestampMs) break;
+        track.samples[insertAt] = prev;
+        insertAt -= 1;
+      }
+      track.samples[insertAt] = sample;
+      track.size += 1;
+      track.head = track.size % this.trailCapacity;
+    } else {
+      const start = track.head;
+      const oldest = track.samples[start];
+      if (!oldest || sample.timestampMs >= oldest.timestampMs) {
+        let pos = 1;
+        while (pos < track.size) {
+          const cur = track.samples[(start + pos) % this.trailCapacity]!;
+          if (cur.timestampMs > sample.timestampMs) break;
+          track.samples[(start + pos - 1) % this.trailCapacity] = cur;
+          pos += 1;
+        }
+        track.samples[(start + pos - 1) % this.trailCapacity] = sample;
+      }
     }
 
     const alerts: GeofenceAlertEvent[] = [];

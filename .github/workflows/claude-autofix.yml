@@ -389,7 +389,7 @@ jobs:
           claude_args: |
             --model claude-haiku-5-5
             --max-turns 120
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(.git/config),Edit(/${{ runner.temp }}/**),Edit(.git/**),Edit(~/.claude/**),Edit(~/.gitconfig),Edit(~/.config/git/**)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.gitconfig),Read(~/.bash_history),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.gitconfig),Grep(~/.bash_history),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.npmrc),Glob(~/.docker/**),Glob(~/.git-credentials),Glob(~/.gitconfig),Glob(~/.bash_history),Glob(~/.netrc),Glob(~/.pypirc),Glob(~/.ssh/**),Glob(~/.config/**),Glob(.git/**),Edit(//proc/**),Edit(//sys/**),Edit(/${{ runner.temp }}/**),Edit(~/.claude/**),Edit(~/.npmrc),Edit(~/.docker/**),Edit(~/.git-credentials),Edit(~/.gitconfig),Edit(~/.bash_history),Edit(~/.netrc),Edit(~/.pypirc),Edit(~/.ssh/**),Edit(~/.config/**),Edit(.git/**),Write(//proc/**),Write(//sys/**),Write(/${{ runner.temp }}/**),Write(~/.claude/**),Write(~/.npmrc),Write(~/.docker/**),Write(~/.git-credentials),Write(~/.gitconfig),Write(~/.bash_history),Write(~/.netrc),Write(~/.pypirc),Write(~/.ssh/**),Write(~/.config/**),Write(.git/**)"
             --allowedTools "Read,Grep,Glob,Edit,Write${{ github.event.pull_request.head.repo.full_name == github.repository && ',Bash(npm install --package-lock-only --ignore-scripts)' || '' }}"
 
       - name: Commit the merge
@@ -486,7 +486,7 @@ jobs:
           claude_args: |
             --model claude-haiku-5-5
             --max-turns 120
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(.git/config),Edit(/${{ runner.temp }}/**),Edit(.git/**),Edit(~/.claude/**),Edit(~/.gitconfig),Edit(~/.config/git/**)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.gitconfig),Read(~/.bash_history),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.gitconfig),Grep(~/.bash_history),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.npmrc),Glob(~/.docker/**),Glob(~/.git-credentials),Glob(~/.gitconfig),Glob(~/.bash_history),Glob(~/.netrc),Glob(~/.pypirc),Glob(~/.ssh/**),Glob(~/.config/**),Glob(.git/**),Edit(//proc/**),Edit(//sys/**),Edit(/${{ runner.temp }}/**),Edit(~/.claude/**),Edit(~/.npmrc),Edit(~/.docker/**),Edit(~/.git-credentials),Edit(~/.gitconfig),Edit(~/.bash_history),Edit(~/.netrc),Edit(~/.pypirc),Edit(~/.ssh/**),Edit(~/.config/**),Edit(.git/**),Write(//proc/**),Write(//sys/**),Write(/${{ runner.temp }}/**),Write(~/.claude/**),Write(~/.npmrc),Write(~/.docker/**),Write(~/.git-credentials),Write(~/.gitconfig),Write(~/.bash_history),Write(~/.netrc),Write(~/.pypirc),Write(~/.ssh/**),Write(~/.config/**),Write(.git/**)"
             --allowedTools "Read,Grep,Glob,Edit,Write${{ github.event.pull_request.head.repo.full_name == github.repository && ',Bash(npx eslint:*),Bash(npm run typecheck:fast),Bash(node --import tsx --test:*)' || '' }}"
 
       - name: Commit the fix
@@ -632,6 +632,11 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.merge.outputs.conflicts != '0' || steps.threads.outputs.count != '0'
+        env:
+          NODE_OPTIONS: ""
+          LD_PRELOAD: ""
+          LD_LIBRARY_PATH: ""
+          LD_AUDIT: ""
         with:
           name: autofix
           path: |

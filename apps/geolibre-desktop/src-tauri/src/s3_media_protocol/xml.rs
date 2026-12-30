@@ -94,6 +94,7 @@ pub(super) fn build_s3_xml_target_url(
         encode_s3_key_segments(key)
     };
 
+    let mut custom_prefix: Option<String> = None;
     let base_url = if let Some(ep) = trimmed_endpoint {
         let with_scheme = if ep.contains("://") {
             ep.to_string()
@@ -113,6 +114,9 @@ pub(super) fn build_s3_xml_target_url(
         }
         let host_header = format_host_header(&base)?;
         let prefix = base.path().trim_end_matches('/');
+        if !prefix.is_empty() {
+            custom_prefix = Some(prefix.to_string());
+        }
         if bucket.is_empty() {
             format!("{scheme}://{host_header}{prefix}/")
         } else {
@@ -167,6 +171,14 @@ pub(super) fn build_s3_xml_target_url(
     };
     let url = reqwest::Url::parse(&full_url)
         .map_err(|error| format!("Could not construct S3 request URL: {error}"))?;
+    if let Some(prefix) = custom_prefix.as_deref() {
+        let expected_prefix = format!("{prefix}/");
+        if !url.path().starts_with(&expected_prefix) {
+            return Err(
+                "Constructed S3 request URL escaped the custom endpoint path prefix.".to_string(),
+            );
+        }
+    }
     let host_header = format_host_header(&url)?;
     let canonical_uri = if url.path().is_empty() {
         "/".to_string()

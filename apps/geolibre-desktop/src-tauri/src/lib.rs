@@ -777,19 +777,23 @@ fn read_env_vars(names: Vec<String>) -> std::collections::HashMap<String, String
         .collect()
 }
 
+fn is_oauth_popup_window(label: &str, title: Option<&str>) -> bool {
+    if crate::project_launch::is_workspace_window_label(label) {
+        return false;
+    }
+    label.starts_with("oauthPopup")
+        || title.is_some_and(|title| {
+            title.contains("Earth Engine sign-in")
+                || title.contains("accounts.google.com")
+                || title.contains("Google")
+        })
+}
+
 #[tauri::command]
 fn close_oauth_popups(app: tauri::AppHandle) {
     for window in app.webview_windows().values() {
-        let is_oauth_popup = window.label().starts_with("oauthPopup")
-            || window
-                .title()
-                .map(|title| {
-                    title.contains("Earth Engine sign-in")
-                        || title.contains("accounts.google.com")
-                        || title.contains("Google")
-                })
-                .unwrap_or(false);
-        if is_oauth_popup {
+        let title = window.title().ok();
+        if is_oauth_popup_window(window.label(), title.as_deref()) {
             let _ = window.close();
         }
     }
@@ -859,4 +863,39 @@ pub(crate) fn create_oauth_popup_window(
     };
 
     tauri::webview::NewWindowResponse::Create { window }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_oauth_popup_window;
+
+    #[test]
+    fn close_oauth_popups_skips_workspace_windows() {
+        assert!(!is_oauth_popup_window(
+            "main",
+            Some("Google Earth Project - GeoLibre")
+        ));
+        assert!(!is_oauth_popup_window(
+            "workspace-1",
+            Some("Google Buildings - GeoLibre")
+        ));
+        assert!(!is_oauth_popup_window(
+            "workspace-42",
+            Some("Earth Engine sign-in notes")
+        ));
+        assert!(is_oauth_popup_window("oauthPopup0", None));
+        assert!(is_oauth_popup_window(
+            "oauthPopup3",
+            Some("Sign in - Google Accounts")
+        ));
+        assert!(is_oauth_popup_window(
+            "popup-child",
+            Some("Earth Engine sign-in")
+        ));
+        assert!(is_oauth_popup_window(
+            "popup-child",
+            Some("accounts.google.com")
+        ));
+        assert!(!is_oauth_popup_window("other-dialog", Some("Settings")));
+    }
 }

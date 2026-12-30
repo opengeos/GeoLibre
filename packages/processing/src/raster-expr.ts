@@ -528,9 +528,20 @@ export function compileRasterExpression(
         const value = args[0];
         const decimals = args[1]?.(0) ?? 0;
         if (decimals === 0) return (p) => roundHalfEven(value(p));
+        if (decimals > 308) return value;
+        if (decimals < -308) {
+          return (p) => {
+            const v = value(p);
+            return Number.isFinite(v) ? 0 : v;
+          };
+        }
         const factor = 10 ** Math.abs(decimals);
         return decimals > 0
-          ? (p) => roundHalfEven(value(p) * factor) / factor
+          ? (p) => {
+              const v = value(p);
+              const scaled = v * factor;
+              return Number.isFinite(scaled) ? roundHalfEven(scaled) / factor : v;
+            }
           : (p) => roundHalfEven(value(p) / factor) * factor;
       }
       default:

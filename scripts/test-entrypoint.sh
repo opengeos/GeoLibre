@@ -184,6 +184,26 @@ start full $(mount_policy "$PWD/$FIXTURES/good/full.json") \
 json_eq "$(fetch full /deployment.json)" "$FIXTURES/good/full.json" || fail "full: round trip"
 exec_container full curl -sI http://127.0.0.1/ | grep -i '^content-security-policy' | grep -qF ' wss://relay.example.com' \
   || fail "full: CSP lacks the collab origin from the file"
+sidecar_ready full
+docker exec -u geolibre "$RUN_ID-full" python -c '
+import os
+from pathlib import Path
+
+found = False
+for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+    if cmdline.parent.name == str(os.getpid()):
+        continue
+    if b"uvicorn" in cmdline.read_bytes():
+        found = True
+        env_keys = {
+            item.split("=", 1)[0]
+            for item in (cmdline.parent / "environ").read_bytes().decode("utf-8", "ignore").split("\0")
+            if "=" in item
+        }
+        assert "GEOLIBRE_AI_PROXY_TOKEN" not in env_keys, env_keys
+        assert "GEOLIBRE_AI_PROXY_URL" not in env_keys, env_keys
+assert found, "uvicorn process not found"
+' || fail "full: nginx-only AI proxy secrets leaked to uvicorn"
 ok "good fixtures round-trip"
 
 # 5. bad fixtures --------------------------------------------------------------
@@ -290,4 +310,24 @@ wms_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' 'htt
 exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF 'VITE_GEOLIBRE_BROKER_ROUTES' || fail "broker runtime config missing key"
 exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF '/broker/hdr-route' || fail "broker runtime config missing route"
 ! exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF 'secret-value' || fail "broker runtime config leaked secret"
+sidecar_ready broker
+docker exec -u geolibre "$RUN_ID-broker" python -c '
+import os
+from pathlib import Path
+
+found = False
+for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+    if cmdline.parent.name == str(os.getpid()):
+        continue
+    if b"uvicorn" in cmdline.read_bytes():
+        found = True
+        env_keys = {
+            item.split("=", 1)[0]
+            for item in (cmdline.parent / "environ").read_bytes().decode("utf-8", "ignore").split("\0")
+            if "=" in item
+        }
+        assert "GEOLIBRE_CREDENTIAL_BROKER" not in env_keys, env_keys
+        assert "TEST_BROKER_SECRET" not in env_keys, env_keys
+assert found, "uvicorn process not found"
+' || fail "broker: nginx-only broker secrets leaked to uvicorn"
 ok "credential broker nginx config validates and enforces guards"

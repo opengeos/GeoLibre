@@ -9,6 +9,25 @@ import type { Feature } from "geojson";
 // property is already named `geom`, a non-colliding fallback is chosen.
 const DEFAULT_GEOMETRY_COLUMN = "geom";
 
+/** PostgreSQL NAMEDATALEN - 1 byte limit for identifiers in UTF-8. */
+export const POSTGRES_MAX_IDENTIFIER_BYTES = 63;
+
+const UTF8_ENCODER = new TextEncoder();
+
+/** Truncate a string to at most `maxBytes` UTF-8 bytes without splitting code points. */
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (UTF8_ENCODER.encode(value).length <= maxBytes) return value;
+  let out = "";
+  let bytes = 0;
+  for (const ch of value) {
+    const chBytes = UTF8_ENCODER.encode(ch).length;
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 /** Quote a Postgres identifier (double quotes, doubling embedded quotes). */
 export function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -61,6 +80,7 @@ export function inferPropertyColumns(features: Feature[]): PgColumn[] {
     const properties = feature.properties;
     if (!properties) continue;
     for (const [key, value] of Object.entries(properties)) {
+      if (key.length === 0) continue;
       let bucket = valuesByKey.get(key);
       if (!bucket) {
         bucket = [];
@@ -95,7 +115,9 @@ export function pickGeometryColumnName(propertyNames: Iterable<string>): string 
 
 /**
  * Build the `CREATE TABLE` statement for a registered layer: one column per
- * inferred property plus a `geometry(Geometry, 4326)` geometry column.
+ * inferred property plus a `geometry` column. Using unconstrained `geometry`
+ * accepts both 2D and 3D/4D coordinates (while `buildInsertChunk` tags every
+ * inserted geometry with SRID 4326 via `ST_SetSRID`).
  *
  * @param qualifiedTable Schema-qualified, already-quoted table name.
  * @param columns Inferred property columns.
@@ -107,8 +129,9 @@ export function buildCreateTableStatement(
   columns: PgColumn[],
   geometryColumn: string,
 ): string {
-  const columnDefs = columns.map((column) => `${quoteIdentifier(column.name)} ${column.type}`);
-  columnDefs.push(`${quoteIdentifier(geometryColumn)} geometry(Geometry, 4326)`);
+  const validColumns = columns.filter((column) => column.name.length > 0);
+  const columnDefs = validColumns.map((column) => `${quoteIdentifier(column.name)} ${column.type}`);
+  columnDefs.push(`${quoteIdentifier(geometryColumn)} geometry`);
   return `CREATE TABLE ${qualifiedTable} (${columnDefs.join(", ")})`;
 }
 
@@ -142,8 +165,9 @@ export function buildInsertChunk(
   geometryColumn: string,
   features: Feature[],
 ): { text: string; params: unknown[] } {
+  const validColumns = columns.filter((column) => column.name.length > 0);
   const columnList = [
-    ...columns.map((column) => quoteIdentifier(column.name)),
+    ...validColumns.map((column) => quoteIdentifier(column.name)),
     quoteIdentifier(geometryColumn),
   ].join(", ");
   const params: unknown[] = [];
@@ -151,7 +175,7 @@ export function buildInsertChunk(
   for (const feature of features) {
     const placeholders: string[] = [];
     const properties = feature.properties ?? {};
-    for (const column of columns) {
+    for (const column of validColumns) {
       params.push(toBindValue(properties[column.name], column.type));
       placeholders.push(`$${params.length}`);
     }
@@ -163,4 +187,117 @@ export function buildInsertChunk(
     text: `INSERT INTO ${qualifiedTable} (${columnList}) VALUES ${rows.join(", ")}`,
     params,
   };
+}
+
+/** Options controlling how {@link buildGeometryProjectionQuery} wraps a statement. */
+export interface GeometryProjectionOptions {
+  /** Alias for the subquery wrapping the user's statement. */
+  subqueryAlias?: string;
+  /** Reserved column name used to carry `ST_AsGeoJSON` output. */
+  hiddenGeometryColumn: string;
+  /**
+   * Wrap duplicate-column statements in `SELECT * FROM (<stmt>) AS inner` before
+   * applying positional column aliases `AS sub("c0", "c1", ...)`. Required for
+   * DataFusion/Sedona, where `AS sub("c0", ...)` directly over a join with
+   * duplicate column names fails with an ambiguous-field schema error.
+   */
+  disambiguateInnerSubquery?: boolean;
+  /**
+   * Maximum UTF-8 byte length for emitted output aliases (set to
+   * {@link POSTGRES_MAX_IDENTIFIER_BYTES} for PostgreSQL so deduplicated
+   * suffixes cannot be silently truncated back into a collision).
+   */
+  maxIdentifierBytes?: number;
+}
+
+/** Wrapped SQL query and deduplicated output metadata for a geometry result. */
+export interface GeometryProjectionQuery {
+  sql: string;
+  /** Deduplicated output column names, excluding the hidden GeoJSON column. */
+  columns: string[];
+  /** Deduplicated output name of the primary geometry column. */
+  geometryColumn: string;
+}
+
+/**
+ * Wrap a user SQL statement so its primary geometry column is projected as WKT
+ * text for the results grid alongside a hidden `ST_AsGeoJSON` column for layer
+ * creation and export.
+ *
+ * Positional column aliases (`"c0"`, `"c1"`, ...) in the subquery header keep
+ * JOIN queries with duplicate column names unambiguous in both PostgreSQL and
+ * DataFusion, and duplicate display names receive `_2`, `_3`, ... suffixes so
+ * result rows never overwrite earlier columns.
+ */
+export function buildGeometryProjectionQuery(
+  statement: string,
+  columnNames: readonly string[],
+  geometryColumnIndex: number,
+  options: GeometryProjectionOptions,
+): GeometryProjectionQuery {
+  const subqueryAlias = options.subqueryAlias ?? "__geolibre_sql_subquery";
+  const sub = quoteIdentifier(subqueryAlias);
+  const hiddenId = quoteIdentifier(options.hiddenGeometryColumn);
+  const maxBytes = options.maxIdentifierBytes;
+  const fitIdentifier = (value: string): string =>
+    maxBytes !== undefined ? truncateUtf8Bytes(value, maxBytes) : value;
+  const positionalAliases = columnNames.map((_, index) => quoteIdentifier(`c${index}`));
+  const reserved = new Set<string>(
+    columnNames
+      .filter((name) => name.length > 0 && name !== options.hiddenGeometryColumn)
+      .map(fitIdentifier),
+  );
+  const used = new Set<string>([options.hiddenGeometryColumn]);
+  const columns: string[] = [];
+  const projection: string[] = [];
+  let geometryColumn = DEFAULT_GEOMETRY_COLUMN;
+
+  for (let index = 0; index < columnNames.length; index += 1) {
+    const rawName = columnNames[index];
+    const isGeometry = index === geometryColumnIndex;
+    if (!isGeometry && rawName === options.hiddenGeometryColumn) continue;
+
+    const rawBase =
+      rawName.length === 0 || rawName === options.hiddenGeometryColumn
+        ? isGeometry
+          ? DEFAULT_GEOMETRY_COLUMN
+          : "col"
+        : rawName;
+    const base = fitIdentifier(rawBase);
+    let displayName = base;
+    if (used.has(displayName)) {
+      let suffix = 2;
+      for (;;) {
+        const suffixText = `_${suffix}`;
+        const prefix =
+          maxBytes !== undefined
+            ? truncateUtf8Bytes(base, Math.max(0, maxBytes - suffixText.length))
+            : base;
+        const candidate = `${prefix}${suffixText}`;
+        if (!used.has(candidate) && !reserved.has(candidate)) {
+          displayName = candidate;
+          break;
+        }
+        suffix += 1;
+      }
+    }
+    used.add(displayName);
+    columns.push(displayName);
+    if (isGeometry) geometryColumn = displayName;
+
+    const posId = positionalAliases[index];
+    const outId = quoteIdentifier(displayName);
+    projection.push(
+      isGeometry ? `ST_AsText(${sub}.${posId}) AS ${outId}` : `${sub}.${posId} AS ${outId}`,
+    );
+  }
+
+  projection.push(`ST_AsGeoJSON(${sub}.${positionalAliases[geometryColumnIndex]}) AS ${hiddenId}`);
+  const hasDuplicates = new Set(columnNames).size < columnNames.length;
+  const fromSource =
+    options.disambiguateInnerSubquery && hasDuplicates
+      ? `(SELECT * FROM (${statement}) AS ${quoteIdentifier(`${subqueryAlias}_inner`)})`
+      : `(${statement})`;
+  const sql = `SELECT ${projection.join(", ")} FROM ${fromSource} AS ${sub}(${positionalAliases.join(", ")})`;
+  return { sql, columns, geometryColumn };
 }

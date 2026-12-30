@@ -196,27 +196,22 @@ pub(super) fn read_nonempty_trimmed(
             path.display()
         ));
     }
-    let meta = std::fs::metadata(&canonical).map_err(|err| {
-        format!(
-            "Could not stat shapefile .prj sidecar \"{}\": {err}",
-            path.display()
-        )
-    })?;
-    if !meta.is_file() || meta.len() > MAX_PRJ_SIDECAR_BYTES {
-        return Err(format!(
-            "Refusing to read shapefile .prj sidecar \"{}\": not a bounded regular file (specify override_source_crs to bypass)",
-            path.display()
-        ));
-    }
     // Decode lossily rather than with `read_to_string` so a `.prj` carrying a
     // stray non-UTF-8 byte still yields its WKT instead of silently reverting to
     // the pre-fix "no reprojection" behavior.
-    let bytes = std::fs::read(&canonical).map_err(|err| {
-        format!(
-            "Could not read shapefile .prj sidecar \"{}\": {err}",
-            path.display()
-        )
-    })?;
+    let bytes = crate::fs_util::read_file_bounded(&canonical, MAX_PRJ_SIDECAR_BYTES).map_err(
+        |err| match err {
+            crate::app_error::AppError::InvalidInput(_)
+            | crate::app_error::AppError::FileTooLarge { .. } => format!(
+                "Refusing to read shapefile .prj sidecar \"{}\": not a bounded regular file (specify override_source_crs to bypass)",
+                path.display()
+            ),
+            other => format!(
+                "Could not read shapefile .prj sidecar \"{}\": {other}",
+                path.display()
+            ),
+        },
+    )?;
     let trimmed = String::from_utf8_lossy(&bytes).trim().to_string();
     if trimmed.is_empty() {
         Ok(None)

@@ -522,3 +522,24 @@ it("keeps the earliest exact linear variogram fit when residuals are near zero",
   });
   assert.match(result.messages.join("\n"), /range=1\.95,/);
 });
+
+it("rejects non-finite and non-positive IDW power values", async () => {
+  const points = {
+    type: "FeatureCollection",
+    features: [
+      [0, 0, 1],
+      [1, 0, 2],
+      [0, 1, 3],
+    ].map(([x, y, z]) => ({
+      type: "Feature",
+      properties: { z },
+      geometry: { type: "Point", coordinates: [x, y] },
+    })),
+  };
+  for (const power of [Infinity, -Infinity, Number.NaN, 0, -2]) {
+    await assert.rejects(
+      interpolatePoints(points, { method: "idw", field: "z", resolution: 0.5, power }),
+      /IDW power must be finite and > 0/,
+    );
+  }
+});

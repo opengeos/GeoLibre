@@ -398,21 +398,28 @@ export class RelayDoc {
       return { status: "error", code: "too-large", message: tooLargeMessage() };
     }
 
+    try {
+      Y.decodeUpdate(update);
+    } catch {
+      return { status: "error", code: "resync", message: "Update could not be read; resyncing." };
+    }
+
     const origin: ClientOrigin = { clientId };
     const doc = this.project.doc;
     const guard = !context.isHost && context.lockedLayerIds.length > 0;
-    let undo: Y.UndoManager | null = null;
+    const undo = new Y.UndoManager(
+      [this.project.fields, this.project.layers, this.project.layerOrder],
+      { trackedOrigins: new Set([origin]), captureTimeout: 0 },
+    );
+    const deletedSets: Y.Transaction["deleteSet"][] = [];
     let touched = new Set<string>();
     const watch = (transaction: Y.Transaction) => {
-      if (transaction.origin === origin) touched = touchedLayers(transaction, this.project.layers);
+      if (transaction.deleteSet.clients.size > 0) deletedSets.push(transaction.deleteSet);
+      if (guard && transaction.origin === origin) {
+        touched = touchedLayers(transaction, this.project.layers);
+      }
     };
-    if (guard) {
-      undo = new Y.UndoManager(
-        [this.project.fields, this.project.layers, this.project.layerOrder],
-        { trackedOrigins: new Set([origin]), captureTimeout: 0 },
-      );
-      doc.on("afterTransaction", watch);
-    }
+    doc.on("afterTransaction", watch);
     // Fields only the relay writes (the comment list, which comment-mutation
     // validates and rate-limits): a client update may not change them.
     // The host's first write into an empty session (its seed) may carry them.
@@ -428,16 +435,14 @@ export class RelayDoc {
     this.bufferedUpdates = buffered;
     let result: DocReceiveResult;
     let hadRelayAdjustment = false;
+    let unreadable = false;
     try {
-      let unreadable = false;
       try {
         Y.applyUpdate(doc, update, origin);
       } catch {
-        // Yjs may have integrated part of the update before decoding failed;
-        // the lock check below still reverts whatever reached a locked layer.
+        // Yjs may have integrated part of the update before failing; revert
+        // any partial writes below and request a resync.
         unreadable = true;
-      } finally {
-        if (guard) doc.off("afterTransaction", watch);
       }
       // Structs whose dependencies never arrived are held by Yjs outside the
       // document (and outside `byteSize`). A client syncs against our state, so
@@ -451,21 +456,19 @@ export class RelayDoc {
       result = unreadable
         ? { status: "error", code: "resync", message: "Update could not be read; resyncing." }
         : { status: "applied" };
-      if (undo) {
-        try {
-          const locked = context.lockedLayerIds.find((id) => touched.has(id));
-          if (locked) {
-            undo.undo();
-            hadRelayAdjustment = true;
-            const layer = this.project.layers.get(locked);
-            const name = layer instanceof Y.Map ? layer.get("name") : undefined;
-            result = { status: "reverted", layerName: typeof name === "string" ? name : locked };
-          }
-        } finally {
-          // clear() releases the deleted content the manager kept for undo, so
-          // it can be garbage collected; destroy() alone only detaches it.
-          undo.clear();
-          undo.destroy();
+      if (unreadable) {
+        while (undo.undoStack.length > 0) {
+          undo.undo();
+          hadRelayAdjustment = true;
+        }
+      } else if (guard) {
+        const locked = context.lockedLayerIds.find((id) => touched.has(id));
+        if (locked) {
+          undo.undo();
+          hadRelayAdjustment = true;
+          const layer = this.project.layers.get(locked);
+          const name = layer instanceof Y.Map ? layer.get("name") : undefined;
+          result = { status: "reverted", layerName: typeof name === "string" ? name : locked };
         }
       }
       const tampered = protectedBefore.filter(([key, rawBefore, snapBefore]) => {
@@ -485,6 +488,16 @@ export class RelayDoc {
         }, RELAY_DOC_ORIGIN);
       }
     } finally {
+      doc.off("afterTransaction", watch);
+      // clear() releases the deleted content the manager kept for undo, so
+      // it can be garbage collected; destroy() alone only detaches it.
+      undo.clear();
+      undo.destroy();
+      // UndoManager marks deleted items `keep = true` during afterTransaction,
+      // which skips Yjs's automatic GC pass; run tryGc now that undo is cleared.
+      if (doc.gc) {
+        for (const ds of deletedSets) Y.tryGc(ds, doc.store, doc.gcFilter);
+      }
       this.bufferedUpdates = null;
     }
     if (buffered.length > 0) {
@@ -492,7 +505,7 @@ export class RelayDoc {
         buffered.length === 1
           ? buffered[0].update
           : Y.mergeUpdates(buffered.map((entry) => entry.update));
-      const emitOrigin = hadRelayAdjustment ? RELAY_DOC_ORIGIN : buffered[0].origin;
+      const emitOrigin = hadRelayAdjustment || unreadable ? RELAY_DOC_ORIGIN : buffered[0].origin;
       this.commitUpdate(merged, emitOrigin);
     }
     this.maybeCompact();

@@ -25,11 +25,49 @@ Configuration:
   that project even if it is larger; later growth is then refused
 - `COLLAB_IDLE_TTL_MS` — time after the last participant disconnects before the
   session and its persisted data are deleted (default two hours)
+- `ALLOWED_ORIGINS`: comma-separated list of allowed `Origin`/`Referer` values
+  for `POST /sessions` (or `*` for any origin). When unset, defaults to
+  GeoLibre's hosted origins (`geolibre.app`, `web.geolibre.app`,
+  `viewer.geolibre.app`, `studio.geolibre.app`, `collab.geolibre.app`),
+  `https://<subdomain>.geolibre-preview.pages.dev`, `localhost` / `127.0.0.1` /
+  `*.localhost`, and `tauri://localhost` (requests with no `Origin`/`Referer`
+  header are also allowed). Set this to your self-hosted app origin(s) so
+  browser session creation does not return `403`.
+- `TRUST_PROXY`: set to `true` or `1` when the relay runs behind a reverse
+  proxy that overwrites or appends `X-Forwarded-For`, so `POST /sessions` rate
+  limiting extracts the client IP from that header instead of the socket address
+  (default `false`). Enable it only when clients cannot reach the relay
+  directly; otherwise a direct client can supply arbitrary `X-Forwarded-For`
+  values and bypass the per-IP rate limit.
+- `TRUST_PROXY_HOPS`: number of trusted reverse-proxy hops in front of the
+  relay when `TRUST_PROXY` is enabled (default `1`, minimum `1`). The client IP
+  is read that many entries from the right of `X-Forwarded-For`, falling back
+  to the socket address if fewer entries are present.
+- `COLLAB_IDENTITY_SECRET`: HMAC-SHA256 secret shared with your deployment's
+  identity issuer to verify `identityToken` on WebSocket join (default unset).
+  When unset, `identityToken` is ignored, every joiner is anonymous, `GET /health`
+  reports `identitySupported: false`, and `requireIdentity: true` is rejected.
 
-Endpoints are `POST /sessions`, `GET /sessions/:id/ws`, `GET /health`, and the
-host-only `GET`/`DELETE /sessions/:id/log` (download or clear the bounded
-session log; send `Authorization: Bearer <hostToken>`), the same set the
-Worker serves.
+Endpoints (the same set the hosted Worker serves):
+
+- `GET /health` (also `GET /`): liveness check returning `{ ok: true, service: "geolibre-collab", identitySupported }`.
+- `POST /sessions`: create a session (subject to `ALLOWED_ORIGINS` and per-IP rate limiting).
+- `GET /sessions/:id/ws`: WebSocket upgrade endpoint for joining a session.
+- `GET /sessions/:id/log` and `DELETE /sessions/:id/log`: host-only; download
+  or clear the bounded session log (`Authorization: Bearer <hostToken>`).
+- `GET /sessions/:id/snapshot`: host-only (`Authorization: Bearer <hostToken>`,
+  returning `401` if no bearer token is supplied and `403` on an invalid token
+  or unknown session); returns the current CRDT document snapshot as JSON by
+  default, or `application/octet-stream` (with `X-Collab-Rev`,
+  `X-Collab-State-Vector`, and `X-Collab-Y-Snapshot` headers) when
+  `?format=binary` or `Accept: application/octet-stream` is sent. Pass
+  `?checkpoint=1` or `?compact=1` to compact the stored CRDT log first.
+- `GET /sessions/:id/stats`: host-only (`Authorization: Bearer <hostToken>`,
+  returning `401` if missing and `403` on an invalid token or unknown session);
+  returns secret-free session telemetry JSON (mode, revision, active peer
+  counts, document storage and checkpoint stats, locked layer count, chat
+  count, timestamps, and idle expiry).
+
 Persist the directory containing `COLLAB_DB_PATH`, and terminate TLS at the
 ingress so browsers can connect with `wss://`.
 

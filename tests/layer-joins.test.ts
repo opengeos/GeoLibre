@@ -176,6 +176,32 @@ describe("applyLayerJoins", () => {
     assert.equal(features[2].properties?.toString, null);
   });
 
+  it("defines __proto__ as an own property without mutating the properties prototype", () => {
+    const joinRow = JSON.parse('{"state_name":"Alabama","__proto__":{"polluted":true}}') as Record<
+      string,
+      unknown
+    >;
+    const { features, joins } = applyLayerJoins(states().features, [join()], () =>
+      collection([tableFeature(joinRow)]),
+    );
+    const props = features[0].properties!;
+    assert.equal(Object.getPrototypeOf(props), Object.prototype);
+    assert.equal("polluted" in props, false);
+    assert.equal(Object.hasOwn(props, "__proto__"), true);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(props, "__proto__")?.value, {
+      polluted: true,
+    });
+    assert.equal(Object.hasOwn(features[1].properties!, "__proto__"), true);
+    assert.equal(
+      Object.getOwnPropertyDescriptor(features[1].properties!, "__proto__")?.value,
+      null,
+    );
+
+    const stripped = stripJoinFields(features, joins);
+    assert.equal(Object.hasOwn(stripped[0].properties!, "__proto__"), false);
+    assert.equal(Object.getPrototypeOf(stripped[0].properties), Object.prototype);
+  });
+
   it("keeps the first matching join row when keys repeat", () => {
     const { features } = applyLayerJoins(states().features, [join()], (id) =>
       id === "census"
@@ -233,6 +259,12 @@ describe("stripJoinFields", () => {
   it("returns the same feature references when nothing is tracked", () => {
     const input = states().features;
     assert.equal(stripJoinFields(input, [join()])[0], input[0]);
+  });
+
+  it("ignores inherited Object.prototype keys when checking tracked fields", () => {
+    const input = states().features;
+    const stripped = stripJoinFields(input, [join({ addedFields: ["toString", "constructor"] })]);
+    assert.equal(stripped[0], input[0]);
   });
 });
 

@@ -44,8 +44,13 @@ use super::plugin_http::redirect_target_allowed;
 const READ_TIMEOUT_SECS: u64 = 60;
 /// Progress is reported at most once per this many bytes.
 const PROGRESS_STEP_BYTES: u64 = 1024 * 1024;
-/// Maximum automatic HTTP Range resume attempts after a mid-stream interruption.
+/// Maximum consecutive HTTP Range resume attempts without forward progress.
 const MAX_RESUME_ATTEMPTS: usize = 3;
+/// Hard ceiling on total HTTP Range resume attempts across a single transfer,
+/// even when each resumed response makes forward progress. This intentionally
+/// trades off unbounded retries on severely flapping links in order to cap
+/// pathological 1-byte-per-206 drip loops cleanly.
+const MAX_TOTAL_RESUME_ATTEMPTS: usize = 64;
 /// Base backoff between HTTP Range resume attempts (doubled per attempt).
 const RESUME_BASE_BACKOFF_MS: u64 = 500;
 const MAX_FILE_NAME_CHARS: usize = 120;
@@ -621,6 +626,7 @@ async fn transfer_with_client_and_progress(
     let mut received: u64 = 0;
     let mut reported: u64 = 0;
     let mut resume_attempts: usize = 0;
+    let mut total_resume_attempts: usize = 0;
     let mut is_resumed_partial = false;
     let mut expected_response_bytes: Option<u64> = None;
     on_progress(RemoteDownloadProgress { received, total });
@@ -686,9 +692,16 @@ async fn transfer_with_client_and_progress(
             read_error.is_none() && (short_partial_body || total.is_some_and(|t| received < t));
         let can_retry = (read_error.is_some() || premature_eof)
             && received > 0
-            && resume_attempts < MAX_RESUME_ATTEMPTS;
+            && resume_attempts < MAX_RESUME_ATTEMPTS
+            && total_resume_attempts < MAX_TOTAL_RESUME_ATTEMPTS;
         if !can_retry {
-            if short_partial_body && read_error.is_none() {
+            if (read_error.is_some() || premature_eof)
+                && received > 0
+                && total_resume_attempts >= MAX_TOTAL_RESUME_ATTEMPTS
+                && read_error.is_none()
+            {
+                read_error = Some("The download was interrupted too many times to resume.".into());
+            } else if short_partial_body && read_error.is_none() {
                 read_error = Some("The resumed download ended before the declared range.".into());
             }
             break 'transfer;
@@ -698,11 +711,18 @@ async fn transfer_with_client_and_progress(
         // a strong validator confirming the same effective representation and
         // byte ranges are supported; otherwise restart cleanly from byte 0.
         loop {
-            if resume_attempts >= MAX_RESUME_ATTEMPTS {
+            if resume_attempts >= MAX_RESUME_ATTEMPTS
+                || total_resume_attempts >= MAX_TOTAL_RESUME_ATTEMPTS
+            {
+                if total_resume_attempts >= MAX_TOTAL_RESUME_ATTEMPTS && read_error.is_none() {
+                    read_error =
+                        Some("The download was interrupted too many times to resume.".into());
+                }
                 break 'transfer;
             }
             let shift = (resume_attempts as u32).min(4);
             resume_attempts += 1;
+            total_resume_attempts += 1;
             let delay = base_backoff.saturating_mul(1u32 << shift);
             if !delay.is_zero() {
                 let waited = {
@@ -1377,14 +1397,12 @@ pub(crate) async fn take_cached_download(
 }
 
 fn read_and_remove_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(path).map_err(|error| format!("Could not read the download: {error}"));
-    let result = match meta {
-        Ok(m) if m.len() > max_bytes => Err(format!(
-            "Cached download exceeds the {max_bytes}-byte IPC size limit."
-        )),
-        Ok(_) => fs::read(path).map_err(|error| format!("Could not read the download: {error}")),
-        Err(err) => Err(err),
-    };
+    let result = crate::fs_util::read_file_bounded(path, max_bytes).map_err(|error| match error {
+        crate::app_error::AppError::FileTooLarge { max_bytes } => {
+            format!("Cached download exceeds the {max_bytes}-byte IPC size limit.")
+        }
+        other => format!("Could not read the download: {other}"),
+    });
     let _ = fs::remove_file(path);
     result
 }
@@ -2124,5 +2142,94 @@ mod tests {
         assert!(err4.contains("total file size"), "unexpected error: {err4}");
         assert!(!dest4.exists());
         server4.join().unwrap();
+    }
+
+    #[test]
+    fn transfer_enforces_total_resume_attempt_ceiling() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let total_bytes: usize = 80;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_bg = Arc::clone(&requests);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+
+        let server = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        let _ = reader.read_line(&mut line);
+                        loop {
+                            let mut h = String::new();
+                            if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                                break;
+                            }
+                        }
+                        let idx = requests_bg.fetch_add(1, Ordering::SeqCst);
+                        if idx == 0 {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {total_bytes}\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\na"
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else if idx < total_bytes {
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {idx}-{}/{total_bytes}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\na",
+                                total_bytes - 1
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let dir = crate::test_support::ScratchDir::new("remote-download-resume-ceiling");
+        let dest = dir.path().join("drip.bin");
+        let url = Url::parse(&format!("http://{addr}/drip.bin")).unwrap();
+
+        let result = tauri::async_runtime::block_on(transfer_with_client_and_progress(
+            client,
+            url,
+            HeaderMap::new(),
+            dest.clone(),
+            false,
+            None,
+            |_| {},
+            Duration::from_millis(0),
+        ));
+
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+
+        assert!(
+            result.is_err(),
+            "1-byte-per-206 loop must terminate with an error instead of resuming indefinitely"
+        );
+        assert!(
+            requests.load(Ordering::SeqCst) <= 65,
+            "total HTTP requests ({}) exceeded the resume ceiling",
+            requests.load(Ordering::SeqCst)
+        );
+        assert!(!dest.exists());
     }
 }
