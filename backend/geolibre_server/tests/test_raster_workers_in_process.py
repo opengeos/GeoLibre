@@ -2629,6 +2629,7 @@ def test_interpolate_and_clip_mask_parse_crs_from_user_input_not_trailing_digits
         for ssrf_crs in (
             f"http://127.0.0.1:{port}/crs",
             f"/vsicurl/http://127.0.0.1:{port}/crs",
+            f"epsg://127.0.0.1:{port}",
         ):
             pts_ssrf = _write_geojson(
                 tmp_path / "pts_ssrf.geojson",

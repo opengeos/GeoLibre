@@ -17,7 +17,9 @@ _WKT_HEAD_RE = re.compile(
     r"DERIVEDPROJCRS|GEODETICCRS|GEOGRAPHICCRS|PROJECTEDCRS|"
     r"VERTICALCRS|ENGINEERINGCRS|PARAMETRICCRS|TIMECRS)\s*\["
 )
-_LEGACY_EPSG_RE = re.compile(r"^(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[^:]*:)?(\d+)$", re.IGNORECASE)
+_LEGACY_EPSG_RE = re.compile(
+    r"^(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[A-Za-z0-9_.-]*:)?(\d+)$", re.IGNORECASE
+)
 _UNSAFE_PROJ_REF_RE = re.compile(r"(?:://|/vsi|\+(?:nadgrids|geoidgrids|init)\s*=)", re.IGNORECASE)
 
 

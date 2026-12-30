@@ -263,7 +263,9 @@ def main() -> None:
         # the whole set into a temp directory first so a mid-write failure leaves
         # nothing behind in the user's directory (the outer cleanup only unlinks
         # output_path, not the sidecars). Stage inside out_dir for bare .shp outputs
-        # so moving sidecars stays on the same filesystem and uses atomic os.replace.
+        # so moving sidecars stays on the same filesystem and uses atomic os.replace;
+        # normal exits clean it in finally (a hard kill can leave a hidden dir, which
+        # is not swept automatically to avoid racing concurrent conversions).
         out_dir = os.path.dirname(os.path.abspath(output_path))
         stage_dir = out_dir if (not zip_shapefile and os.path.isdir(out_dir)) else None
         tmp_dir = tempfile.mkdtemp(prefix=".geolibre-shapefile-", dir=stage_dir)
