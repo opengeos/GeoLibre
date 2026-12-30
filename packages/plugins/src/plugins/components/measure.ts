@@ -508,6 +508,8 @@ export function teardownMeasureControl(app: GeoLibreAppAPI): void {
   ++measureRequest;
   removeMeasureControl(app);
   measureUnits = defaultMeasureUnits();
+  // Like the units, the method is the closed panel's default again.
+  setMeasureMethod("geodesic");
   lastPlanarGrid = null;
   setMeasurePanelVisible(false);
 }

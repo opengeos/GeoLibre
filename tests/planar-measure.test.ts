@@ -24,6 +24,8 @@ import {
   getMeasureMethod,
   measureCalculatorFor,
   setMeasureMethod,
+  subscribeMeasureMethod,
+  teardownMeasureControl,
 } from "../packages/plugins/src/plugins/components/measure";
 
 const earth = getEllipsoid("earth");
@@ -260,5 +262,18 @@ describe("planar measurement", () => {
     assert.equal("circleArea" in geodesic, false);
     const planar = measureCalculatorFor("planar", earth);
     assert.equal(typeof planar.circleArea, "function");
+  });
+
+  it("closing the panel returns the method to geodesic, like the units", () => {
+    setMeasureMethod("planar");
+    let notified = 0;
+    const unsubscribe = subscribeMeasureMethod(() => {
+      notified += 1;
+    });
+    const app = { removeMapControl: () => true, getMap: () => null };
+    teardownMeasureControl(app as never);
+    unsubscribe();
+    assert.equal(getMeasureMethod(), "geodesic");
+    assert.equal(notified, 1);
   });
 });
