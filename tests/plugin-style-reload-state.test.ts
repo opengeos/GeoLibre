@@ -98,7 +98,8 @@ describe("a basemap change leaves what a plugin is doing alone", () => {
     maplibreTimeSliderPlugin.activate(app);
     const control = getActiveTimeSliderControl()!;
     control.setRange(new Date("2020-01-01"), new Date("2024-01-01"), undefined, "year");
-    const window = { startMs: Date.UTC(2021, 0, 1), endMs: Date.UTC(2022, 0, 1) };
+    control.goTo(new Date("2022-01-01"));
+    const window = { startMs: Date.UTC(2022, 0, 1), endMs: Date.UTC(2023, 0, 1) };
     __setActiveTimeWindowForTests(control, window);
     control.play();
     const before = control.getConfig();
@@ -113,7 +114,9 @@ describe("a basemap change leaves what a plugin is doing alone", () => {
     assert.equal(applied, 1, "the sources are added to the new style");
     assert.deepEqual(__getActiveTimeWindowForTests(), window);
     assert.equal(control.getState().isPlaying, true);
+    // Among them the range, and the date it plays on from.
     assert.deepEqual(control.getConfig(), before);
+    assert.equal(before.currentDate, "2022-01-01T00:00:00.000Z");
 
     maplibreTimeSliderPlugin.applyProjectState?.(app, maplibreTimeSliderPlugin.getProjectState?.());
     assert.equal(__getActiveTimeWindowForTests(), null);
