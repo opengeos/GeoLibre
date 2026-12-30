@@ -189,10 +189,7 @@ export async function readLocalVectorFeatures(
   layers: Pick<GeoLibreLayer, "id" | "name" | "metadata">[],
   sourceLayer = "",
 ): Promise<Map<string, FeatureCollection> | null> {
-  const result = await matchLocalVectorFeatures(path, layers, sourceLayer);
-  if (!result) return null;
-  warnAboutGuesses(result.guessed, path);
-  return result.features;
+  return (await matchLocalVectorFeatures(path, layers, sourceLayer))?.features ?? null;
 }
 
 /** {@link readLocalVectorFeatures}, with the layers that no entry clearly matched. */

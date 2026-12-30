@@ -14,7 +14,7 @@ import { act, useAppStore } from "./helpers/dom";
 
 const { useLayerImport } =
   await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useLayerImport");
-const { restoreLocalFileLayers } =
+const { readLocalVectorFeatures, restoreLocalFileLayers } =
   await import("../apps/geolibre-desktop/src/lib/restore-local-layers");
 const { clearNotifications, useNotificationStore } =
   await import("../apps/geolibre-desktop/src/lib/notify");
@@ -271,6 +271,14 @@ describe("a layer of a multi-layer file", () => {
     await assert.rejects(reloadLocalFileLayer(folderLayer, i18next.t), /Could not match "Wells"/);
     const { geojson } = await reloadLocalFileLayer(loose, i18next.t);
     assert.equal(geojson.features.length, 1);
+  });
+
+  it("does not say that a file changed when it is read for an import", async () => {
+    clearNotifications();
+    const layer = { id: "roads", name: "Roads", metadata: {} };
+    const features = await readLocalVectorFeatures("/data/hike.gpx", [layer]);
+    assert.ok(features?.get("roads"));
+    assert.deepEqual(useNotificationStore.getState().notifications, []);
   });
 
   it("does not warn about a layer that was removed while its file was read", async () => {
