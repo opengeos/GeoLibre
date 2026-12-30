@@ -454,6 +454,8 @@ export const maplibreGeoEditorPlugin: GeoLibrePlugin = {
     if (!geoEditorControl) return;
     app.removeMapControl(geoEditorControl);
     geoEditorControl = null;
+    // The last report must not outlive the editor, or its toast would.
+    refreshGeometryValidity();
     void geomanInstance?.destroy({ removeSources: true });
     geomanInstance = null;
   },
