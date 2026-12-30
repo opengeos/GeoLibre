@@ -75,13 +75,16 @@ describe("atomic project write", () => {
     assert.match(warnings[0], /unavailable/);
   });
 
-  it("falls back with a warning when the guard refuses, but propagates I/O errors", async () => {
+  it("propagates a guard refusal and I/O errors without a second, plain write", async () => {
     const refused = fakeIo(async () => {
       throw 'Refusing to write "/data/p.geolibre": resolves to a network path';
     });
-    assert.equal(await writeProjectTextFile("/data/p.geolibre", PROJECT, refused.io), "direct");
-    assert.equal(refused.written.length, 1);
-    assert.match(refused.warnings[0], /refused/);
+    await assert.rejects(
+      writeProjectTextFile("/data/p.geolibre", PROJECT, refused.io),
+      /Refusing to write/,
+    );
+    assert.equal(refused.written.length, 0, "the guard's decision is not undone by a plain write");
+    assert.equal(refused.warnings.length, 0);
 
     const failed = fakeIo(async () => {
       throw new Error("Could not save project: No space left on device (os error 28)");

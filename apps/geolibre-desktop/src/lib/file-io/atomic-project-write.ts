@@ -15,10 +15,10 @@
  * - A desktop binary built without the command (an older build, or a build
  *   that failed to register it) reports "not found"; the save still succeeds
  *   through the direct write rather than failing outright.
- * - A guard refusal (`Refusing to write …`) falls back as well, with a warning:
- *   the user chose the path in a dialog, so the write is intended, and
- *   refusing to save would be the larger data-loss risk. Real I/O errors
- *   (`Could not save project: …`) propagate so the caller shows them.
+ * - A guard refusal (`Refusing to write …`) propagates like an I/O error: the
+ *   guard exists for the paths that must not be replaced (a `.json` that is
+ *   not a project, a network share), and a plain write would do exactly what
+ *   it refused. The caller shows the message and the user picks another name.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -80,19 +80,11 @@ export async function writeProjectTextFile(
     await io.invoke("write_project_file", { path, contents: content });
     return "atomic";
   } catch (error) {
-    if (isCommandUnavailableError(error)) {
-      io.warn?.(
-        `[GeoLibre] Atomic project write unavailable for "${path}"; saving with a plain write.`,
-        error,
-      );
-    } else if (isWriteRefusedError(error)) {
-      io.warn?.(
-        `[GeoLibre] Atomic project write refused "${path}"; saving with a plain write.`,
-        error,
-      );
-    } else {
-      throw error;
-    }
+    if (!isCommandUnavailableError(error)) throw error;
+    io.warn?.(
+      `[GeoLibre] Atomic project write unavailable for "${path}"; saving with a plain write.`,
+      error,
+    );
   }
   await io.writeTextFile(path, content);
   return "direct";
