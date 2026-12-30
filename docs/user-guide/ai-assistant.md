@@ -24,18 +24,18 @@ The assistant is **provider-pluggable** — it uses the
 [Strands Agents](https://strandsagents.com) SDK. Configure one or more
 providers in **Settings → AI Providers**:
 
-| Provider                       | Environment variable(s)                                                                             | Default model                    |
-| ------------------------------ | --------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Google Gemini                  | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                                | `gemini-3.6-flash`               |
-| Anthropic                      | `ANTHROPIC_API_KEY`                                                                                 | `claude-opus-5`                  |
-| OpenAI                         | `OPENAI_API_KEY`                                                                                    | `gpt-5.6`                        |
-| **ChatGPT (sign in)**, desktop | none: sign in with your ChatGPT account                                                             | the plan's first model           |
-| **OpenRouter**                 | `OPENROUTER_API_KEY` (+ optional `OPENROUTER_MODEL`)                                                | `openai/gpt-5.6-luna`            |
-| **Vercel AI Gateway**          | `AI_GATEWAY_API_KEY` (+ optional `AI_GATEWAY_MODEL`)                                                | `openai/gpt-5.6-luna`            |
-| **TrustedRouter**              | `TRUSTEDROUTER_API_KEY` (+ optional `TRUSTEDROUTER_MODEL`)                                          | `trustedrouter/auto`             |
-| **Ollama** (local)             | `OLLAMA_BASE_URL` (e.g. `http://localhost:11434`)                                                   | `gemma4`                         |
-| **Amazon Bedrock**             | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_REGION`, optional `AWS_SESSION_TOKEN`)        | `global.anthropic.claude-opus-5` |
-| **Custom** (OpenAI-compatible) | `OPENAI_COMPATIBLE_BASE_URL` (+ optional `OPENAI_COMPATIBLE_API_KEY`) and `OPENAI_COMPATIBLE_MODEL` | —                                |
+| Provider | Environment variable(s) | Default model |
+| --- | --- | --- |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-3.6-flash` |
+| Anthropic | `ANTHROPIC_API_KEY` | `claude-opus-5` |
+| OpenAI | `OPENAI_API_KEY` | `gpt-5.6` |
+| **ChatGPT (sign in)**, desktop | none: sign in with your ChatGPT account | the plan's first model |
+| **OpenRouter** | `OPENROUTER_API_KEY` (+ optional `OPENROUTER_MODEL`) | `openai/gpt-5.6-luna` |
+| **Vercel AI Gateway** | `AI_GATEWAY_API_KEY` (+ optional `AI_GATEWAY_MODEL`) | `openai/gpt-5.6-luna` |
+| **TrustedRouter** | `TRUSTEDROUTER_API_KEY` (+ optional `TRUSTEDROUTER_MODEL`) | `trustedrouter/auto` |
+| **Ollama** (local) | `OLLAMA_BASE_URL` (e.g. `http://localhost:11434`) | `gemma4` |
+| **Amazon Bedrock** | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_REGION`, optional `AWS_SESSION_TOKEN`) | `global.anthropic.claude-opus-5` |
+| **Custom** (OpenAI-compatible) | `OPENAI_COMPATIBLE_BASE_URL` (+ optional `OPENAI_COMPATIBLE_API_KEY`) and `OPENAI_COMPATIBLE_MODEL` | — |
 
 - **Ollama** runs models on your own machine — no API key and nothing leaves your
   computer. Point `OLLAMA_BASE_URL` at your Ollama host (the `/v1` suffix is added
@@ -250,10 +250,10 @@ which is a separate client-side mechanism unrelated to this one.
 
 Optional variables:
 
-| Variable                      | Purpose                                                                                                                     |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Variable | Purpose |
+| --- | --- |
 | `GEOLIBRE_ASSISTANT_PROVIDER` | Force a provider (`google` / `anthropic` / `openai` / `openrouter` / `vercel` / `trustedrouter`) when several keys are set. |
-| `GEOLIBRE_ASSISTANT_MODEL`    | Pin a specific model id, overriding the default and the picker.                                                             |
+| `GEOLIBRE_ASSISTANT_MODEL` | Pin a specific model id, overriding the default and the picker. |
 
 When more than one provider key is configured, a **provider** dropdown appears in
 the panel header; a **model** dropdown lets you switch models for the selected
@@ -286,7 +286,7 @@ The **WebGPU** provider has no reasoning effort setting.
 
 On the **desktop app**, GeoLibre also reads the assistant's keys directly from
 your operating system's environment variables — the ones you export from your
-shell profile or set in the Windows _Environment Variables_ dialog. Set a
+shell profile or set in the Windows *Environment Variables* dialog. Set a
 supported variable in your OS environment, restart the app, and the matching
 provider is configured automatically: you never type the key into Settings, and
 because it is not entered there, it is **never written to the saved
@@ -298,19 +298,19 @@ never reads any other system variable (your `PATH`, `HOME`, and the like never
 reach the app), and this allowlist is enforced in the native backend, not just
 the UI:
 
-| Group                                                                                                             | Variables read from the OS environment                                               |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Provider / model overrides                                                                                        | `GEOLIBRE_ASSISTANT_PROVIDER`, `GEOLIBRE_ASSISTANT_MODEL`                            |
-| Google Gemini                                                                                                     | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_API_KEY`                           |
-| Anthropic                                                                                                         | `ANTHROPIC_API_KEY`                                                                  |
-| OpenAI                                                                                                            | `OPENAI_API_KEY`                                                                     |
-| OpenRouter                                                                                                        | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`                                             |
-| Vercel AI Gateway                                                                                                 | `AI_GATEWAY_API_KEY`, `AI_GATEWAY_MODEL`                                             |
-| TrustedRouter                                                                                                     | `TRUSTEDROUTER_API_KEY`, `TRUSTEDROUTER_MODEL`                                       |
-| Ollama                                                                                                            | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`                                                    |
-| Custom (OpenAI-compatible)                                                                                        | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_MODEL` |
-| Web search                                                                                                        | `TAVILY_API_KEY`                                                                     |
-| [Fast path](#fast-path-for-simple-commands-optional) and [tool search](#finding-the-right-whitebox-tool-optional) | `JEV_API_KEY`                                                                        |
+| Group | Variables read from the OS environment |
+| --- | --- |
+| Provider / model overrides | `GEOLIBRE_ASSISTANT_PROVIDER`, `GEOLIBRE_ASSISTANT_MODEL` |
+| Google Gemini | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_API_KEY` |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
+| Vercel AI Gateway | `AI_GATEWAY_API_KEY`, `AI_GATEWAY_MODEL` |
+| TrustedRouter | `TRUSTEDROUTER_API_KEY`, `TRUSTEDROUTER_MODEL` |
+| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` |
+| Custom (OpenAI-compatible) | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_MODEL` |
+| Web search | `TAVILY_API_KEY` |
+| [Fast path](#fast-path-for-simple-commands-optional) and [tool search](#finding-the-right-whitebox-tool-optional) | `JEV_API_KEY` |
 
 **Precedence:** a value you enter in **Settings → Environment Variables** always
 wins; the OS environment only fills in the gaps. In the AI settings, any field
@@ -318,19 +318,19 @@ supplied by the environment shows a note naming the variable backing it — leav
 that field blank to keep using the environment value.
 
 !!! warning "Amazon Bedrock is not sourced from the OS environment"
-Bedrock's `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` credentials (and the
-ambient `OLLAMA_HOST`) are deliberately **excluded** from OS-environment
-reading: developers commonly have AWS credentials exported in their shell for
-unrelated work, and silently adopting them could auto-activate Bedrock and
-bill their AWS account for LLM calls they never intended. To use Bedrock,
-enter the credentials in **Settings → Environment Variables**.
+    Bedrock's `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` credentials (and the
+    ambient `OLLAMA_HOST`) are deliberately **excluded** from OS-environment
+    reading: developers commonly have AWS credentials exported in their shell for
+    unrelated work, and silently adopting them could auto-activate Bedrock and
+    bill their AWS account for LLM calls they never intended. To use Bedrock,
+    enter the credentials in **Settings → Environment Variables**.
 
 !!! note "Desktop only"
-Reading OS environment variables requires the native backend, so it applies
-to the **desktop app** only. The browser and Jupyter builds cannot read the
-system environment; there, enter keys in **Settings → Environment Variables**
-(or bake them in at build time). Changes to OS variables are picked up on the
-next app launch.
+    Reading OS environment variables requires the native backend, so it applies
+    to the **desktop app** only. The browser and Jupyter builds cannot read the
+    system environment; there, enter keys in **Settings → Environment Variables**
+    (or bake them in at build time). Changes to OS variables are picked up on the
+    next app launch.
 
 ## Using it
 
@@ -368,14 +368,14 @@ hosted model (or **~0.8 s** on a local one) into **~190 ms**.
 
 It covers exactly six commands:
 
-| Command                  | Example                                    |
-| ------------------------ | ------------------------------------------ |
-| Switch the basemap style | "make the basemap dark"                    |
-| Add a named tile basemap | "add OpenTopoMap"                          |
-| Show or hide a layer     | "hide the rivers"                          |
+| Command | Example |
+| --- | --- |
+| Switch the basemap style | "make the basemap dark" |
+| Add a named tile basemap | "add OpenTopoMap" |
+| Show or hide a layer | "hide the rivers" |
 | Change a layer's opacity | "set the cities layer to half transparent" |
-| Zoom to a layer          | "zoom to the counties layer"               |
-| Remove a layer           | "drop the elevation raster"                |
+| Zoom to a layer | "zoom to the counties layer" |
+| Remove a layer | "drop the elevation raster" |
 
 Everything else — querying data, geoprocessing, styling by attribute, adding
 data, running code — is classified as complex and goes to your LLM exactly as
@@ -467,12 +467,12 @@ questions go to Jev — which part of the catalog, then which tool inside it —
 the ranked answer is merged in front of the substring hits, which keep working
 unchanged. Measured over 20 raster requests:
 
-| The assistant searches for                          | Right tool found | Right tool listed first |
-| --------------------------------------------------- | ---------------- | ----------------------- |
-| a keyword, substring only (before)                  | 19/20            | 8/20                    |
-| a keyword, merged                                   | 19/20            | **15/20**               |
-| the request in plain words, substring only (before) | 0/20             | 0/20                    |
-| the request in plain words, merged                  | **19/20**        | **19/20**               |
+| The assistant searches for | Right tool found | Right tool listed first |
+| --- | --- | --- |
+| a keyword, substring only (before) | 19/20 | 8/20 |
+| a keyword, merged | 19/20 | **15/20** |
+| the request in plain words, substring only (before) | 0/20 | 0/20 |
+| the request in plain words, merged | **19/20** | **19/20** |
 
 The lookup adds about **400 ms** to a tool call the model is already waiting on,
 and like the fast path it can only add candidates: if TypeSafe is unreachable,
@@ -500,18 +500,18 @@ typed request — so it is still auditable in the transcript and still undoable.
 
 There are two ways in, and they behave differently on purpose:
 
-| Gesture                          | Mode                                                                                                                                                 | How it ends    |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| **Click the microphone**         | Open mic — it keeps listening, and a request is sent once you pause for about two and a half seconds, so short pauses mid-sentence are kept together | Click it again |
-| **Hold Space for half a second** | Push-to-talk — one turn                                                                                                                              | Release Space  |
+| Gesture | Mode | How it ends |
+| --- | --- | --- |
+| **Click the microphone** | Open mic — it keeps listening, and a request is sent once you pause for about two and a half seconds, so short pauses mid-sentence are kept together | Click it again |
+| **Hold Space for half a second** | Push-to-talk — one turn | Release Space |
 
-Push-to-talk is deliberately a _hold_. A short tap on Space still activates
+Push-to-talk is deliberately a *hold*. A short tap on Space still activates
 whatever control has focus, and a space typed in the composer is always just a
 space, so the shortcut never gets in the way of ordinary use. The hold is only
 armed while the assistant panel is open.
 
 Answers are read back aloud, and the **speaker** button next to the microphone
-turns that off (the choice is remembered). Only _spoken_ questions get spoken
+turns that off (the choice is remembered). Only *spoken* questions get spoken
 answers — typing while the microphone happens to be open stays silent. Code
 blocks and URLs are skipped when reading, and long answers are trimmed to their
 first few sentences; the full reply is always in the transcript.
@@ -540,20 +540,20 @@ A few things worth knowing:
 The assistant works by calling a fixed set of tools — it cannot invent
 operations, so its actions stay within GeoLibre's validated surface.
 
-| Capability            | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Inspect layers**    | Lists loaded layers, their geometry, attribute fields, and SQL table names (schema only — never your full data).                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **NL → Spatial SQL**  | Generates and runs a **read-only** DuckDB Spatial SQL query through the [SQL Workspace](sql-workspace.md), and can add the result as a layer.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **Geoprocessing**     | Runs the registered [processing](processing.md) algorithms (buffer, clip, dissolve, intersection, difference, union, spatial join, simplify, H3 grids, …) and chains them into multi-step pipelines, adding each result as a layer.                                                                                                                                                                                                                                                                                                              |
-| **Raster tools**      | Searches the Whitebox catalog and runs its tools in the browser via WASM — hydrology (fill depressions, flow accumulation, extract streams), terrain (slope, aspect, hillshade), LiDAR, image processing, raster↔vector conversion — adding each result as a layer.                                                                                                                                                                                                                                                                              |
-| **Model Builder**     | Creates a validated, editable Model Builder workflow from a description, saves it with the project, and opens it for review before you run it. It draws on the same palette as the canvas — client-side vector tools plus the full Whitebox catalog — so a raster chain such as fill depressions → flow accumulation → extract streams is a valid model. If the canvas holds unsaved work or a run is still in flight, Model Builder asks before replacing it.                                                                                   |
-| **Symbology**         | Applies a **graduated** (numeric) or **categorized** (text) color ramp to a layer.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Add data**          | Adds a layer from a public GeoJSON URL, or an XYZ tile basemap by name (`osm`, `opentopomap`, `carto-dark`) or a custom `{z}/{x}/{y}` URL.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Capability | What it does |
+| --- | --- |
+| **Inspect layers** | Lists loaded layers, their geometry, attribute fields, and SQL table names (schema only — never your full data). |
+| **NL → Spatial SQL** | Generates and runs a **read-only** DuckDB Spatial SQL query through the [SQL Workspace](sql-workspace.md), and can add the result as a layer. |
+| **Geoprocessing** | Runs the registered [processing](processing.md) algorithms (buffer, clip, dissolve, intersection, difference, union, spatial join, simplify, H3 grids, …) and chains them into multi-step pipelines, adding each result as a layer. |
+| **Raster tools** | Searches the Whitebox catalog and runs its tools in the browser via WASM — hydrology (fill depressions, flow accumulation, extract streams), terrain (slope, aspect, hillshade), LiDAR, image processing, raster↔vector conversion — adding each result as a layer. |
+| **Model Builder** | Creates a validated, editable Model Builder workflow from a description, saves it with the project, and opens it for review before you run it. It draws on the same palette as the canvas — client-side vector tools plus the full Whitebox catalog — so a raster chain such as fill depressions → flow accumulation → extract streams is a valid model. If the canvas holds unsaved work or a run is still in flight, Model Builder asks before replacing it. |
+| **Symbology** | Applies a **graduated** (numeric) or **categorized** (text) color ramp to a layer. |
+| **Add data** | Adds a layer from a public GeoJSON URL, or an XYZ tile basemap by name (`osm`, `opentopomap`, `carto-dark`) or a custom `{z}/{x}/{y}` URL. |
 | **Earth observation** | Searches the Microsoft [Planetary Computer](https://planetarycomputer.microsoft.com) STAC catalog (Sentinel-2, Landsat, NAIP, DEMs, …) and adds a scene over the current view as a raster layer, or a mosaic of every scene matching a date range and cloud-cover limit ("a cloud-free Sentinel-2 composite for last summer"). It can pick a render preset such as NDVI or false color. The layer is listed in the [Planetary Computer panel](data-integrations.md#planetary-computer), where it can be restyled, and no credentials are needed. |
-| **Map control**       | Moves the camera (fit a layer or a bounding box, or go to an exact center, zoom, rotation, and tilt with `set_view`), switches the basemap, toggles layer visibility/opacity, and removes layers.                                                                                                                                                                                                                                                                                                                                                |
-| **Web search**        | Looks up current information online (best with `TAVILY_API_KEY`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| **Plugin tools**      | Calls the tools an installed plugin registers while it is on. It can also turn on an installed plugin that is off when the plugin declares assistant tools: ask for the plugin by name ("open the RNDT plugin and search for…"), or describe the task and the assistant picks the plugin. The plugin turns on as it would from the Plugins menu, and its tools are usable in the same reply.                                                                                                                                                     |
-| **Code fallback**     | For tasks with no dedicated tool, runs a small **JavaScript** snippet against the live map (e.g. globe projection) or a **Python** snippet in the [Pyodide runtime](python-console.md).                                                                                                                                                                                                                                                                                                                                                          |
+| **Map control** | Moves the camera (fit a layer or a bounding box, or go to an exact center, zoom, rotation, and tilt with `set_view`), switches the basemap, toggles layer visibility/opacity, and removes layers. |
+| **Web search** | Looks up current information online (best with `TAVILY_API_KEY`). |
+| **Plugin tools** | Calls the tools an installed plugin registers while it is on. It can also turn on an installed plugin that is off when the plugin declares assistant tools: ask for the plugin by name ("open the RNDT plugin and search for…"), or describe the task and the assistant picks the plugin. The plugin turns on as it would from the Plugins menu, and its tools are usable in the same reply. |
+| **Code fallback** | For tasks with no dedicated tool, runs a small **JavaScript** snippet against the live map (e.g. globe projection) or a **Python** snippet in the [Pyodide runtime](python-console.md). |
 
 ## Sample prompts
 
@@ -656,9 +656,9 @@ load a CSV from a URL with pandas and summarize its columns
   routing endpoint that is plain HTTP on another origin.
 
 !!! note "Code-execution caveat"
-The JavaScript and Python fallbacks execute model-generated code in the app
-to cover requests no dedicated tool handles. Their direct map changes bypass
-the store and are **not undoable**. The code is shown in the transcript.
+    The JavaScript and Python fallbacks execute model-generated code in the app
+    to cover requests no dedicated tool handles. Their direct map changes bypass
+    the store and are **not undoable**. The code is shown in the transcript.
 
 ## Limitations
 
@@ -673,7 +673,7 @@ the store and are **not undoable**. The code is shown in the transcript.
 ## Not the same as the agent skill
 
 The assistant runs **inside** GeoLibre and edits the map you are looking at. To
-have an AI agent _outside_ GeoLibre — in a terminal, an editor, or a notebook —
+have an AI agent *outside* GeoLibre — in a terminal, an editor, or a notebook —
 build a project file for you, see the [agent skill](../agent-skill.md) and the
 [MCP server](../mcp.md).
 
