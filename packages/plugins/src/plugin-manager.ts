@@ -1420,7 +1420,9 @@ export class PluginManager {
           const next = keepLive ? plugin.getProjectState?.() : stored;
           // Nothing to give back to a live plugin: `undefined` would clear it.
           if (!keepLive || next !== undefined) {
-            const updated = plugin.applyProjectState(scopedApp, next);
+            const updated = keepLive
+              ? plugin.applyProjectState(scopedApp, next, { styleReloaded: true })
+              : plugin.applyProjectState(scopedApp, next);
             if (updated !== false) changed = true;
           }
         } catch (error) {

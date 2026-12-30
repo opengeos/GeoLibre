@@ -2396,7 +2396,12 @@ export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
     if (!panelVisible && isDefaultSettings(settings)) return undefined;
     return { open: panelVisible, ...settings, playing: false };
   },
-  applyProjectState: (app: GeoLibreAppAPI, state: unknown) => restoreRouteAnimation(app, state),
+  applyProjectState: (app, state, options) => {
+    if (!options?.styleReloaded) return restoreRouteAnimation(app, state);
+    // The state is the live one, but always says paused: only draw again.
+    engine?.applySettings(settings);
+    return false;
+  },
 };
 
 routeAnimationPanelStore.runtime.reattach = reattachRouteAnimation;

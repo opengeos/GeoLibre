@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import {
+  __getActiveTimeWindowForTests,
+  __setActiveTimeWindowForTests,
+  getActiveTimeSliderControl,
+  maplibreTimeSliderPlugin,
+} from "../packages/plugins/src/plugins/maplibre-time-slider";
+import {
+  closeRouteAnimationPanel,
+  getRouteAnimationSnapshot,
+  maplibreRouteAnimationPlugin,
+  openRouteAnimationPanel,
+  setRouteAnimationSettings,
+} from "../packages/plugins/src/plugins/maplibre-route-animation";
+import { PluginManager } from "../packages/plugins/src/plugin-manager";
+import type { GeoLibreAppAPI, GeoLibrePlugin } from "../packages/plugins/src/types";
+
+const app = {
+  getMap: () => null,
+  getMapboxMap: () => null,
+  getMapRenderer: () => "maplibre",
+  addMapControl: () => true,
+  removeMapControl: () => {},
+} as unknown as GeoLibreAppAPI;
+
+/** What the plugin manager does with an active plugin after a basemap change. */
+const reloadStyle = (plugin: GeoLibrePlugin) =>
+  plugin.applyProjectState?.(app, plugin.getProjectState?.(), { styleReloaded: true });
+
+describe("a basemap change leaves what a plugin is doing alone", () => {
+  afterEach(() => {
+    setRouteAnimationSettings({ layerId: null, playing: false, progress: 0 });
+    closeRouteAnimationPanel();
+    maplibreTimeSliderPlugin.deactivate(app);
+    maplibreTimeSliderPlugin.applyProjectState?.(app, null);
+  });
+
+  it("keeps a route animation playing, but opens a project paused", () => {
+    openRouteAnimationPanel(app);
+    setRouteAnimationSettings({ layerId: "trail", playing: true, progress: 0.4 });
+    reloadStyle(maplibreRouteAnimationPlugin);
+    assert.equal(getRouteAnimationSnapshot().playing, true);
+    assert.equal(getRouteAnimationSnapshot().progress, 0.4);
+
+    maplibreRouteAnimationPlugin.applyProjectState?.(
+      app,
+      maplibreRouteAnimationPlugin.getProjectState?.(),
+    );
+    assert.equal(getRouteAnimationSnapshot().playing, false);
+  });
+
+  it("keeps the selected time range and playback, but clears them for a project", () => {
+    maplibreTimeSliderPlugin.activate(app);
+    const control = getActiveTimeSliderControl()!;
+    control.setRange(new Date("2020-01-01"), new Date("2024-01-01"), undefined, "year");
+    const window = { startMs: Date.UTC(2021, 0, 1), endMs: Date.UTC(2022, 0, 1) };
+    __setActiveTimeWindowForTests(control, window);
+    control.play();
+    const before = control.getConfig();
+
+    let applied = 0;
+    const setConfig = control.setConfig.bind(control);
+    control.setConfig = (config) => {
+      applied += 1;
+      setConfig(config);
+    };
+    reloadStyle(maplibreTimeSliderPlugin);
+    assert.equal(applied, 1, "the sources are added to the new style");
+    assert.deepEqual(__getActiveTimeWindowForTests(), window);
+    assert.equal(control.getState().isPlaying, true);
+    assert.deepEqual(control.getConfig(), before);
+
+    maplibreTimeSliderPlugin.applyProjectState?.(app, maplibreTimeSliderPlugin.getProjectState?.());
+    assert.equal(__getActiveTimeWindowForTests(), null);
+    assert.equal(control.getState().isPlaying, false);
+  });
+
+  it("is told apart from a project load by the plugin manager", () => {
+    const calls: unknown[][] = [];
+    const manager = new PluginManager();
+    manager.register({
+      id: "made-up",
+      name: "Made-up",
+      version: "1.0.0",
+      activate: () => undefined,
+      deactivate: () => undefined,
+      getProjectState: () => ({ live: true }),
+      applyProjectState: (_app, ...args) => {
+        calls.push(args);
+      },
+    });
+    const state = {
+      manifestUrls: [],
+      activePluginIds: ["made-up"],
+      mapControlPositions: {},
+      settings: { "made-up": { live: false } },
+    };
+    manager.restoreProjectState(state, app);
+    manager.restoreProjectState(state, app, { styleReloaded: true });
+    assert.deepEqual(calls, [[{ live: false }], [{ live: true }, { styleReloaded: true }]]);
+  });
+});
