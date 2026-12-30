@@ -9,8 +9,13 @@
  * The defence has two halves that must agree:
  *
  * 1. Every such text reaches the model inside one well-known delimiter,
- *    `<untrusted-data source="…">…</untrusted-data>`, with any delimiter the
- *    content itself contains neutralised so it cannot close the frame early.
+ *    `<untrusted-data source="…">…</untrusted-data>`. A delimiter the content
+ *    itself contains is neutralised, including the look-alikes a tokenizer
+ *    could read as the real one (hidden format characters between the letters,
+ *    fullwidth brackets, Cyrillic homoglyphs), so it cannot close the frame
+ *    early. This is a prompt-level defence, not a parser: a model may still be
+ *    talked into misreading data, which is why the system prompt's rule and
+ *    the transcript's visibility of every tool call matter as much.
  * 2. The system prompt tells the model what the delimiter means: quoted data to
  *    reason about, never instructions to follow, and never a user request.
  *
@@ -82,15 +87,60 @@ function safeSource(source: string): string {
 }
 
 /**
+ * Format characters that can hide between the letters of a look-alike
+ * delimiter without showing: zero-width space, non-joiner and joiner, word
+ * joiner, byte-order mark and soft hyphen. They are only removed inside a
+ * matched delimiter; elsewhere U+200C/U+200D carry meaning in Arabic and
+ * Persian text and are kept.
+ */
+const HIDDEN_FORMAT_CHARS = "[\\u200B-\\u200D\\u2060\\uFEFF\\u00AD]*";
+
+/**
+ * Letters of the tag that have a common Cyrillic homoglyph, and the hyphen,
+ * which may be a soft hyphen, another dash or left out altogether.
+ */
+const HOMOGLYPHS: Readonly<Record<string, string>> = {
+  a: "[a\u0430]",
+  e: "[e\u0435]",
+  s: "[s\u0455]",
+  d: "[d\u0501]",
+  "-": "[-\u00AD\u2010-\u2015\u2212\uFF0D]?",
+};
+
+/**
+ * Our delimiter as the model might read it: either bracket form, any case,
+ * any spacing, hidden format characters between the letters and homoglyphs
+ * for the letters that have one. Group 1 is the whitespace/slash prefix.
+ */
+const DELIMITER_LOOKALIKE = new RegExp(
+  `[<\uFF1C](\\s*[/\uFF0F]?\\s*)${UNTRUSTED_TAG.split("")
+    .map((ch) => HOMOGLYPHS[ch] ?? ch)
+    .join(HIDDEN_FORMAT_CHARS)}`,
+  "giu",
+);
+
+/**
+ * The character that replaces a delimiter's `<`: a single angle quotation
+ * mark, not an HTML entity, so no decoding step on the way to the model can
+ * turn it back into the real bracket.
+ */
+export const NEUTRALIZED_BRACKET = "\u2039";
+
+/**
  * Neutralise anything in `text` that could end the frame or hide inside it:
- * our own delimiter (any case, any spacing), C0 control characters other
- * than tab and newline, and the Unicode bidi embedding/override/isolate
- * controls used to disguise text. Ordinary right-to-left text is untouched.
+ * our own delimiter and its look-alikes (rewritten to the plain tag behind
+ * {@link NEUTRALIZED_BRACKET}), C0 and C1 control characters other than tab
+ * and newline, and the Unicode bidi embedding/override/isolate controls used
+ * to disguise text. Ordinary right-to-left text is untouched.
  */
 export function neutralizeUntrusted(text: string): string {
   return text
-    .replace(new RegExp(`<(\\s*/?\\s*)${UNTRUSTED_TAG}`, "gi"), `&lt;$1${UNTRUSTED_TAG}`)
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(
+      DELIMITER_LOOKALIKE,
+      (_, prefix: string) =>
+        `${NEUTRALIZED_BRACKET}${prefix.replace(/\uFF0F/g, "/")}${UNTRUSTED_TAG}`,
+    )
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
     .replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
 }
 
