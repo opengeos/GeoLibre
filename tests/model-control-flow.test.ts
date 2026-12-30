@@ -470,6 +470,35 @@ describe("Model Builder Control Flow - Condition Evaluation", () => {
       }),
       false,
     );
+    // Booleans are not coerced to 0/1 in numeric comparisons.
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: 0 },
+        inputValue: { kind: "boolean", value: false },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: 1 },
+        inputValue: { kind: "boolean", value: true },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "<", value: 1 },
+        inputValue: { kind: "boolean", value: false },
+      }),
+      false,
+    );
+    assert.equal(
+      evaluateCondition({
+        parameters: { operator: "==", value: "true" },
+        inputValue: { kind: "boolean", value: true },
+      }),
+      true,
+    );
   });
 });
 

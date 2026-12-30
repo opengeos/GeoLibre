@@ -519,9 +519,10 @@ export class StreamingRingBuffer {
       properties: { ...observation.properties },
       seq: track.nextSeq++,
     };
-    // Maintain retained samples in chronological (timestampMs, seq) order so
-    // bursts of late out-of-order observations can never evict the newest
-    // sample or desynchronize `lastTimestampMs` from the entity's position.
+    // Maintain retained samples in chronological order (timestampMs ascending,
+    // with equal-timestamp arrivals inserted after existing ones to preserve
+    // seq order) so bursts of late out-of-order observations can never evict
+    // the newest sample or desynchronize `lastTimestampMs`.
     if (!isOlderThanLatest) {
       track.samples[track.head] = sample;
       track.head = (track.head + 1) % this.trailCapacity;

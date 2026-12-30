@@ -605,4 +605,88 @@ describe("RelayDoc", () => {
     assert.equal((lockedRes as { code: string }).code, "resync");
     assert.equal((relay.materialize().layers as { name: string }[])[0].name, "A");
   });
+
+  it("persists history-only clock advances from unreadable updates so later edits survive restart and sync", () => {
+    const storage = memoryStorage();
+    const emitted: { update: Uint8Array; origin: string }[] = [];
+    const relay = new RelayDoc({
+      storage,
+      onUpdate: (update, origin) => emitted.push({ update, origin }),
+    });
+    relay.writeSnapshot(project("Initial"), "host");
+
+    const observer = new ProjectDoc();
+    const sender = new ProjectDoc();
+    for (const frame of relay.framesFor("", () => "id")!) {
+      const bytes = Buffer.from(frame.update, "base64");
+      Y.applyUpdate(observer.doc, bytes);
+      Y.applyUpdate(sender.doc, bytes);
+    }
+
+    // Relay deletes layer `a` before sender submits a late edit to layer `a`.
+    emitted.length = 0;
+    relay.writeSnapshot(
+      {
+        projectName: "Initial",
+        layers: [{ id: "b", name: "B" }],
+      },
+      "host",
+    );
+    for (const entry of emitted) Y.applyUpdate(observer.doc, entry.update);
+
+    // Sender edits the already-deleted layer `a` and merges it with an edit
+    // whose dependency is missing: the late edit integrates into Yjs history
+    // without creating an UndoManager entry.
+    const lateEdits: Uint8Array[] = [];
+    sender.doc.on("update", (u: Uint8Array) => lateEdits.push(u));
+    const layerA = sender.layers.get("a");
+    assert.ok(layerA instanceof Y.Map);
+    sender.doc.transact(() => layerA.set("name", "LateEditOnDeletedLayer"), "local");
+    const orphan = new ProjectDoc();
+    orphan.fields.set("step", 1);
+    const orphanSv = Y.encodeStateVector(orphan.doc);
+    orphan.fields.set("step", 2);
+    const missingDep = Y.encodeStateAsUpdate(orphan.doc, orphanSv);
+
+    emitted.length = 0;
+    const historyOnlyRes = relay.receive(
+      "sender",
+      { update: encodeBase64(Y.mergeUpdates([lateEdits[0], missingDep])) },
+      editor,
+    );
+    assert.equal(historyOnlyRes.status, "error");
+    assert.equal((historyOnlyRes as { code: string }).code, "resync");
+    for (const entry of emitted) Y.applyUpdate(observer.doc, entry.update);
+
+    // Sender resyncs from the relay, then submits a valid top-level edit that
+    // builds on its advanced Yjs clock.
+    for (const frame of relay.framesFor("", () => "resync")!) {
+      Y.applyUpdate(sender.doc, Buffer.from(frame.update, "base64"));
+    }
+    const followUp: Uint8Array[] = [];
+    const onFollowUp = (u: Uint8Array) => followUp.push(u);
+    sender.doc.on("update", onFollowUp);
+    sender.fields.set("projectName", "AfterResync");
+    sender.doc.off("update", onFollowUp);
+
+    emitted.length = 0;
+    const accepted = relay.receive("sender", { update: encodeBase64(followUp[0]) }, editor);
+    assert.deepEqual(accepted, { status: "applied" });
+    assert.equal(relay.materialize().projectName, "AfterResync");
+    for (const entry of emitted) Y.applyUpdate(observer.doc, entry.update);
+
+    // Both the live observer and a relay reopened from uncompacted storage
+    // must contain the accepted edit without stalled pending structs.
+    assert.equal(observer.read().projectName, "AfterResync");
+    assert.equal(
+      (observer.doc.store as unknown as { pendingStructs: unknown }).pendingStructs,
+      null,
+    );
+    const reopened = new RelayDoc({ storage });
+    assert.equal(reopened.materialize().projectName, "AfterResync");
+    assert.equal(
+      (reopened.project.doc.store as unknown as { pendingStructs: unknown }).pendingStructs,
+      null,
+    );
+  });
 });

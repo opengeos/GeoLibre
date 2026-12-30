@@ -1053,6 +1053,15 @@ describe("client-raster-inputs helper", () => {
     assert.ok(Number.isNaN(largeNeg.evaluate(2)));
     assert.equal(largeNeg.evaluate(3), Infinity);
     assert.equal(largeNeg.evaluate(4), -Infinity);
+
+    // Decimal counts 301..308 still have finite 10**decimals and must round
+    // tiny intermediate values rather than returning the operand unchanged.
+    const one = [new Float32Array([1])];
+    assert.equal(compileRasterExpression("round(A * 1e-302, 300) * 1e302", { A: one }).evaluate(0), 0);
+    assert.equal(compileRasterExpression("round(A * 1e-302, 301) * 1e302", { A: one }).evaluate(0), 0);
+    assert.equal(compileRasterExpression("round(A * 1e-302, 302) * 1e302", { A: one }).evaluate(0), 1);
+    assert.equal(compileRasterExpression("round(A, 308)", { A: band }).evaluate(0), 1.25);
+    assert.equal(compileRasterExpression("round(A, 309)", { A: band }).evaluate(0), 1.25);
   });
 
   it("does not reuse nodata=0 as Float32 outNoData in rasterCalc or reclassify", () => {

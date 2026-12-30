@@ -500,12 +500,12 @@ export class RelayDoc {
       }
       this.bufferedUpdates = null;
     }
-    if (buffered.length > 0 && (!unreadable || hadRelayAdjustment)) {
+    if (buffered.length > 0) {
       const merged =
         buffered.length === 1
           ? buffered[0].update
           : Y.mergeUpdates(buffered.map((entry) => entry.update));
-      const emitOrigin = hadRelayAdjustment ? RELAY_DOC_ORIGIN : buffered[0].origin;
+      const emitOrigin = hadRelayAdjustment || unreadable ? RELAY_DOC_ORIGIN : buffered[0].origin;
       this.commitUpdate(merged, emitOrigin);
     }
     this.maybeCompact();

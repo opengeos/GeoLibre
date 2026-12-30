@@ -528,7 +528,7 @@ export function compileRasterExpression(
         const value = args[0];
         const decimals = args[1]?.(0) ?? 0;
         if (decimals === 0) return (p) => roundHalfEven(value(p));
-        if (decimals > 300) return value;
+        if (decimals > 308) return value;
         if (decimals < -308) {
           return (p) => {
             const v = value(p);
