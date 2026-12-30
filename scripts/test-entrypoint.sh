@@ -185,7 +185,7 @@ json_eq "$(fetch full /deployment.json)" "$FIXTURES/good/full.json" || fail "ful
 exec_container full curl -sI http://127.0.0.1/ | grep -i '^content-security-policy' | grep -qF ' wss://relay.example.com' \
   || fail "full: CSP lacks the collab origin from the file"
 sidecar_ready full
-exec_container full python -c '
+docker exec -u geolibre "$RUN_ID-full" python -c '
 import os
 from pathlib import Path
 
@@ -311,7 +311,7 @@ exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | gre
 exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF '/broker/hdr-route' || fail "broker runtime config missing route"
 ! exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF 'secret-value' || fail "broker runtime config leaked secret"
 sidecar_ready broker
-exec_container broker python -c '
+docker exec -u geolibre "$RUN_ID-broker" python -c '
 import os
 from pathlib import Path
 

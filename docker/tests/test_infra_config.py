@@ -14,9 +14,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 def test_compose_forwards_collab_origin_and_proxy_settings() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     collab_env = compose["services"]["geolibre-collab"]["environment"]
-    assert "ALLOWED_ORIGINS" in collab_env
-    assert "COLLAB_ALLOWED_ORIGINS" in collab_env["ALLOWED_ORIGINS"]
-    assert "GEOLIBRE_CORS_ORIGINS" in collab_env["ALLOWED_ORIGINS"]
+    assert collab_env["ALLOWED_ORIGINS"] == "${COLLAB_ALLOWED_ORIGINS:-${GEOLIBRE_CORS_ORIGINS:-}}"
     assert "TRUST_PROXY" in collab_env
     assert "COLLAB_TRUST_PROXY" in collab_env["TRUST_PROXY"]
     assert "TRUST_PROXY_HOPS" in collab_env
@@ -56,6 +54,8 @@ def test_publish_container_workflow_splits_pr_verify_and_publish_permissions() -
         s for s in verify["steps"] if str(s.get("uses", "")).startswith("docker/build-push-action@")
     )
     assert verify_build["with"]["push"] is False
+    assert "build-args" not in verify_build["with"]
+    assert "cache-to" not in verify_build["with"]
 
     assert publish["if"] == "github.event_name != 'pull_request'"
     assert publish["permissions"] == {"contents": "read", "packages": "write"}
