@@ -398,26 +398,19 @@ export function redactUrlCredentials(value: string): string {
   return redactSingleUrlCredentials(value);
 }
 
-function decodeXmlUrlEntities(raw: string): { decoded: string; hadXmlAmp: boolean } {
-  let hadXmlAmp = false;
-  const decoded = raw
-    .replace(/&amp;/gi, () => {
-      hadXmlAmp = true;
-      return "&";
-    })
+function decodeXmlUrlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, "&")
     .replace(/&#(\d+);/g, (match, num: string) => {
       const code = Number(num);
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
-      if (code === 0x26) hadXmlAmp = true;
       return String.fromCodePoint(code);
     })
     .replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
       const code = parseInt(hex, 16);
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
-      if (code === 0x26) hadXmlAmp = true;
       return String.fromCodePoint(code);
     });
-  return { decoded, hadXmlAmp };
 }
 
 const SCHEME_START_RE = /\b[a-z][a-z0-9+.-]*:\/\//gi;
@@ -452,13 +445,18 @@ function redactSvgCredentials(svg: string): string {
       end += 1;
     }
     const rawUrl = svg.slice(start, end);
-    const { decoded, hadXmlAmp } = decodeXmlUrlEntities(rawUrl);
+    const decoded = decodeXmlUrlEntities(rawUrl);
     const redacted = redactSingleUrlCredentials(decoded);
     out += svg.slice(cursor, start);
     if (redacted === decoded) {
       out += rawUrl;
     } else {
-      out += hadXmlAmp ? redacted.replace(/&/g, "&amp;") : redacted;
+      out += redacted
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&apos;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
     }
     cursor = end;
     SCHEME_START_RE.lastIndex = end;

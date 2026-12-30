@@ -368,6 +368,29 @@ describe("set_view tool", () => {
         /STOP_AFTER_OPTIONS_CHECK/,
       );
       assert.deepEqual(optionValidated, ["https://example.com/a.csv"]);
+
+      // Unknown named parameters fail closed and are still inspected by validateRemoteUrl.
+      const unknownNamedValidated: string[] = [];
+      await assert.rejects(
+        () =>
+          runSqlQuery(
+            "SELECT * FROM ST_Read('https://example.com/a.geojson', open_options='http://127.0.0.1:8765/internal')",
+            [],
+            undefined,
+            {
+              allowCredentialedCloudUrls: false,
+              validateRemoteUrl: (url) => {
+                unknownNamedValidated.push(url);
+                if (url.includes("127.0.0.1")) throw new Error("BLOCKED_UNKNOWN_NAMED_PARAM");
+              },
+            },
+          ),
+        /BLOCKED_UNKNOWN_NAMED_PARAM/,
+      );
+      assert.deepEqual(unknownNamedValidated, [
+        "https://example.com/a.geojson",
+        "http://127.0.0.1:8765/internal",
+      ]);
     } finally {
       registerS3UrlSigner(null);
     }

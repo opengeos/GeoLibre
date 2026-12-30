@@ -1538,6 +1538,11 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "SELECT 1 UNION ALL DESCRIBE 'secret.parquet'",
       "SELECT * FROM (SHOW TABLES)",
       "SELECT 1; DROP TABLE airports",
+      "TRUNCATE airports",
+      "MERGE INTO airports USING src ON airports.id = src.id WHEN MATCHED THEN DELETE",
+      "CHECKPOINT",
+      "VACUUM",
+      "ANALYZE airports",
     ];
     for (const sql of hardenedBlockedCases) {
       assert.equal(hasDisallowedAutomaticSqlAccess(sql), true, `Expected blocked: ${sql}`);
@@ -1552,7 +1557,7 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "FROM airports SELECT name WHERE label = 'create' AND kind = 'table'",
       'SELECT * FROM "set" WHERE "show" = \'update\'',
       "SELECT airports.update, geom FROM airports",
-      "SELECT use, describe, summarize, show, reset, geom FROM airports",
+      "SELECT use, describe, summarize, show, reset, analyze, truncate, geom FROM airports",
       "SELECT (use), (update + 1), COALESCE(update, 0) FROM airports WHERE (use = 1)",
     ];
     for (const sql of hardenedAllowedCases) {

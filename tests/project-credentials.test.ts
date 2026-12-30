@@ -770,6 +770,34 @@ describe("registry-declared publishable plugin settings", () => {
         `expected redactedPaths to include ${expectedPath}, got ${JSON.stringify(redactedPaths)}`,
       );
     }
+
+    // Re-escape XML-special characters (quotes, angle brackets) after decoding
+    // numeric entities so redaction cannot break out of an SVG attribute.
+    const entityProject = createEmptyProject("SVG entity breakout");
+    entityProject.layers = [
+      {
+        id: "entity-layer",
+        name: "Entity",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:p@cdn.example.com/a.png&#34;&#60;x&#62;?token=sec"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEntity } = redactProjectCredentials(entityProject);
+    const outSvg = safeEntity.layers[0].style.markerSvg;
+    assert.ok(!outSvg.includes("u:p"), outSvg);
+    assert.ok(!outSvg.includes("sec"), outSvg);
+    assert.ok(
+      outSvg.includes('href="https://cdn.example.com/a.png&quot;&lt;x&gt;"'),
+      `expected XML-special chars to stay escaped, got: ${outSvg}`,
+    );
   });
 });
 

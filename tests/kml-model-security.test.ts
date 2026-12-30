@@ -259,4 +259,66 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       document.createElementNS = origCreateElementNS;
     }
   });
+
+  it("pre-fetches public remote DAE textures via fetch with redirect: error and credentials: omit", async () => {
+    const remoteDaeWithPublicTex = TEXTURED_DAE.replace(
+      "https://attacker.example/beacon.png",
+      "https://cdn.example.com/textures/wall.png",
+    );
+    const prevFetch = globalThis.fetch;
+    const fetchedCalls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      fetchedCalls.push({ url, init });
+      if (url.endsWith(".dae")) {
+        return new Response(remoteDaeWithPublicTex, {
+          status: 200,
+          headers: { "content-type": "model/vnd.collada+xml" },
+        });
+      }
+      // Simulate a blocked redirect on the texture URL.
+      throw new TypeError("unexpected redirect");
+    }) as typeof fetch;
+
+    const origCreateElementNS = document.createElementNS.bind(document);
+    const assignedSrcs: string[] = [];
+    document.createElementNS = ((namespace: string | null, qualifiedName: string) => {
+      const el = origCreateElementNS(namespace, qualifiedName);
+      if (qualifiedName === "img") {
+        let currentSrc = "";
+        Object.defineProperty(el, "src", {
+          get() {
+            return currentSrc;
+          },
+          set(value: string) {
+            currentSrc = value;
+            assignedSrcs.push(value);
+            queueMicrotask(() => el.dispatchEvent(new Event("error")));
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElementNS;
+    try {
+      await modelsFromKml(kmlWithModels(["https://example.com/models/building.dae"]), "remote.kml");
+      const texCall = fetchedCalls.find(
+        (c) => c.url === "https://cdn.example.com/textures/wall.png",
+      );
+      assert.ok(texCall, "expected remote DAE texture to be pre-fetched via fetch");
+      assert.equal(texCall.init?.redirect, "error");
+      assert.equal(texCall.init?.credentials, "omit");
+      assert.ok(assignedSrcs.length > 0);
+      for (const src of assignedSrcs) {
+        assert.equal(
+          /^https?:/i.test(src),
+          false,
+          `ColladaLoader must not hand raw network URLs to <img>: ${src}`,
+        );
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      document.createElementNS = origCreateElementNS;
+    }
+  });
 });

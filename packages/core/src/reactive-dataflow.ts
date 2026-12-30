@@ -1467,6 +1467,11 @@ const DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS = new Set([
   "insert",
   "update",
   "delete",
+  "truncate",
+  "merge",
+  "checkpoint",
+  "vacuum",
+  "analyze",
 ]);
 const SUBQUERY_OPEN_PRECEDERS = new Set([
   "as",

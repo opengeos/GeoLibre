@@ -820,11 +820,85 @@ async function readResponseBytesWithinLimit(
   return concatByteChunks(chunks, total);
 }
 
-// Fetch an absolute-URL `.dae`, convert it to a GLB data URL. Textures resolve
-// against the mesh's URL directory (best effort; private/non-HTTP(S) textures
-// are blocked by `convertDaeToGlb`, and CORS-blocked fetches are skipped).
-// `isPrivateHostname` checks the literal host only (client-side DNS resolution
-// is unavailable). Returns null on any failure.
+const MAX_REMOTE_DAE_TEXTURES = 16;
+
+function decodeBasicXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function resolveRemoteTextureHref(rawRef: string, basePath: string): string | null {
+  const trimmed = rawRef.trim();
+  if (!trimmed || /^data:|^blob:/i.test(trimmed)) return null;
+  try {
+    const parsed = basePath ? new URL(trimmed, basePath) : new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (isPrivateHostname(parsed.hostname)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pre-fetch remote COLLADA `<library_images>` textures using `fetch` with
+ * `redirect: "error"`, `credentials: "omit"`, public-host validation, and a
+ * per-texture byte cap, returning a local resolver so `ColladaLoader` never
+ * issues direct `<img>` network requests (which follow redirects and send
+ * cookies).
+ */
+async function prefetchRemoteDaeTextures(
+  daeText: string,
+  basePath: string,
+): Promise<(texturePath: string) => Uint8Array | undefined> {
+  const fetchedByUrl = new Map<string, Uint8Array>();
+  const imageInitRe =
+    /<(?:\w+:)?image\b[^>]*>[\s\S]*?<(?:\w+:)?init_from\b[^>]*>([\s\S]*?)<\/(?:\w+:)?init_from>/gi;
+  const candidateUrls: string[] = [];
+  const seen = new Set<string>();
+  for (const match of daeText.matchAll(imageInitRe)) {
+    const rawRef = decodeBasicXmlEntities(match[1]).trim();
+    const resolvedUrl = resolveRemoteTextureHref(rawRef, basePath);
+    if (!resolvedUrl || seen.has(resolvedUrl)) continue;
+    seen.add(resolvedUrl);
+    candidateUrls.push(resolvedUrl);
+    if (candidateUrls.length >= MAX_REMOTE_DAE_TEXTURES) break;
+  }
+
+  for (const url of candidateUrls) {
+    try {
+      const response = await fetch(url, {
+        redirect: "error",
+        credentials: "omit",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) continue;
+      const contentLength = response.headers.get("content-length");
+      if (contentLength !== null && Number(contentLength) > MAX_OVERLAY_IMAGE_BYTES) continue;
+      const bytes = await readResponseBytesWithinLimit(response, MAX_OVERLAY_IMAGE_BYTES);
+      if (bytes && bytes.byteLength > 0) {
+        fetchedByUrl.set(url, bytes);
+      }
+    } catch {
+      // Blocked redirect, CORS error, timeout, or network error: skip texture.
+    }
+  }
+
+  return (texturePath: string): Uint8Array | undefined => {
+    const resolvedUrl = resolveRemoteTextureHref(texturePath, basePath);
+    return resolvedUrl ? fetchedByUrl.get(resolvedUrl) : undefined;
+  };
+}
+
+// Fetch an absolute-URL `.dae`, convert it to a GLB data URL. Textures are
+// pre-fetched with `redirect: "error"` and `credentials: "omit"` against the
+// mesh's URL directory so `ColladaLoader` never issues direct network `<img>`
+// requests. `isPrivateHostname` checks the literal host only (client-side DNS
+// resolution is unavailable). Returns null on any failure.
 async function fetchDaeAsGlbDataUrl(href: string): Promise<{
   url: string;
   radiusMeters: number;
@@ -882,7 +956,8 @@ async function fetchDaeAsGlbDataUrl(href: string): Promise<{
     }
     const daeText = new TextDecoder("utf-8").decode(bytes);
     const basePath = parsed.href.slice(0, parsed.href.lastIndexOf("/") + 1);
-    return await daeToGlbDataUrl(daeText, href, undefined, basePath);
+    const resolveTexture = await prefetchRemoteDaeTextures(daeText, basePath);
+    return await daeToGlbDataUrl(daeText, href, resolveTexture, "");
   } catch (error) {
     if (error instanceof TypeError) {
       console.warn(

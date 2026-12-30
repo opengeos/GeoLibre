@@ -154,23 +154,47 @@ function isRemoteOrVsiSource(value: string): boolean {
   return REMOTE_URI_SCHEME_RE.test(value) || isGdalVsiPath(value);
 }
 
-/** Named reader parameters that name an input source rather than a formatting/parse option. */
-const SOURCE_NAMED_READER_PARAMS = new Set([
-  "file",
-  "files",
-  "path",
-  "paths",
-  "url",
-  "urls",
-  "source",
-  "sources",
-  "uri",
-  "uris",
-  "dsn",
-  "connection",
-  "conn",
-  "database",
-  "db",
+/**
+ * Known non-source DuckDB/spatial reader formatting and schema options skipped
+ * during source-URL extraction. Unknown named parameters fail closed and are
+ * still inspected as potential source paths.
+ */
+const NON_SOURCE_NAMED_READER_OPTIONS = new Set([
+  "all_varchar",
+  "auto_detect",
+  "columns",
+  "comment",
+  "compression",
+  "dateformat",
+  "decimal_separator",
+  "delim",
+  "dtypes",
+  "encoding",
+  "escape",
+  "filename",
+  "format",
+  "header",
+  "hive_partitioning",
+  "ignore_errors",
+  "layer",
+  "max_line_size",
+  "maximum_object_size",
+  "names",
+  "new_line",
+  "null_padding",
+  "nullstr",
+  "quote",
+  "range",
+  "records",
+  "sample_size",
+  "sep",
+  "sheet",
+  "skip",
+  "stop_at_empty",
+  "strict_mode",
+  "timestampformat",
+  "types",
+  "union_by_name",
 ]);
 
 function namedReaderOptionName(argTokens: readonly SqlScanToken[]): string | null {
@@ -333,7 +357,7 @@ export function extractExternalSourceUrls(sql: string): string[] {
       }
       for (const arg of args) {
         const optName = namedReaderOptionName(arg);
-        if (optName !== null && !SOURCE_NAMED_READER_PARAMS.has(optName)) {
+        if (optName !== null && NON_SOURCE_NAMED_READER_OPTIONS.has(optName)) {
           continue;
         }
         for (const inner of arg) {
