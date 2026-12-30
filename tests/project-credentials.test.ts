@@ -1044,10 +1044,7 @@ describe("registry-declared publishable plugin settings", () => {
       prologOut.includes('<?xml-stylesheet type="text/css" href="https://cdn.example/a.css"?>'),
       prologOut,
     );
-    assert.ok(
-      prologOut.includes('<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd">'),
-      prologOut,
-    );
+    assert.ok(prologOut.includes('<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd">'), prologOut);
     assert.ok(
       prologOut.includes("<text>&amp;quot; https://cdn.example/x</text>"),
       `single-pass XML decoding must not double-decode &amp;quot;: ${prologOut}`,
