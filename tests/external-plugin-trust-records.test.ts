@@ -124,6 +124,53 @@ describe("external plugin trust records", () => {
     assert.equal(injectedStyles, 1, "a host plugin's style is injected");
   });
 
+  it("classes a marketplace install as registry-reviewed from its pin when no registry is consulted", async () => {
+    const { computePluginBundleHash } =
+      await import("../apps/geolibre-desktop/src/lib/plugin-integrity");
+    const { pinRegistryEntryBundle } =
+      await import("../apps/geolibre-desktop/src/lib/plugin-registry");
+    const entrySource = served.get(ENTRY_URL)!;
+    const styleSource = served.get(STYLE_URL)!;
+    const bundleSha256 = await computePluginBundleHash({
+      entrySource,
+      styleSource,
+      manifest: JSON.parse(served.get(MANIFEST_URL)!),
+    });
+    // The marketplace pinned the announced hash at install time; the default
+    // policy consults no registry on the next start.
+    pinRegistryEntryBundle({
+      id: "trust-demo",
+      name: "Trust Demo",
+      version: "1.0.0",
+      manifestUrl: MANIFEST_URL,
+      bundleSha256,
+    });
+    const result = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
+      policy: null,
+    });
+    assert.deepEqual(result.loadedPluginIds, ["trust-demo"]);
+    let record = externalPlugins.getExternalPluginTrustRecords().get("trust-demo");
+    assert.equal(record?.source, "registry");
+    assert.equal(record?.trust, "registry-reviewed");
+    assert.equal(record?.hashPinned, true);
+    assert.equal(record?.runtime, "host");
+
+    // The pin never vouches for the host runtime: under the sandbox policy with
+    // a registry that was consulted and does not list the URL, the registry wins.
+    externalPlugins.unloadRemovedUrlPlugins(manager, [], app);
+    manager = new PluginManagerCtor();
+    const consulted = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
+      policy: ENFORCED,
+      registryConsulted: true,
+    });
+    assert.deepEqual(consulted.loadedPluginIds, ["trust-demo"]);
+    record = externalPlugins.getExternalPluginTrustRecords().get("trust-demo");
+    assert.equal(record?.source, "manifest-url");
+    assert.equal(record?.trust, "local-unsigned");
+    assert.equal(record?.runtime, "worker");
+    assert.equal(record?.sandboxForced, true);
+  });
+
   it("forces an unsigned host plugin into the worker sandbox under requireSandboxForUntrusted and withholds its style", async () => {
     let notified = 0;
     const unsubscribe = externalPlugins.subscribeToExternalPluginTrust(() => void (notified += 1));

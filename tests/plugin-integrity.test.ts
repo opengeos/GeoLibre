@@ -6,6 +6,7 @@ import {
   computePluginBundleHash,
   getPluginBundlePin,
   getPluginBundlePinVersion,
+  isPluginBundlePinRegistryReviewed,
   matchesPluginBundleHash,
   pinPluginBundle,
   removePluginBundlePin,
@@ -406,5 +407,40 @@ describe("plugin bundle integrity pinning", () => {
     assert.equal(getPluginBundlePinVersion(url), "1.0.2");
     await verifyPluginBundleIntegrity(url, bundle);
     assert.equal(getPluginBundlePinVersion(url), "1.0.2");
+  });
+
+  it("remembers that a registry install announced the pinned hash, across re-pins of the same bundle", async () => {
+    const url = "https://plugins.example.com/reviewed/plugin.json";
+    const manifest = { id: "reviewed", name: "Reviewed", version: "1.0.0", entry: "entry.js" };
+    const bundle = { entrySource: "v1", styleSource: null, manifest };
+    const hash = await computePluginBundleHash(bundle);
+
+    // A hash learnt on first use is not the registry's.
+    await verifyPluginBundleIntegrity(url, bundle, "1.0.0");
+    assert.equal(isPluginBundlePinRegistryReviewed(url), false);
+
+    // A marketplace install pins the announced hash (here a v1 one, the kind
+    // the hosted registry publishes) and marks it as the registry's.
+    pinRegistryEntryBundle({
+      id: "reviewed",
+      name: "Reviewed",
+      version: "1.0.0",
+      manifestUrl: url,
+      bundleSha256: await computeLegacyPluginBundleHash(bundle),
+    });
+    assert.equal(isPluginBundlePinRegistryReviewed(url), true);
+    // The v1-to-v2 upgrade of the same bundle, and a later version backfill, keep the mark.
+    assert.equal((await verifyPluginBundleIntegrity(url, bundle, "1.0.0")).status, "unchanged");
+    assert.equal(getPluginBundlePin(url), hash);
+    assert.equal(isPluginBundlePinRegistryReviewed(url), true);
+    await verifyPluginBundleIntegrity(url, bundle, "1.0.1");
+    assert.equal(getPluginBundlePinVersion(url), "1.0.1");
+    assert.equal(isPluginBundlePinRegistryReviewed(url), true);
+
+    // A pin the user writes by accepting a changed bundle is theirs, not the registry's.
+    pinPluginBundle(url, "v2:" + "0".repeat(64), "2.0.0", "reviewed");
+    assert.equal(isPluginBundlePinRegistryReviewed(url), false);
+    removePluginBundlePin(url);
+    assert.equal(isPluginBundlePinRegistryReviewed(url), false);
   });
 });

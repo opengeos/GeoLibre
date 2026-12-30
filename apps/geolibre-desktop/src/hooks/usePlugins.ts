@@ -578,9 +578,12 @@ export async function upgradeExternalPlugin(
     [manifestUrl],
     bundledManifestUrls,
   );
+  // Only the marketplace's Update action names an expected hash, so where no
+  // registry was consulted that hash is the registry's vouch for this URL.
   const source = bundledManifestUrls.includes(manifestUrl)
     ? "bundled"
-    : registryUrls.registry.includes(manifestUrl)
+    : registryUrls.registry.includes(manifestUrl) ||
+        (!registryUrls.consulted && expectedHash !== undefined)
       ? "registry"
       : "manifest-url";
   await reloadExternalUrlPlugin(manager, manifestUrl, createAppAPI(mapControllerRef), {
@@ -1132,6 +1135,8 @@ export function bundledPluginManifestUrls(): string[] {
 
 /** Installed manifest URLs the deployment registry recognises, by what the entry vouches for. */
 interface RegistryUrlClassification {
+  /** Whether a registry was fetched in this classification (false: lists are empty by default or on failure). */
+  consulted: boolean;
   /** Entries policy allows, whatever they carry. */
   registry: string[];
   /** Allowed entries with a reviewed `bundleSha256` (trust level `registry-reviewed`). */
@@ -1140,7 +1145,12 @@ interface RegistryUrlClassification {
   trustedHost: string[];
 }
 
-const NO_REGISTRY_URLS: RegistryUrlClassification = { registry: [], reviewed: [], trustedHost: [] };
+const NO_REGISTRY_URLS: RegistryUrlClassification = {
+  consulted: false,
+  registry: [],
+  reviewed: [],
+  trustedHost: [],
+};
 
 /**
  * Installed URL settings do not retain their marketplace origin. Under a
@@ -1167,6 +1177,7 @@ async function registryManifestUrlsForPolicy(
       (entry) => evaluatePlugin(entry.id, "registry", policy).allowed,
     );
     return {
+      consulted: true,
       registry: allowed.map((entry) => entry.manifestUrl),
       reviewed: allowed.filter((entry) => entry.bundleSha256).map((entry) => entry.manifestUrl),
       trustedHost: allowed.filter((entry) => entry.trustedHost).map((entry) => entry.manifestUrl),
@@ -1304,6 +1315,7 @@ async function runEnsureExternalPluginsLoadedWithSettings(
             registryManifestUrls,
             registryReviewedManifestUrls: registryUrls.reviewed,
             registryTrustedHostManifestUrls: registryUrls.trustedHost,
+            registryConsulted: registryUrls.consulted,
             configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
             signal: scanAbort.signal,
           },

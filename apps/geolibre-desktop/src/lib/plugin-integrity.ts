@@ -146,6 +146,13 @@ interface PinRecord {
   version?: string;
   /** Optional plugin id recorded with the pin (for example from a registry install). */
   pluginId?: string;
+  /**
+   * The hash was announced by the configured plugin registry (a marketplace
+   * install or update), not learnt from the first download. Installed URL
+   * settings do not retain their marketplace origin, so this is what lets a
+   * later load class the plugin as registry-reviewed without a registry fetch.
+   */
+  registryReviewed?: true;
 }
 
 /**
@@ -190,12 +197,13 @@ function readPins(): Record<string, PinRecord> {
         if (typeof value === "string") {
           pins[url] = { hash: value };
         } else if (value && typeof value === "object") {
-          const { hash, version, pluginId } = value as Partial<PinRecord>;
+          const { hash, version, pluginId, registryReviewed } = value as Partial<PinRecord>;
           if (typeof hash === "string") {
             pins[url] = {
               hash,
               ...(typeof version === "string" ? { version } : {}),
               ...(typeof pluginId === "string" ? { pluginId } : {}),
+              ...(registryReviewed === true ? { registryReviewed: true as const } : {}),
             };
           }
         }
@@ -225,6 +233,11 @@ export function getPluginBundlePinVersion(url: string): string | null {
   return readPins()[url]?.version ?? null;
 }
 
+/** Whether the hash pinned for a URL was announced by the plugin registry. */
+export function isPluginBundlePinRegistryReviewed(url: string): boolean {
+  return readPins()[url]?.registryReviewed === true;
+}
+
 /**
  * Record (or overwrite) the trusted hash for a URL. Called on first trusted load
  * and whenever the user explicitly reloads/accepts a new version.
@@ -233,18 +246,23 @@ export function getPluginBundlePinVersion(url: string): string | null {
  * @param hash - The bundle hash to trust from now on.
  * @param version - The manifest version of the pinned bundle, kept so a later
  *   registry release can be offered as an update instead of a failure.
+ * @param pluginId - The plugin id the pin belongs to, when known.
+ * @param registryReviewed - Whether the registry announced this hash. A pin
+ *   learnt from the first download never is.
  */
 export function pinPluginBundle(
   url: string,
   hash: string,
   version?: string,
   pluginId?: string,
+  registryReviewed?: boolean,
 ): void {
   const pins = readPins();
   pins[url] = {
     hash,
     ...(version !== undefined ? { version } : {}),
     ...(pluginId !== undefined ? { pluginId } : {}),
+    ...(registryReviewed === true ? { registryReviewed: true as const } : {}),
   };
   writePins(pins);
 }
@@ -330,7 +348,13 @@ export async function verifyPluginBundleIntegrity(
     // is fetched. The update check compares against this, so it must describe
     // the bundle the hash belongs to.
     if (version !== undefined && pin.version !== version) {
-      pinPluginBundle(url, currentHash, version, bundle.manifest?.id ?? pin.pluginId);
+      pinPluginBundle(
+        url,
+        currentHash,
+        version,
+        bundle.manifest?.id ?? pin.pluginId,
+        pin.registryReviewed,
+      );
     }
     return { status: "unchanged" };
   }
@@ -356,6 +380,7 @@ export async function verifyPluginBundleIntegrity(
         currentHash,
         version ?? pin.version,
         bundle.manifest?.id ?? knownPluginId,
+        pin.registryReviewed,
       );
       return { status: "unchanged" };
     }

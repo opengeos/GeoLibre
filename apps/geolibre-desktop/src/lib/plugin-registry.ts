@@ -437,7 +437,7 @@ export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
     // with fields v1 leaves out is held back for the user to accept.
     const pinned = getPluginBundlePin(entry.manifestUrl);
     const firstLoad = pinned === null || isLegacyPluginBundleHash(pinned);
-    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id);
+    pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, true);
     if (firstLoad) acceptPluginInstall(entry.manifestUrl, entry.bundleSha256);
   }
 }

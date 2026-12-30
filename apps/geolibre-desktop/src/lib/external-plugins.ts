@@ -42,6 +42,7 @@ import { loadPluginStyleReader } from "./plugin-layer-style";
 import {
   computeLegacyPluginBundleHash,
   computePluginBundleHash,
+  isPluginBundlePinRegistryReviewed,
   matchesPluginBundleHash,
   pinPluginBundle,
   removePluginBundlePin,
@@ -272,6 +273,14 @@ export async function loadExternalPlugins(
     registryReviewedManifestUrls?: readonly string[];
     /** Registry URLs whose entry carries `trustedHost: true` (host runtime kept under the sandbox policy). */
     registryTrustedHostManifestUrls?: readonly string[];
+    /**
+     * Whether the three registry lists above come from a registry fetched in
+     * this load. When they do not (the default policy consults no registry,
+     * or the fetch failed), a URL whose pinned hash the registry announced at
+     * install time still classes as `registry` / reviewed from the pin; the
+     * `trustedHost` vouch is never taken from the pin.
+     */
+    registryConsulted?: boolean;
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
     /** Override host plugin API version for compatibility checks (defaults to resolveHostPluginApiVersion()). */
@@ -298,8 +307,18 @@ export async function loadExternalPlugins(
   const registryUrls = new Set(options.registryManifestUrls ?? []);
   const registryReviewedUrls = new Set(options.registryReviewedManifestUrls ?? []);
   const registryTrustedHostUrls = new Set(options.registryTrustedHostManifestUrls ?? []);
+  // Installed URL settings do not retain their marketplace origin. The registry
+  // lists say what the registry vouches for now; where no registry was
+  // consulted, the pin a marketplace install wrote (and the hash check above
+  // confirmed) says what vouched at install time.
+  const pinnedByRegistry = (url: string): boolean =>
+    options.registryConsulted !== true && isPluginBundlePinRegistryReviewed(url);
   const urlSource = (url: string): PluginSource =>
-    bundledUrls.has(url) ? "bundled" : registryUrls.has(url) ? "registry" : "manifest-url";
+    bundledUrls.has(url)
+      ? "bundled"
+      : registryUrls.has(url) || pinnedByRegistry(url)
+        ? "registry"
+        : "manifest-url";
   // The filesystem scan (Tauri IPC + disk), the manifest URL fetches (network),
   // and the IndexedDB read (web-installed archives) are independent, so overlap
   // them. Web-installed archives are the browser counterpart of the desktop
@@ -396,7 +415,8 @@ export async function loadExternalPlugins(
           source,
           policy,
           reviewedHash:
-            bundle.sourceUrl !== undefined && registryReviewedUrls.has(bundle.sourceUrl),
+            bundle.sourceUrl !== undefined &&
+            (registryReviewedUrls.has(bundle.sourceUrl) || pinnedByRegistry(bundle.sourceUrl)),
           trustedHost:
             bundle.sourceUrl !== undefined && registryTrustedHostUrls.has(bundle.sourceUrl),
         },
@@ -1421,6 +1441,9 @@ async function reloadExternalUrlPluginUncoalesced(
   },
 ): Promise<GeoLibrePlugin> {
   const policy = options.policy === undefined ? getDeploymentPolicy() : options.policy;
+  // A registry update that names the hash it expects is a reviewed install;
+  // the pin written below remembers that for later loads.
+  const reviewedHash = options.source === "registry" && options.expectedHash !== undefined;
   let existingId: string | null = null;
   for (const [id, source] of externallyLoadedPluginSources) {
     if (source === manifestUrl) {
@@ -1488,7 +1511,7 @@ async function reloadExternalUrlPluginUncoalesced(
     plugin = await importExternalPlugin(bundle, undefined, resolveHostPluginApiVersion(app), {
       source: options.source ?? "manifest-url",
       policy,
-      reviewedHash: options.source === "registry" && options.expectedHash !== undefined,
+      reviewedHash,
       trustedHost: options.trustedHost,
     });
   } finally {
@@ -1507,7 +1530,7 @@ async function reloadExternalUrlPluginUncoalesced(
     }
     manager.register(plugin);
     externallyLoadedPluginSources.set(plugin.id, manifestUrl);
-    pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
+    pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version, plugin.id, reviewedHash);
     heldBackBundles.delete(manifestUrl);
     if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
       injectExternalPluginStyle(plugin.id, bundle.styleSource);
@@ -1553,7 +1576,7 @@ async function reloadExternalUrlPluginUncoalesced(
   externallyLoadedPluginSources.set(plugin.id, manifestUrl);
   // Explicit user reload: accept this version as the new trusted baseline so the
   // next auto-scan doesn't flag it as changed.
-  pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version);
+  pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version, plugin.id, reviewedHash);
   if (bundle.styleSource && loadedPluginRuntime(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
