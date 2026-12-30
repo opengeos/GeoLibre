@@ -1189,6 +1189,37 @@ test("searchStacApi sends spatial, temporal, and collection filters and follows 
   });
 });
 
+for (const refusesPost of [false, true]) {
+  test(`searchStacApi resolves links against the address a ${refusesPost ? "GET" : "POST"} was redirected to`, async () => {
+    const fetcher = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (refusesPost && init?.method === "POST") throw new Error("405 Method Not Allowed");
+      const response = jsonResponse({
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", id: "one", properties: {}, assets: { d: { href: "./d.tif" } } },
+        ],
+        links: [{ rel: "next", href: "./search?page=2" }],
+      });
+      Object.defineProperty(response, "url", { value: "https://new.example/v2/stac/search" });
+      return response;
+    }) as typeof fetch;
+    const result = await searchStacApi(
+      {
+        url: "https://old.example/stac/",
+        title: "Moved",
+        isApi: true,
+        searchUrl: "https://old.example/stac/search",
+        collections: [],
+        root: {},
+      },
+      { limit: 10 },
+      fetcher,
+    );
+    assert.equal(result.items[0].assets.d.href, "https://new.example/v2/stac/d.tif");
+    assert.equal(result.next?.href, "https://new.example/v2/stac/search?page=2");
+  });
+}
+
 test("searchStacApi falls back to GET when the search endpoint rejects POST", async () => {
   const calls: Array<{ url: string; method?: string }> = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
