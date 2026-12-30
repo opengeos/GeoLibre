@@ -592,11 +592,15 @@ describe("RelayDoc", () => {
       "local",
     );
     const lockedPartial = Y.mergeUpdates([guestUpdates[0], missingDep]);
-    const lockedRes = relay.receive("guest", { update: encodeBase64(lockedPartial) }, {
-      canEdit: true,
-      isHost: false,
-      lockedLayerIds: ["a"],
-    });
+    const lockedRes = relay.receive(
+      "guest",
+      { update: encodeBase64(lockedPartial) },
+      {
+        canEdit: true,
+        isHost: false,
+        lockedLayerIds: ["a"],
+      },
+    );
     assert.equal(lockedRes.status, "error");
     assert.equal((lockedRes as { code: string }).code, "resync");
     assert.equal((relay.materialize().layers as { name: string }[])[0].name, "A");

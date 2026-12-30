@@ -192,7 +192,10 @@ describe("applyLayerJoins", () => {
       polluted: true,
     });
     assert.equal(Object.hasOwn(features[1].properties!, "__proto__"), true);
-    assert.equal(Object.getOwnPropertyDescriptor(features[1].properties!, "__proto__")?.value, null);
+    assert.equal(
+      Object.getOwnPropertyDescriptor(features[1].properties!, "__proto__")?.value,
+      null,
+    );
 
     const stripped = stripJoinFields(features, joins);
     assert.equal(Object.hasOwn(stripped[0].properties!, "__proto__"), false);
