@@ -1335,14 +1335,22 @@ export class PluginManager {
         setTimeout(() => collapsible.collapse?.(), 0);
       }, 0);
     };
-    const collapseRestoredRightPanel = (panelId: string): void => {
-      app.collapseRightPanel?.(panelId);
+    // A restored plugin can keep the app it was restored with and open its panel
+    // later from its own map button. Its code may load for a while, so the timing
+    // alone cannot tell that apart from a plugin opening itself. Only a panel
+    // opened during a click (not the one that opened the project) is the user's.
+    const currentEvent = () => (globalThis as { event?: Event }).event;
+    const restoreEvent = currentEvent();
+    const openedByClick = (): boolean => {
+      const event = currentEvent();
+      return event?.type === "click" && event !== restoreEvent;
     };
     // The panel of a plugin the user just chose stays open: a restored one waits
     // in the rail instead of taking its place.
+    const chosen = new Set(switchedOn);
     const chosenPanelIsOpen = (): boolean => {
       const owner = getExpandedRightPanelOwner();
-      return owner !== null && switchedOn.includes(owner);
+      return owner !== null && chosen.has(owner);
     };
     // A plugin that persists its own collapsed state is exempt: the saved
     // project already says whether its panel should be open, and collapsing it
@@ -1357,8 +1365,11 @@ export class PluginManager {
             {
               assistantTools,
               onControlAdded: collapseRestoredPanel,
-              onRightPanelOpened: collapseRestoredRightPanel,
-              keepRightPanelInRail: chosenPanelIsOpen,
+              onRightPanelOpened: (panelId) => {
+                if (openedByClick()) chosen.add(id);
+                else app.collapseRightPanel?.(panelId);
+              },
+              keepRightPanelInRail: () => !openedByClick() && chosenPanelIsOpen(),
             },
             restorePass,
           );

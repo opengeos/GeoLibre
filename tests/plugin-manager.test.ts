@@ -1457,6 +1457,115 @@ describe("PluginManager panel auto-expand on restore", () => {
     assert.equal(collapsed, true, "a restored native right panel must remain collapsed");
   });
 
+  /** Runs a callback as the listener of a DOM event of this type. */
+  const during = (type: string, run: () => void) => {
+    const scope = globalThis as { event?: unknown };
+    scope.event = { type };
+    try {
+      run();
+    } finally {
+      delete scope.event;
+    }
+  };
+
+  for (const mount of ["at once", "after its code has loaded"]) {
+    it(`lets a plugin restored ${mount} open its right panel only on a click`, async () => {
+      const manager = new PluginManager();
+      let collapsed = true;
+      let open = () => {};
+      let load = () => {};
+      const loaded = new Promise<void>((resolve) => {
+        load = resolve;
+      });
+      const mockApp = {
+        openRightPanel: () => {
+          collapsed = false;
+          return true;
+        },
+        collapseRightPanel: () => {
+          collapsed = true;
+        },
+      } as unknown as GeoLibreAppAPI;
+      const activate = (api: GeoLibreAppAPI) => {
+        open = () => api.openRightPanel?.("grid-panel");
+        open();
+      };
+      manager.register(
+        testPlugin({
+          id: "grid",
+          activate: (api) => {
+            if (mount === "at once") return activate(api);
+            // Not returned: the manager cannot tell when the plugin is ready.
+            void loaded.then(() => activate(api));
+          },
+        }),
+      );
+      // Opening a project is a click too.
+      during("click", () => {
+        manager.restoreProjectState(
+          { manifestUrls: [], activePluginIds: ["grid"], mapControlPositions: {}, settings: {} },
+          mockApp,
+        );
+        // Cached code can mount while that click is still being handled.
+        open();
+      });
+      await flushTimers();
+      load();
+      await flushTimers();
+      assert.equal(collapsed, true, "the restore itself must not leave the panel open");
+      open();
+      during("message", open);
+      assert.equal(collapsed, true, "nor may the plugin open it by itself later");
+
+      during("click", open);
+      assert.equal(collapsed, false, "a click on its button must open the panel");
+    });
+  }
+
+  it("takes the place of a chosen panel only on a click", () => {
+    __resetRightPanelRegistryForTests();
+    const manager = new PluginManager();
+    const host = {
+      registerRightPanel,
+      openRightPanel,
+      collapseRightPanel,
+    } as unknown as GeoLibreAppAPI;
+    let open = () => {};
+    const opens = new Map<string, () => void>();
+    const withPanel = (id: string) =>
+      testPlugin({
+        id,
+        activate: (api) => {
+          api.registerRightPanel?.({ id: `${id}-panel`, title: id, render: () => {} });
+          open = () => api.openRightPanel?.(`${id}-panel`);
+          opens.set(id, open);
+          open();
+        },
+      });
+    manager.register(withPanel("catalog"));
+    manager.activate("catalog", host);
+    manager.register(withPanel("late"));
+    manager.register(withPanel("grid"));
+    manager.restoreProjectState(
+      {
+        manifestUrls: [],
+        activePluginIds: ["late", "grid"],
+        mapControlPositions: {},
+        settings: {},
+      },
+      host,
+      { keepChoices: ["catalog"] },
+    );
+    open();
+    assert.equal(getRightPanelSnapshot().activeId, "catalog-panel");
+    during("click", open);
+    assert.equal(getRightPanelSnapshot().activeId, "grid-panel");
+    opens.get("late")?.();
+    assert.equal(getRightPanelSnapshot().activeId, "grid-panel", "now that is the chosen one");
+    assert.equal(getRightPanelSnapshot().collapsed, false);
+    __resetRightPanelRegistryForTests();
+  });
+
   it("deactivates an opted-in plugin when its native panel closes", async () => {
     const manager = new PluginManager();
     let registeredPanel = null as RightPanel | null;
