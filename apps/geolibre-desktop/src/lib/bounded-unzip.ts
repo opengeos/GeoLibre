@@ -19,12 +19,15 @@ export type ZipLimitReason = "entries" | "entry-size" | "total-size";
 export class ZipLimitError extends Error {
   readonly reason: ZipLimitReason;
   readonly limit: number;
+  /** The entry that broke the limit, for `"entry-size"` errors. */
+  readonly entryName?: string;
 
-  constructor(reason: ZipLimitReason, limit: number, message: string) {
+  constructor(reason: ZipLimitReason, limit: number, message: string, entryName?: string) {
     super(message);
     this.name = "ZipLimitError";
     this.reason = reason;
     this.limit = limit;
+    if (entryName !== undefined) this.entryName = entryName;
   }
 }
 
@@ -139,6 +142,7 @@ function planBoundedUnzip(bytes: Uint8Array, options: BoundedUnzipOptions): Unzi
           "entry-size",
           maxEntryBytes,
           `ZIP entry '${file.name}' exceeds the ${maxEntryBytes}-byte size limit.`,
+          file.name,
         );
       }
       totalBytes += effectiveSize;
@@ -174,6 +178,7 @@ function assertDecompressedBounds(
         "entry-size",
         maxEntryBytes,
         `ZIP entry '${name}' exceeds the ${maxEntryBytes}-byte size limit.`,
+        name,
       );
     }
     totalBytes += payload.byteLength;

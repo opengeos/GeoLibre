@@ -17,6 +17,14 @@ import {
 const PROBE_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Most files of an archive looked into, nearest the root first. */
 const PROBE_MAX_ENTRIES = 16;
+/**
+ * Entries a city-model archive may list. Textured CityGML/CityJSON exports
+ * carry one file per texture and run to tens of thousands of entries, more
+ * than the general zip default allows, so the cap here is the most a non-zip64
+ * archive can hold (and the most fflate reads). Only the few entries the probes
+ * select are ever inflated, and the archive size is capped by the callers.
+ */
+export const CITY_MODEL_MAX_ZIP_ENTRIES = 0xffff;
 /** Most bytes of image data URLs kept for one model, however many textures name an image. */
 export const CITY_TEXTURE_MAX_BYTES = 100 * 1024 * 1024;
 /** Most bytes of images unpacked from one archive: what fits in the data URLs kept. */
@@ -62,6 +70,7 @@ function unzip(
     // The probe budgets below pick what is read; the bounded reader caps the
     // entry count and re-checks every inflated entry.
     return unzipBoundedSync(bytes, {
+      maxEntries: CITY_MODEL_MAX_ZIP_ENTRIES,
       filter: (file) => wanted(file.name, file.originalSize, file.compression),
     });
   } catch (error) {

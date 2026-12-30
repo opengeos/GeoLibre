@@ -4,14 +4,21 @@ import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 import { createEmptyProject } from "@geolibre/core";
 import { gzipSync, strToU8, zipSync, zlibSync } from "fflate";
+import { unzipBoundedSync } from "../apps/geolibre-desktop/src/lib/bounded-unzip";
 import {
   InflateLimitError,
   gunzipBounded,
   unzlibBounded,
 } from "../apps/geolibre-desktop/src/lib/bounded-gunzip";
-import { DEFAULT_MAX_ZIP_ENTRIES } from "../apps/geolibre-desktop/src/lib/bounded-unzip";
+import {
+  DEFAULT_MAX_ZIP_ENTRIES,
+  ZipLimitError,
+} from "../apps/geolibre-desktop/src/lib/bounded-unzip";
 import { CityJsonError } from "../apps/geolibre-desktop/src/lib/cityjson";
-import { readArchiveModel } from "../apps/geolibre-desktop/src/lib/city-model-zip";
+import {
+  CITY_MODEL_MAX_ZIP_ENTRIES,
+  readArchiveModel,
+} from "../apps/geolibre-desktop/src/lib/city-model-zip";
 import { ImdfArchiveError, readImdfZip } from "../apps/geolibre-desktop/src/lib/imdf";
 import {
   MAX_INLINE_FRAGMENT_ENCODED_BYTES,
@@ -23,9 +30,12 @@ import { decompressTileData } from "../apps/geolibre-desktop/src/lib/mbtiles-sql
 const ROOT = join(import.meta.dirname, "..");
 
 /**
- * Every place the app inflates untrusted bytes
- * goes through a bounded helper. The static guard below is the contract; the
- * functional tests show the bounds hold where they were missing before.
+ * Every first-party import of an fflate inflater (and every `pako` import or
+ * `DecompressionStream`) under the app, packages and workers goes through a
+ * bounded helper. The static guard below is that contract; it does not see
+ * third-party libraries that inflate internally (loaders.gl, geotiff, zarr,
+ * shpjs), which keep their own limits. The functional tests show the bounds
+ * hold where they were missing before.
  */
 describe("archive and gzip bounds", () => {
   /** fflate symbols that inflate; importing one outside the allowlist fails the guard. */
@@ -41,6 +51,8 @@ describe("archive and gzip bounds", () => {
     "apps/geolibre-desktop/src/lib/geopdf/pdf-objects.ts",
     // inflateCapped(): MAX_LABEL_BYTES with an InflateBudget.
     "packages/plugins/src/plugins/point-cloud-annotation/label-store.ts",
+    // DecompressionStream read chunk by chunk against MAX_PMTILES_BLOCK_BYTES.
+    "apps/geolibre-mcp-app/src/pmtiles-preview.ts",
   ]);
 
   function* sourceFiles(dir: string): Generator<string> {
@@ -54,16 +66,37 @@ describe("archive and gzip bounds", () => {
 
   it("inflates only through the bounded helpers", () => {
     const offenders: string[] = [];
-    for (const base of ["apps/geolibre-desktop/src", "packages", "workers"]) {
+    for (const base of [
+      "apps/geolibre-desktop/src",
+      "apps/geolibre-mcp-app/src",
+      "packages",
+      "workers",
+    ]) {
       for (const file of sourceFiles(join(ROOT, base))) {
         const text = readFileSync(file, "utf8");
         const imports = [...text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']fflate["']/g)];
-        if (imports.length === 0 && !/from\s*["']pako["']|DecompressionStream\(/.test(text))
+        // A namespace or dynamic import reaches every inflater, so the code
+        // (comments stripped) is searched for any inflater name.
+        const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        const whole =
+          /import\s*\*\s*as\s+\w+\s*from\s*["']fflate["']|import\(\s*["']fflate["']\s*\)/.test(
+            code,
+          ) && INFLATING.test(code);
+        if (
+          imports.length === 0 &&
+          !whole &&
+          !/from\s*["']pako["']|DecompressionStream\(/.test(text)
+        )
           continue;
+        // Type-only imports erase at build time and inflate nothing.
         const names = imports.flatMap((m) =>
-          m[1].split(",").map((n) => n.trim().replace(/^type\s+/, "")),
+          m[1]
+            .split(",")
+            .map((n) => n.trim())
+            .filter((n) => n && !/^type\s/.test(n)),
         );
         const inflating = names.filter((n) => INFLATING.test(n));
+        if (whole) inflating.push("fflate (namespace or dynamic import)");
         const pako = /from\s*["']pako["']/.test(text);
         const stream = /new DecompressionStream\(/.test(text);
         if ((inflating.length > 0 || pako || stream) && !ALLOWED.has(relative(ROOT, file))) {
@@ -130,17 +163,41 @@ describe("archive and gzip bounds", () => {
     assert.equal(decompressTileData(raw, 16), raw);
   });
 
-  it("IMDF and city-model archives refuse an archive past the entry cap, with their own error types", () => {
+  it("IMDF and city-model archives refuse an archive past their entry caps, with their own error types", () => {
     const entries: Record<string, Uint8Array> = {};
     for (let i = 0; i <= DEFAULT_MAX_ZIP_ENTRIES; i++) entries[`f${i}.txt`] = strToU8("x");
     const archive = zipSync(entries, { level: 0 });
     assert.throws(
       () => readImdfZip(archive),
-      (e) => e instanceof ImdfArchiveError && /more than 16384 entries/.test(e.message),
+      (e) =>
+        e instanceof ImdfArchiveError &&
+        new RegExp(`more than ${DEFAULT_MAX_ZIP_ENTRIES} entries`).test(e.message),
     );
+    // A textured city model lists far more files than the general default, so
+    // the city-model reader accepts every count a non-zip64 archive can declare,
+    // and the same archive gets past its entry cap to the content check.
+    assert.equal(CITY_MODEL_MAX_ZIP_ENTRIES, 0xffff);
     assert.throws(
       () => readArchiveModel(archive, 1024),
-      (e) => e instanceof CityJsonError && e.code === "zip" && /over the limits/.test(e.message),
+      (e) =>
+        e instanceof CityJsonError && e.code === "zip" && /holds no city model/.test(e.message),
+    );
+  });
+
+  it("an oversized entry names itself on the error, quotes and all", () => {
+    // IMDF reports the entry by name from `entryName`, not by parsing the message,
+    // so a name with a quote in it survives.
+    const archive = zipSync({ "it's big.geojson": new Uint8Array(2048) }, { level: 0 });
+    assert.throws(
+      () => unzipBoundedSync(archive, { maxEntryBytes: 1024 }),
+      (e) =>
+        e instanceof ZipLimitError &&
+        e.reason === "entry-size" &&
+        e.entryName === "it's big.geojson",
+    );
+    assert.throws(
+      () => unzipBoundedSync(archive, { maxEntries: 0 }),
+      (e) => e instanceof ZipLimitError && e.reason === "entries" && e.entryName === undefined,
     );
   });
 });

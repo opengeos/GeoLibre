@@ -23,7 +23,11 @@ export class InflateLimitError extends Error {
   }
 }
 
-/** Input slice fed per step; the inflater emits at most a few MB per slice even at deflate's 1032:1 ratio. */
+/**
+ * Input slice fed per step. At deflate's maximum 1032:1 ratio one slice can
+ * emit about 16.5 MiB, which is the most a hostile stream can claim past the
+ * cap before the next check stops it.
+ */
 const INPUT_SLICE_BYTES = 16 * 1024;
 
 function inflateBounded(

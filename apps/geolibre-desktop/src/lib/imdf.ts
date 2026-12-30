@@ -370,7 +370,7 @@ export function readImdfZip(bytes: Uint8Array): ImdfImport | null {
     if (error.reason === "entry-size") {
       throw new ImdfArchiveError(
         translate("addData.imdf.error.entryTooLarge", "{{file}} is larger than 256 MB", {
-          file: /'(.+)' exceeds/.exec(error.message)?.[1] ?? "an entry",
+          file: error.entryName ?? "an entry",
         }),
       );
     }
