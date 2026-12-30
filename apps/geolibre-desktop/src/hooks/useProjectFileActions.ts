@@ -1323,18 +1323,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         setActionError(t("toolbar.error.saveLayerEditsFailed", { count: summary.failed, details }));
         return "cancel";
       }
-      const layers = useAppStore.getState().layers.map((layer) => {
-        if (hasEditedGeometry(layer)) return embedEditedGeometry(layer);
-        if (isReloadableLocalFileLayer(layer)) {
-          return { ...layer, metadata: { ...layer.metadata, localFileReloadable: true } };
-        }
-        const collection = embeddable.get(layer.id);
-        if (collection && layer.metadata.localFileReloadable !== true) {
-          return { ...layer, metadata: { ...layer.metadata, embeddedGeoJSON: collection } };
-        }
-        return layer;
-      });
-      return { layers };
+      return { layers: layersWithSavedSources(useAppStore.getState().layers, embeddable) };
     }
 
     if (requestedChoice === "save-copies") {
@@ -1542,6 +1531,27 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     });
     return { ...(changed ? { layers } : {}), withoutRasters: true };
   };
+
+  // The layers of a project whose local sources are on disk and current:
+  // edited features are embedded (their source no longer matches), local
+  // files become references, and control-managed layers without a path embed
+  // their features. Shared by Save after "write edits to the source files"
+  // and by the portable snapshot, which copies the referenced files itself.
+  const layersWithSavedSources = (
+    layers: GeoLibreLayer[],
+    embeddable: Map<string, FeatureCollection>,
+  ): GeoLibreLayer[] =>
+    layers.map((layer) => {
+      if (hasEditedGeometry(layer)) return embedEditedGeometry(layer);
+      if (isReloadableLocalFileLayer(layer)) {
+        return { ...layer, metadata: { ...layer.metadata, localFileReloadable: true } };
+      }
+      const collection = embeddable.get(layer.id);
+      if (collection && layer.metadata.localFileReloadable !== true) {
+        return { ...layer, metadata: { ...layer.metadata, embeddedGeoJSON: collection } };
+      }
+      return layer;
+    });
 
   // Settles the data questions of a save: which local GeoTIFFs can be embedded,
   // then the one prompt for them and the local vector layers.
@@ -2197,11 +2207,19 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     runSerializedLayerWrite,
     askSaveName,
     buildEmbeddedProject,
-    buildProjectForSnapshot: () => {
-      const built = buildCurrentProject();
+    buildProjectForSnapshot: async () => {
+      const { layers, projectGeneration: snapshotGeneration } = useAppStore.getState();
+      const embeddable = await materializeEmbeddableVectorLayers(layers);
+      if (useAppStore.getState().projectGeneration !== snapshotGeneration) return null;
+      const built = buildCurrentProject(
+        undefined,
+        layersWithSavedSources(useAppStore.getState().layers, embeddable),
+      );
+      const redacted = redactProjectCredentials(excludeHiddenFieldsFromProject(built.project));
       return {
-        project: redactProjectCredentials(excludeHiddenFieldsFromProject(built.project)).project,
+        project: redacted.project,
         defaultProjectName: built.defaultProjectName,
+        redactedCredentials: redacted.redactedCount,
       };
     },
     setActionError,

@@ -454,10 +454,11 @@ export async function exportPortableSnapshot(
       leftover = stagingDir;
     }
     if (error instanceof PortableSnapshotError) throw error;
-    throw new PortableSnapshotError(
-      `Could not write the snapshot: ${error instanceof Error ? error.message : String(error)}`,
-      "write-failed",
-      { destinationDir, leftover },
-    );
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new PortableSnapshotError(`Could not write the snapshot: ${reason}`, "write-failed", {
+      destinationDir,
+      leftover,
+      reason,
+    });
   }
 }

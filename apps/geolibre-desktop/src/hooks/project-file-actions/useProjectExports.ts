@@ -58,10 +58,16 @@ export interface ProjectExportsDeps {
     nameOverride?: string,
   ) => Promise<{ project: GeoLibreProject; defaultProjectName: string }>;
   /**
-   * The project as Save would write it, credentials stripped, local files left
-   * as references (the portable snapshot copies them itself).
+   * The project as Save writes it after the local sources are current: edited
+   * features embedded, local files as references (the portable snapshot copies
+   * them itself), credentials stripped and counted. Null when another project
+   * was opened meanwhile.
    */
-  buildProjectForSnapshot: () => { project: GeoLibreProject; defaultProjectName: string };
+  buildProjectForSnapshot: () => Promise<{
+    project: GeoLibreProject;
+    defaultProjectName: string;
+    redactedCredentials: number;
+  } | null>;
   setActionError: (message: string | null) => void;
 }
 
@@ -642,10 +648,11 @@ export function useProjectExports({
   };
 
   /**
-   * Export a portable snapshot folder: the project, copies
-   * of its local data files and a manifest with SHA-256 checksums, written
+   * Export a portable snapshot folder: the project, copies of its local data
+   * files (with their sidecars) and a manifest with SHA-256 checksums, written
    * under the folder the user picks. Desktop only: the browser cannot write a
-   * folder. Nothing is overwritten; an existing folder of that name is refused.
+   * folder. Nothing is overwritten; an existing folder of that name is
+   * refused, and a failed export leaves no folder behind.
    */
   const handleExportPortableSnapshot = async (): Promise<boolean> => {
     if (!isTauri()) return false;
@@ -653,7 +660,11 @@ export function useProjectExports({
     const parentDir = await pickLocalDirectory();
     if (!parentDir) return false;
     if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-    const { project, defaultProjectName } = buildProjectForSnapshot();
+    const built = await buildProjectForSnapshot();
+    if (!built || useAppStore.getState().projectGeneration !== exportProjectGeneration) {
+      return false;
+    }
+    const { project, defaultProjectName, redactedCredentials } = built;
     const destinationDir = joinLocalPath(parentDir, portableSnapshotFolderName(defaultProjectName));
     try {
       const result = await exportPortableSnapshot(desktopPortableSnapshotIo, project, {
@@ -665,16 +676,50 @@ export function useProjectExports({
         t("notifications.portableSnapshotExported", { count: result.manifest.files.length }),
         { description: result.destinationDir, dedupeKey: "portable-snapshot" },
       );
+      const { skipped } = result.manifest;
+      if (skipped.length > 0) {
+        notify.warning(
+          t("notifications.portableSnapshotSourcesSkipped", {
+            count: skipped.length,
+            names: skipped.map((entry) => entry.sourcePath).join(", "),
+          }),
+          { dedupeKey: "portable-snapshot-skipped" },
+        );
+      }
+      if (redactedCredentials > 0) {
+        notify.warning(
+          t("notifications.portableSnapshotCredentialsRemoved", { count: redactedCredentials }),
+          { dedupeKey: "portable-snapshot-credentials" },
+        );
+      }
       return true;
     } catch (error) {
       console.error("Portable snapshot export failed", error);
-      if (error instanceof PortableSnapshotError && error.code === "destination-exists") {
-        setActionError(t("notifications.portableSnapshotExists", { name: destinationDir }));
-      } else if (error instanceof PortableSnapshotError && error.code === "too-large") {
-        setActionError(t("notifications.portableSnapshotTooLarge"));
-      } else {
+      const snapshotError = error instanceof PortableSnapshotError ? error : null;
+      const detail = snapshotError?.detail ?? {};
+      if (snapshotError?.code === "destination-exists") {
         setActionError(
-          error instanceof Error ? error.message : t("notifications.portableSnapshotFailed"),
+          typeof detail.stagingDir === "string"
+            ? t("notifications.portableSnapshotStagingExists", { name: detail.stagingDir })
+            : t("notifications.portableSnapshotExists", { name: destinationDir }),
+        );
+      } else if (snapshotError?.code === "too-large") {
+        setActionError(t("notifications.portableSnapshotTooLarge"));
+      } else if (snapshotError?.code === "source-missing") {
+        setActionError(
+          t("notifications.portableSnapshotSourceMissing", { name: String(detail.sourcePath) }),
+        );
+      } else {
+        const reason =
+          typeof detail.reason === "string"
+            ? detail.reason
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        setActionError(
+          typeof detail.leftover === "string"
+            ? t("notifications.portableSnapshotFailedLeftover", { reason, name: detail.leftover })
+            : t("notifications.portableSnapshotFailed", { reason }),
         );
       }
       return false;
