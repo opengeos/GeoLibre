@@ -117,6 +117,21 @@ const boundLayer: GeoLibreLayer = {
   metadata: { timeBinding: { property: "date", valueKind: "iso" } },
 };
 
+// First in the file: the manager has not restored anything onto a map yet.
+describe("the first restore of a session", () => {
+  it("puts a plugin on the map that replaced the one it was turned on for", () => {
+    mapControllerRef.current = engineWith({});
+    const counts = register(A);
+    const plugins = renderPlugins();
+    plugins.toggle(A);
+    plugins.replaceMap();
+    plugins.restoreOnNewMap();
+    assert.equal(counts.on, 2);
+    assert.equal(manager.isActive(A), true);
+    manager.unregister(A, app);
+  });
+});
+
 describe("plugin state before the open project's plugins are restored", () => {
   beforeEach(() => {
     mapControllerRef.current = engineWith({});

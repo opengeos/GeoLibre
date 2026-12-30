@@ -908,7 +908,7 @@ export function usePluginRegistry() {
       // workspace (#844). The reverse direction (entering split view turns
       // swipe off) is handled by useSwipeSplitViewExclusivity.
       const collapseGridForSwipe = id === SWIPE_PLUGIN_ID && !manager.isActive(id);
-      const map = getControlMap(appApi);
+      let map: unknown = null;
       const persistSettledToggle = () => {
         if (collapseGridForSwipe && manager.isActive(id)) {
           const { mapLayout, setMapGrid } = useAppStore.getState();
@@ -921,6 +921,7 @@ export function usePluginRegistry() {
       // toggle handler — surface it in diagnostics instead. Return without
       // persisting so a half-applied failure is not written to the project.
       try {
+        map = getControlMap(appApi);
         manager.toggle(id, appApi);
         const project = useAppStore.getState().projectLoadCount;
         const pending = trackPendingChoice(id, appApi);
@@ -1469,6 +1470,7 @@ export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEng
   const app = createAppAPI(mapControllerRef);
   try {
     void manager.activate(TIME_SLIDER_PLUGIN_ID, app);
+    void trackPendingChoice(TIME_SLIDER_PLUGIN_ID, app);
   } catch (error) {
     // Plugin controls are imperative MapLibre code, so a throw here would escape
     // React's error boundaries. Contain it, exactly as usePluginRegistry.toggle
@@ -1709,9 +1711,10 @@ export async function activatePluginForAssistant(
   if (manager.isActive(pluginId)) return true;
   const before = JSON.stringify(projectPluginStateSnapshot());
   const app = createAppAPI(mapControllerRef);
-  const map = getControlMap(app);
+  let map: unknown = null;
   const project = useAppStore.getState().projectLoadCount;
   try {
+    map = getControlMap(app);
     const activation = manager.activate(pluginId, app);
     void trackPendingChoice(pluginId, app);
     if (!(await activation) || !manager.isActive(pluginId)) return false;
