@@ -176,6 +176,11 @@ export const PerFeatureExportDialog = lazy(() =>
     import("../PerFeatureExportDialog").then((m) => m.PerFeatureExportDialog),
   ),
 );
+export const PixelTimeSeriesControl = lazy(() =>
+  loadLazyDialog("PixelTimeSeriesControl", () =>
+    import("../PixelTimeSeriesControl").then((m) => m.PixelTimeSeriesControl),
+  ),
+);
 export const PrintLayoutDialog = lazy(() =>
   loadLazyDialog("PrintLayoutDialog", () =>
     import("../PrintLayoutDialog").then((m) => m.PrintLayoutDialog),

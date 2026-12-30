@@ -275,6 +275,12 @@ describe("first-view feature import graph", () => {
       wrapper: "LazyDialogMount",
     },
     {
+      implementation: "layout/PixelTimeSeriesControl.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "PixelTimeSeriesControl",
+      wrapper: "LazyDialogMount",
+    },
+    {
       implementation: "layout/RasterSubsetPanel.tsx",
       host: "layout/DesktopShell.tsx",
       component: "RasterSubsetPanel",
