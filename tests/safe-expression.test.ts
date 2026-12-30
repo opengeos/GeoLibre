@@ -169,6 +169,15 @@ describe("safe expression engine", () => {
     assert.equal(safe(Array(500).fill("1").join(" + ")).evaluate(ROW, 0, null), 500);
   });
 
+  it("refuses -2 ** 2 like JavaScript and accepts the parenthesised forms", () => {
+    const safe = (expression: string) => compileExpression(expression, FIELDS, { engine: "safe" });
+    assert.throws(() => safe("-2 ** 2"), /parentheses around a unary operand/);
+    assert.throws(() => safe("!pop ** 2"), SyntaxError);
+    assert.equal(safe("(-2) ** 2").evaluate(ROW, 0, null), 4);
+    assert.equal(safe("-(2 ** 2)").evaluate(ROW, 0, null), -4);
+    assert.equal(safe("2 ** -1").evaluate(ROW, 0, null), 0.5);
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);

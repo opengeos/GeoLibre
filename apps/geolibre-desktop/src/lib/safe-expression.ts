@@ -372,6 +372,12 @@ class Parser {
   private parsePower(): Node {
     const base = this.parseUnary();
     if (!this.isPunct("**")) return base;
+    if (base.kind === "unary") {
+      // JavaScript refuses `-2 ** 2` as ambiguous; so does this engine.
+      throw new SyntaxError(
+        `Put parentheses around a unary operand of "**", as (-2) ** 2 or -(2 ** 2), at position ${this.peek().pos}.`,
+      );
+    }
     this.next();
     // Right-associative, as in JavaScript.
     return { kind: "binary", op: "**", left: base, right: this.parsePower() };
