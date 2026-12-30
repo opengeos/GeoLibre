@@ -6,6 +6,7 @@ import {
   createCollectionLayerSelector,
   buildGeometryFeature,
   buildProperties,
+  buildPropertiesWithForm,
   buildPhotoProperties,
   buildSchema,
   collectionMetadata,
@@ -189,6 +190,21 @@ describe("validateForm", () => {
     const r = validateForm(schema, { name: "Oak" });
     assert.equal(r.ok, true);
   });
+
+  it("checks a field by the layer's declared type when it has one", () => {
+    const declared = { count: "integer", name: "boolean", status: "date" } as const;
+    const r = validateForm(schema, { name: "yes", count: "1.5", status: "maybe" }, declared);
+    assert.equal(r.ok, false);
+    assert.equal(r.errors.count, "integer");
+    // A choice field keeps its own list: the declaration does not apply.
+    assert.equal(r.errors.status, "choice");
+    assert.equal(r.errors.name, undefined);
+    const ok = validateForm(schema, { name: "no", count: "42", status: "closed" }, declared);
+    assert.equal(ok.ok, true);
+    // Required still applies to a declared field left blank.
+    assert.equal(validateForm(schema, { name: " ", count: "1" }, declared).errors.name, "required");
+    assert.equal(validateForm(schema, { name: "x", count: "1" }, declared).errors.name, "boolean");
+  });
 });
 
 describe("buildProperties", () => {
@@ -213,6 +229,20 @@ describe("buildProperties", () => {
   it("omits fields left blank", () => {
     const props = buildProperties(schema, { name: "Oak", count: "" });
     assert.deepEqual(props, { name: "Oak" });
+  });
+
+  it("stores values by the layer's declared types", () => {
+    const declared = { count: "integer", name: "date" } as const;
+    assert.deepEqual(
+      buildProperties(schema, { name: "2026-06-15T10:30", count: " 7 " }, {}, declared),
+      { name: "2026-06-15", count: 7 },
+    );
+    // A value the declared type rejects is left out, like a bad number.
+    assert.deepEqual(buildProperties(schema, { name: "June", count: "1.5" }, {}, declared), {});
+    assert.deepEqual(
+      buildPropertiesWithForm(schema, { name: "2026-06-15", count: "3" }, undefined, {}, declared),
+      { name: "2026-06-15", count: 3 },
+    );
   });
 });
 

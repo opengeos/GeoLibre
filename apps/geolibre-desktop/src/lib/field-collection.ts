@@ -13,10 +13,12 @@
  */
 import {
   coerceAttributeFormValue,
+  coerceToFieldType,
   createLayerSliceSelector,
   getAttributeFormField,
   PHOTO_FULL_PROPERTY,
   PHOTO_PROPERTY,
+  type AttributeFieldType,
   type AttributeFormConfig,
   type AttributeFormSection,
 } from "@geolibre/core";
@@ -285,6 +287,26 @@ export function parseOptions(text: string): string[] {
   return out;
 }
 
+/** The target layer's declared field types (`GeoLibreLayer.fieldTypes`), when it has any. */
+export type DeclaredFieldTypes = Readonly<Record<string, AttributeFieldType>> | undefined;
+
+/** Validation code for a value a declared type rejects; the codes match the attribute form's. */
+const DECLARED_TYPE_ERROR = {
+  "not-integer": "integer",
+  "not-number": "number",
+  "not-date": "date",
+  "not-boolean": "boolean",
+} as const;
+
+/**
+ * The declared type that governs a schema field: a type declared on the layer
+ * wins over the capture schema's own type, except for a choice field, whose
+ * options are the schema's.
+ */
+function declaredTypeOf(field: CollectionField, fieldTypes: DeclaredFieldTypes) {
+  return field.type === "choice" ? undefined : fieldTypes?.[field.key];
+}
+
 /** Normalize a raw form string into the typed value stored on the feature. */
 export function coerceValue(type: FieldType, raw: string): string | number | null {
   const trimmed = raw.trim();
@@ -297,20 +319,53 @@ export function coerceValue(type: FieldType, raw: string): string | number | nul
   return trimmed;
 }
 
+/**
+ * {@link coerceValue} by the layer's declared type when the field has one:
+ * an integer column gets an integer or null, a date column `YYYY-MM-DD`, a
+ * boolean column true/false. A value the declared type rejects is null, as a
+ * bad number is for the schema's own `number` type.
+ */
+export function coerceFieldValue(
+  field: CollectionField,
+  raw: string,
+  fieldTypes?: DeclaredFieldTypes,
+): unknown {
+  const declared = declaredTypeOf(field, fieldTypes);
+  if (!declared) return coerceValue(field.type, raw);
+  const typed = coerceToFieldType(raw, declared);
+  if (!typed.ok) return null;
+  return typeof typed.value === "string" ? typed.value.trim() : typed.value;
+}
+
 export interface ValidationResult {
   ok: boolean;
-  /** Field key → error code (`required` | `number` | `choice`). */
+  /**
+   * Field key → error code: `required`, `number`, `choice`, or for a field
+   * with a declared type on the layer `integer`, `date`, `boolean`.
+   */
   errors: Record<string, string>;
 }
 
-/** Validate raw form values against a schema before building a feature. */
+/**
+ * Validate raw form values against a schema before building a feature. With
+ * the layer's declared field types, a field that has one is checked against
+ * it instead of the schema's type.
+ */
 export function validateForm(
   schema: CollectionSchema,
   values: Record<string, string>,
+  fieldTypes?: DeclaredFieldTypes,
 ): ValidationResult {
   const errors: Record<string, string> = {};
   for (const field of schema.fields) {
     const raw = values[field.key] ?? "";
+    const declared = declaredTypeOf(field, fieldTypes);
+    if (declared) {
+      const typed = coerceToFieldType(raw, declared);
+      if (!typed.ok) errors[field.key] = DECLARED_TYPE_ERROR[typed.reason];
+      else if (field.required && typed.value === null) errors[field.key] = "required";
+      continue;
+    }
     const coerced = coerceValue(field.type, raw);
     if (field.required && coerced === null) {
       errors[field.key] = "required";
@@ -336,10 +391,11 @@ export function buildProperties(
   schema: CollectionSchema,
   values: Record<string, string>,
   extra: Record<string, unknown> = {},
+  fieldTypes?: DeclaredFieldTypes,
 ): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   for (const field of schema.fields) {
-    const v = coerceValue(field.type, values[field.key] ?? "");
+    const v = coerceFieldValue(field, values[field.key] ?? "", fieldTypes);
     if (v !== null) props[field.key] = v;
   }
   return { ...props, ...extra };
@@ -356,12 +412,15 @@ export function buildPropertiesWithForm(
   values: Record<string, string>,
   form: AttributeFormConfig | undefined,
   extra: Record<string, unknown> = {},
+  fieldTypes?: DeclaredFieldTypes,
 ): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   for (const field of schema.fields) {
     const config = getAttributeFormField(form, field.key);
     const raw = values[field.key] ?? "";
-    const v = config ? coerceAttributeFormValue(config, raw) : coerceValue(field.type, raw);
+    const v = config
+      ? coerceAttributeFormValue(config, raw)
+      : coerceFieldValue(field, raw, fieldTypes);
     if (v !== null) props[field.key] = v;
   }
   return { ...props, ...extra };

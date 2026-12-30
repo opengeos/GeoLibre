@@ -893,14 +893,15 @@ export function useFieldCollectionController({
     if (activeGeometry === "none" && Date.now() - lastSavedAtRef.current < DOUBLE_SAVE_MS) return;
     // Fields hidden by a visibility expression never block a save, so the
     // schema's own required/type checks run against the visible subset only.
-    const candidate = buildPropertiesWithForm(schema, values, attributeForm);
+    const fieldTypes = activeLayer.fieldTypes;
+    const candidate = buildPropertiesWithForm(schema, values, attributeForm, {}, fieldTypes);
     const visibleSchema: CollectionSchema = {
       fields: schema.fields.filter((field) => {
         const config = getAttributeFormField(attributeForm, field.key);
         return !config || isAttributeFormFieldVisible(config, candidate);
       }),
     };
-    const result = validateForm(visibleSchema, values);
+    const result = validateForm(visibleSchema, values, fieldTypes);
     const formResult = validateAttributeFormValues(attributeForm, candidate);
     const mergedErrors: Record<string, string> = { ...result.errors };
     for (const [key, error] of Object.entries(formResult.errors)) {
@@ -916,6 +917,7 @@ export function useFieldCollectionController({
       values,
       attributeForm,
       buildPhotoProperties(photos),
+      fieldTypes,
     );
     const feature = buildGeometryFeature(activeGeometry, pending, props);
 
@@ -1003,6 +1005,11 @@ export function useFieldCollectionController({
       if (code === "required") return t("fieldCollection.errorRequired");
       if (code === "number") return t("fieldCollection.errorNumber");
       if (code === "choice") return t("fieldCollection.errorChoice");
+      // A declared field type on the layer rejected the value: same wording
+      // as the attribute table's.
+      if (code === "integer") return t("attributeForm.error.integer");
+      if (code === "date") return t("attributeForm.error.date");
+      if (code === "boolean") return t("attributeForm.error.boolean");
       // Surface any future validation code rather than hiding it silently.
       return code;
     },
