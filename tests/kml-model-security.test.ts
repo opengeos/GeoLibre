@@ -372,7 +372,10 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
         assert.ok(assignedSrcs.length > 0);
         for (const src of assignedSrcs) {
           assert.equal(/^https?:/i.test(src), false, `external URL leaked: ${src}`);
-          assert.ok(src.startsWith("data:image/png;base64,"), `expected inline fallback, got ${src}`);
+          assert.ok(
+            src.startsWith("data:image/png;base64,"),
+            `expected inline fallback, got ${src}`,
+          );
         }
       } finally {
         document.createElementNS = origCreateElementNS;

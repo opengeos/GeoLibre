@@ -178,7 +178,12 @@ function inflateStreamBounded(
     (stream as Gunzip).onmember = (nextMemberOffset) => {
       verifyGzipTrailer(data, memberStart, nextMemberOffset, memberCrc, memberBytesMod32);
       const nextSlice = data.subarray(nextMemberOffset);
-      if (nextSlice.byteLength < 18 || nextSlice[0] !== 0x1f || nextSlice[1] !== 0x8b || nextSlice[2] !== 8) {
+      if (
+        nextSlice.byteLength < 18 ||
+        nextSlice[0] !== 0x1f ||
+        nextSlice[1] !== 0x8b ||
+        nextSlice[2] !== 8
+      ) {
         throw new Error("invalid gzip data");
       }
       gzipHeaderLength(nextSlice, label);

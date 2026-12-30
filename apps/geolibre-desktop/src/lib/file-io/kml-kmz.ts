@@ -937,7 +937,11 @@ async function prefetchRemoteDaeTextures(
           const contentLength = response.headers.get("content-length");
           if (contentLength !== null && Number(contentLength) > cap) return;
           const bytes = await readResponseBytesWithinLimit(response, cap);
-          if (bytes && bytes.byteLength > 0 && (!budget || budget.consumeTextureBytes(bytes.byteLength))) {
+          if (
+            bytes &&
+            bytes.byteLength > 0 &&
+            (!budget || budget.consumeTextureBytes(bytes.byteLength))
+          ) {
             fetchedByUrl.set(url, bytes);
           }
         } catch {
