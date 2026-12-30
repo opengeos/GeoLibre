@@ -13,6 +13,7 @@ import {
   layerLibraryEntryNeedsLocalFile,
   MAX_LAYER_LIBRARY_ENTRIES,
   MAX_LAYER_LIBRARY_ENTRY_BYTES,
+  layerLibraryConfigPatch,
   normalizeLayerLibraryEntries,
   parseLayerLibrary,
   planLayerLibraryAdd,
@@ -270,11 +271,17 @@ describe("captureLayerLibraryEntry", () => {
         ],
         virtualFields: [{ id: "vf-1", name: "double", expression: "1 + 1" }],
         attributeForm: { fields: [{ field: "name", widget: "text" }] },
+        fieldTypes: { pop: "integer", since: "date" },
       }),
       CAPTURE_OPTIONS,
     );
     assert.equal(result.ok, true);
     if (!result.ok) return;
+    assert.deepEqual(result.entry.fieldTypes, { pop: "integer", since: "date" });
+    assert.deepEqual(layerLibraryConfigPatch(result.entry).fieldTypes, {
+      pop: "integer",
+      since: "date",
+    });
     assert.equal(result.entry.geojson, undefined);
     assert.equal(result.entry.name, "Cities");
     assert.equal(result.entry.layerType, "geojson");
@@ -840,11 +847,19 @@ describe("normalizeLayerLibraryEntries", () => {
 
   it("drops malformed optional blocks rather than the whole entry", () => {
     const [entry] = normalizeLayerLibraryEntries([
-      { ...valid, joins: "many", virtualFields: [], attributeForm: [], geojson: { type: "Point" } },
+      {
+        ...valid,
+        joins: "many",
+        virtualFields: [],
+        attributeForm: [],
+        fieldTypes: { pop: "weird", since: "date" },
+        geojson: { type: "Point" },
+      },
     ]);
     assert.equal(entry.joins, undefined);
     assert.equal(entry.virtualFields, undefined);
     assert.equal(entry.attributeForm, undefined);
+    assert.deepEqual(entry.fieldTypes, { since: "date" });
     assert.equal(entry.geojson, undefined);
   });
 

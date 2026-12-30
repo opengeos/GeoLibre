@@ -30,6 +30,7 @@ import {
 } from "./types";
 import { sanitizeLayerStylePatch } from "./style-library";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
+import { normalizeFieldTypes, type AttributeFieldType } from "./attribute-field-types";
 import { hasPathTraversal, isAbsoluteFilesystemPath } from "./paths";
 import { isCredentialFieldName, redactUrlCredentials } from "./credentials";
 
@@ -344,6 +345,7 @@ export function captureLayerLibraryEntry(
     ...(layer.joins?.length ? { joins: structuredClone(layer.joins) } : {}),
     ...(layer.virtualFields?.length ? { virtualFields: structuredClone(layer.virtualFields) } : {}),
     ...(layer.attributeForm ? { attributeForm: structuredClone(layer.attributeForm) } : {}),
+    ...(layer.fieldTypes ? { fieldTypes: { ...layer.fieldTypes } } : {}),
     ...(layer.popup ? { popup: structuredClone(layer.popup) } : {}),
     ...(capturedCapabilities ? { capabilities: capturedCapabilities } : {}),
     ...(layer.descriptiveMetadata
@@ -389,6 +391,8 @@ export interface LayerLibraryConfigPatch {
   joins?: LayerJoin[];
   virtualFields?: LayerVirtualField[];
   attributeForm?: AttributeFormConfig;
+  /** Declared attribute field types, as on {@link GeoLibreLayer.fieldTypes}. */
+  fieldTypes?: Record<string, AttributeFieldType>;
   popup?: LayerPopupConfig;
   capabilities?: LayerCapabilities;
   descriptiveMetadata?: LayerDescriptiveMetadata;
@@ -526,6 +530,7 @@ export function planLayerLibraryAdd(
       ...(entry.joins ? { joins: structuredClone(entry.joins) } : {}),
       ...(entry.virtualFields ? { virtualFields: structuredClone(entry.virtualFields) } : {}),
       ...(entry.attributeForm ? { attributeForm: structuredClone(entry.attributeForm) } : {}),
+      ...(entry.fieldTypes ? { fieldTypes: { ...entry.fieldTypes } } : {}),
       ...(entry.popup ? { popup: structuredClone(entry.popup) } : {}),
       ...(capabilities ? { capabilities } : {}),
       ...(entry.descriptiveMetadata
@@ -551,6 +556,7 @@ export function layerLibraryConfigPatch(entry: LayerLibraryEntry): LayerLibraryC
     ...(entry.joins ? { joins: structuredClone(entry.joins) } : {}),
     ...(entry.virtualFields ? { virtualFields: structuredClone(entry.virtualFields) } : {}),
     ...(entry.attributeForm ? { attributeForm: structuredClone(entry.attributeForm) } : {}),
+    ...(entry.fieldTypes ? { fieldTypes: { ...entry.fieldTypes } } : {}),
     ...(entry.popup ? { popup: structuredClone(entry.popup) } : {}),
     ...(capabilities ? { capabilities } : {}),
     ...(entry.descriptiveMetadata
@@ -805,6 +811,7 @@ export function normalizeLayerLibraryEntries(value: unknown): LayerLibraryEntry[
         const joins = validJoins(candidate.joins);
         const virtualFields = validVirtualFields(candidate.virtualFields);
         const attributeForm = validAttributeForm(candidate.attributeForm);
+        const fieldTypes = normalizeFieldTypes(candidate.fieldTypes);
         const popup = validPopup(candidate.popup);
         const capabilities = validCapabilities(candidate.capabilities);
         const descriptiveMetadata = normalizeLayerDescriptiveMetadata(
@@ -814,6 +821,7 @@ export function normalizeLayerLibraryEntries(value: unknown): LayerLibraryEntry[
           ...(joins ? { joins } : {}),
           ...(virtualFields ? { virtualFields } : {}),
           ...(attributeForm ? { attributeForm } : {}),
+          ...(fieldTypes ? { fieldTypes } : {}),
           ...(popup ? { popup } : {}),
           ...(capabilities ? { capabilities } : {}),
           ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
