@@ -134,6 +134,22 @@ export interface OpenedProjectFile {
   text: string;
 }
 
+/**
+ * Open a project supplied as text by drag-and-drop or an OS "open with": the
+ * same migration and local-reference handling as the file openers, so a
+ * version-less file or a moved folder behaves the same however the project
+ * arrived. `path` is `null` for a browser drop, which has no folder.
+ */
+export async function openProjectText(
+  text: string,
+  path: string | null,
+): Promise<{ project: GeoLibreProject; path: string | null; text: string }> {
+  const project = parseProjectText(text);
+  if (path === null) setPendingLocalRelocation(null);
+  else await resolveOpenedProjectReferences(project, path, text);
+  return { project, path, text };
+}
+
 async function openProjectFileBrowser(): Promise<OpenedProjectFile | null> {
   const pickerWindow = window as BrowserFilePickerWindow;
   if (pickerWindow.showOpenFilePicker) {

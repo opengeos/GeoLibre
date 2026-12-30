@@ -3,7 +3,6 @@ import {
   detachProjectCopy,
   estimateGeoArrowSerializedGeoJsonBytes,
   materializeLayerGeoJson,
-  parseProject,
   projectFromStore,
   redactProjectCredentials,
   resolveLayerGeoArrow,
@@ -49,6 +48,7 @@ import {
   isHttpUrl,
   isTauri,
   openProjectFile,
+  openProjectText,
   openRecentProjectFile,
   pickLocalDirectory,
   RecentProjectGoneError,
@@ -551,11 +551,22 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     });
   };
 
-  /** Parse and open a project supplied by either browser or native drag-and-drop. */
-  const handleDroppedProject = async (text: string, path: string | null): Promise<boolean> => {
+  /**
+   * Open a project supplied by browser or native drag-and-drop, or one that
+   * `openRecentProjectFile` already opened for an OS "open with" (it hands
+   * over its migrated project, so the text is not parsed a second time).
+   * Dropped text goes through the same migration and local-reference
+   * handling as the file openers.
+   */
+  const handleDroppedProject = async (
+    text: string,
+    path: string | null,
+    opened?: GeoLibreProject,
+  ): Promise<boolean> => {
     try {
+      const project = opened ?? (await openProjectText(text, path)).project;
       const candidate = {
-        project: parseProject(text),
+        project,
         path,
         text,
         projectGeneration: useAppStore.getState().projectGeneration,
@@ -583,7 +594,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const handleNativeProjectOpen = async (path: string): Promise<boolean> => {
     try {
       const result = await openRecentProjectFile(path);
-      return await handleDroppedProject(result.text, result.path);
+      return await handleDroppedProject(result.text, result.path, result.project);
     } catch (error) {
       console.error("Failed to open native project path", error);
       setActionError(
