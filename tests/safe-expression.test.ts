@@ -147,6 +147,17 @@ describe("safe expression engine", () => {
     }
   });
 
+  it("reads a bare field as an own property too", () => {
+    const fields = ["constructor", "valueOf", "pop"];
+    const compiled = compileExpression("constructor", fields, { engine: "safe" });
+    assert.equal(compiled.evaluate({ pop: 1 }, 0, null), undefined);
+    assert.equal(compiled.evaluate({ constructor: "brick" }, 0, null), "brick");
+    assert.equal(
+      compileExpression("valueOf === undefined", fields, { engine: "safe" }).evaluate({}, 0, null),
+      true,
+    );
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);

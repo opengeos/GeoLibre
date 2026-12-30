@@ -527,7 +527,9 @@ function evaluateNode(
     case "lit":
       return node.value;
     case "field":
-      return props[node.name];
+      // Own properties only, as for props[…]: a missing column named
+      // `constructor` must not read Object.prototype.constructor.
+      return Object.hasOwn(props, node.name) ? props[node.name] : undefined;
     case "props":
       return props;
     case "index":
