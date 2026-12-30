@@ -101,7 +101,7 @@ function renderPlugins() {
   };
 }
 
-const open = (plugins: ProjectPluginState, patch: object = {}) =>
+const open = (plugins: ProjectPluginState | null, patch: object = {}) =>
   act(() =>
     useAppStore.getState().loadProject({ ...createEmptyProject(), plugins, ...patch }, null),
   );
@@ -246,28 +246,35 @@ describe("plugin state before the open project's plugins are restored", () => {
     assert.deepEqual(saved()?.toSorted(), [A, B]);
   });
 
-  it("keeps a control position chosen before the restore, and the project's list", () => {
-    let position: GeoLibreMapControlPosition = "top-right";
-    manager.unregister(B, app);
-    manager.register({
-      id: B,
-      name: B,
-      version: "1.0.0",
-      engines: ["maplibre", "mapbox"],
-      activate: () => undefined,
-      deactivate: () => undefined,
-      getMapControlPosition: () => position,
-      setMapControlPosition: (_app, next) => {
-        position = next;
-      },
+  for (const [project, stored] of [
+    ["the project's list", listing(B)],
+    ["a project without plugin state", null],
+  ] as const) {
+    it(`keeps a control position chosen before the restore of ${project}`, () => {
+      let position: GeoLibreMapControlPosition = "top-right";
+      manager.unregister(B, app);
+      manager.register({
+        id: B,
+        name: B,
+        version: "1.0.0",
+        engines: ["maplibre", "mapbox"],
+        activate: () => undefined,
+        deactivate: () => undefined,
+        getMapControlPosition: () => position,
+        setMapControlPosition: (_app, next) => {
+          position = next;
+        },
+      });
+      const plugins = renderPlugins();
+      open(stored);
+      plugins.move(B, "bottom-left");
+      assert.deepEqual(saved(), stored?.activePluginIds);
+      plugins.restore();
+      assert.equal(position, "bottom-left");
+      assert.equal(useAppStore.getState().projectPlugins?.mapControlPositions[B], "bottom-left");
+      if (stored) assert.deepEqual(saved(), [B]);
     });
-    const plugins = renderPlugins();
-    open(listing(B));
-    plugins.move(B, "bottom-left");
-    assert.deepEqual(saved(), [B]);
-    plugins.restore();
-    assert.equal(position, "bottom-left");
-  });
+  }
 
   it("does not remount a plugin whose map is still there", () => {
     const counts = register(A);

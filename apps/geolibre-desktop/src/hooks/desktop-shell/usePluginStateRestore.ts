@@ -260,7 +260,7 @@ export function usePluginStateRestore({
         });
     }
     // Not before the reset above, or it would save the previous project's look.
-    savePluginChoicesAfterRestore();
+    savePluginChoicesAfterRestore(appAPI);
     // The sun simulation reads/writes native map layers, so it must re-bind to
     // the (possibly new) map instance after a map re-init or basemap change.
     // Reattach only — it must NOT derive open/closed state here, which would

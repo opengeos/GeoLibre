@@ -787,6 +787,9 @@ let restoredProject: number | null = null;
  */
 const heldChoices = new Map<string, { project: number; on: boolean; map: unknown }>();
 
+/** The control positions the user chose before the project's plugins were restored. */
+const heldPositions = new Map<string, { project: number; position: GeoLibreMapControlPosition }>();
+
 /** Whether the open project's plugins are on the map, so the live ones are its own. */
 function projectPluginsRestored(): boolean {
   return restoredProject === useAppStore.getState().projectLoadCount;
@@ -876,13 +879,27 @@ export function unsavedPluginChoices(appApi: ReturnType<typeof createAppAPI>): s
 
 /**
  * Notes that the open project's plugins are restored, and saves the choices
- * that waited for it together with them.
+ * that waited for it together with them. Control positions are set again, since
+ * the restore moved the controls.
+ *
+ * @param appApi - The app API the plugins were restored with.
  */
-export function savePluginChoicesAfterRestore(): void {
+export function savePluginChoicesAfterRestore(appApi: ReturnType<typeof createAppAPI>): void {
   const { projectLoadCount, setProjectPlugins } = useAppStore.getState();
   restoredProject = projectLoadCount;
-  const waiting = [...heldChoices.values()].some(({ project }) => project === projectLoadCount);
+  const waiting = [...heldChoices.values(), ...heldPositions.values()].some(
+    ({ project }) => project === projectLoadCount,
+  );
+  for (const [id, { project, position }] of heldPositions) {
+    if (project !== projectLoadCount) continue;
+    try {
+      manager.setMapControlPosition(id, appApi, position);
+    } catch (error) {
+      reportPluginError(id, "reposition", error);
+    }
+  }
   heldChoices.clear();
+  heldPositions.clear();
   if (waiting) setProjectPlugins(projectPluginStateSnapshot());
 }
 
@@ -963,12 +980,10 @@ export function usePluginRegistry() {
         reportPluginError(id, "reposition", error);
         return;
       }
-      const { projectPlugins, setProjectPlugins } = useAppStore.getState();
-      if (!projectPluginsRestored() && projectPlugins) {
-        // The live plugins are not the project's yet; add only the position, so
-        // the restore puts the control there.
-        const mapControlPositions = { ...projectPlugins.mapControlPositions, [id]: position };
-        setProjectPlugins({ ...projectPlugins, mapControlPositions });
+      if (!projectPluginsRestored()) {
+        // The restore moves the control to the project's place, or its default.
+        const project = useAppStore.getState().projectLoadCount;
+        heldPositions.set(id, { project, position });
         return;
       }
       persistProjectPluginState(before);
