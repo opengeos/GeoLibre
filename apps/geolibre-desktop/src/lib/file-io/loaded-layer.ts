@@ -44,6 +44,11 @@ export interface LoadedVectorLayer {
    */
   sourceEntry?: string;
   /**
+   * Longer keys this layer would have had if the file held more layers like it,
+   * so one saved back then is still found. Not saved.
+   */
+  sourceEntryAliases?: string[];
+  /**
    * Set when the file has no other vector layer. Its {@link sourceEntry} then
    * only serves to recognize a layer imported when the file had more, and is
    * not saved.
@@ -198,9 +203,11 @@ export function findLoadedEntry(
   const entryKey = layer.metadata?.sourceEntry;
   const named = loaded.filter((entry) => entry.name === layer.name);
   if (typeof entryKey !== "string") return loaded.length === 1 ? loaded[0] : named[0];
+  const only = (entries: LoadedVectorLayer[]) => (entries.length === 1 ? entries[0] : undefined);
   return (
     loaded.find((entry) => entry.sourceEntry === entryKey) ??
-    (named.length === 1 ? named[0] : undefined)
+    only(loaded.filter((entry) => entry.sourceEntryAliases?.includes(entryKey))) ??
+    only(named)
   );
 }
 

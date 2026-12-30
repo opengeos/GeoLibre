@@ -145,11 +145,13 @@ export async function restoreLocalFileLayers(
         layers = layers.filter((layer) => !isAttributeTableLayer(layer));
         if (layers.length === 0) return;
       }
-      const features = await readLocalVectorFeatures(path, layers, sourceLayer);
-      if (!features) {
+      const result = await matchLocalVectorFeatures(path, layers, sourceLayer);
+      if (!result) {
         dropLayers(stillWaiting(layers, path, sourceLayer), path);
         return;
       }
+      const { features, guessed } = result;
+      warnAboutGuesses(stillWaiting(guessed, path, sourceLayer), path);
       for (const layer of layers) {
         // The layer may have changed while the file was being read: removed,
         // or detached from the file by a capture that now owns its features.
@@ -187,6 +189,18 @@ export async function readLocalVectorFeatures(
   layers: Pick<GeoLibreLayer, "id" | "name" | "metadata">[],
   sourceLayer = "",
 ): Promise<Map<string, FeatureCollection> | null> {
+  const result = await matchLocalVectorFeatures(path, layers, sourceLayer);
+  if (!result) return null;
+  warnAboutGuesses(result.guessed, path);
+  return result.features;
+}
+
+/** {@link readLocalVectorFeatures}, with the layers that no entry clearly matched. */
+async function matchLocalVectorFeatures<T extends Pick<GeoLibreLayer, "id" | "name" | "metadata">>(
+  path: string,
+  layers: T[],
+  sourceLayer: string,
+): Promise<{ features: Map<string, FeatureCollection>; guessed: T[] } | null> {
   // A KMZ/KML file can yield image overlays alongside its vector layers;
   // only the vector entries carry the `geojson` these layers reload. Skip
   // the KML `<Model>` (COLLADA→GLB) conversion — including any remote-mesh
@@ -199,13 +213,13 @@ export async function readLocalVectorFeatures(
   ).filter(isLoadedVectorLayer);
   if (loaded.length === 0) return null;
   const features = new Map<string, FeatureCollection>();
-  const guessed: string[] = [];
+  const guessed: T[] = [];
   for (const layer of layers) {
     // Match the entry the layer came from, then fall back to the first one of
     // its name, then to the first one: without features, the layer would go.
     const match = findLoadedEntry(loaded, layer);
     if (!match) {
-      guessed.push(layer.name);
+      guessed.push(layer);
       console.warn(
         `[GeoLibre] Could not match layer "${layer.name}" to one layer in "${path}"; using the first of that name, or else the first. (Editing the file or renaming its layers can break this match.)`,
       );
@@ -213,17 +227,20 @@ export async function readLocalVectorFeatures(
     const guess = loaded.find((entry) => entry.name === layer.name) ?? loaded[0];
     features.set(layer.id, (match ?? guess).data);
   }
-  if (guessed.length > 0) {
-    notify.warning(
-      i18next.t("notifications.localLayersGuessed", {
-        count: guessed.length,
-        layers: guessed.join(", "),
-        path,
-      }),
-      { durationMs: null, dedupeKey: `local-layers-guessed:${path}` },
-    );
-  }
-  return features;
+  return { features, guessed };
+}
+
+/** Tells the user which layers got features that may be another layer's. */
+function warnAboutGuesses(layers: Pick<GeoLibreLayer, "name">[], path: string): void {
+  if (layers.length === 0) return;
+  notify.warning(
+    i18next.t("notifications.localLayersGuessed", {
+      count: layers.length,
+      layers: layers.map(({ name }) => name).join(", "),
+      path,
+    }),
+    { durationMs: null, dedupeKey: `local-layers-guessed:${path}` },
+  );
 }
 
 /**

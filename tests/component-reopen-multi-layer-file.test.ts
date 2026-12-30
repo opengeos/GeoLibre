@@ -273,6 +273,56 @@ describe("a layer of a multi-layer file", () => {
     assert.equal(geojson.features.length, 1);
   });
 
+  it("does not warn about a layer that was removed while its file was read", async () => {
+    const path = "/data/removed.gpx";
+    files[path] = gpx(`<wpt lat="1" lon="5"/>${track}`);
+    await importFile(path);
+    files[path] = gpx(track);
+    clearNotifications();
+    const reopened = saveAndReopen();
+    const waypoints = layers().find((layer) => layer.name === "removed Waypoints");
+    assert.ok(waypoints);
+    useAppStore.getState().removeLayer(waypoints.id);
+    await reopened;
+    assert.equal(layers().length, 1);
+    assert.deepEqual(useNotificationStore.getState().notifications, []);
+  });
+
+  it("finds loose untimed placemarks once the timed ones are gone", async () => {
+    const path = "/data/frames.kml";
+    const frame = (day: number) =>
+      placemark("Frame", day).replace(
+        "<Point>",
+        `<TimeStamp><when>2025-01-0${day}</when></TimeStamp><Point>`,
+      );
+    files[path] = kml(placemark("Camp", 90) + frame(1) + frame(2));
+    await importFile(path);
+    const camp = layers().find((_, index) => contents()[index][1]?.[0] === 90);
+    assert.ok(camp);
+    files[path] = kml(placemark("Camp", 90));
+    const { geojson } = await reloadLocalFileLayer(camp, i18next.t);
+    assert.equal(geojson.features.length, 1);
+  });
+
+  it("finds a renamed placemark by its id once the other of its name is gone", async () => {
+    const path = "/data/one-id.kml";
+    const photo = (id: string, x: number) =>
+      placemark("Photo", x).replace("<Placemark>", `<Placemark id="${id}">`);
+    files[path] = kml(folder("Trip", photo("p1", 1) + photo("p2", 2)));
+    await importFile(path);
+    const [first, second] = [1, 2].map((x) =>
+      layers().find((_, index) => contents()[index][1]?.[0] === x),
+    );
+    assert.ok(first && second);
+    files[path] = kml(folder("Trip", photo("p1", 1)));
+    const { geojson } = await reloadLocalFileLayer({ ...first, name: "Morning" }, i18next.t);
+    assert.deepEqual(geojson, first.geojson);
+    await assert.rejects(
+      reloadLocalFileLayer({ ...second, name: "Evening" }, i18next.t),
+      /Could not match "Evening"/,
+    );
+  });
+
   it("reloads a file imported as one layer whatever that holds now", async () => {
     const path = "/data/single.gpx";
     files[path] = gpx(track);
