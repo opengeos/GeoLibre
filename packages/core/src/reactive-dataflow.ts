@@ -1436,6 +1436,13 @@ export function planReactiveRecompute(
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
   /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret|current_setting|duckdb_settings|getenv)"?\s*\(/i;
 /**
+ * Unanchored security-sensitive commands that remain blocked anywhere in
+ * normalized code (even behind wrappers such as `EXPLAIN ANALYZE COPY ...` or
+ * `PREPARE p AS CREATE SECRET ...`).
+ */
+const DISALLOWED_AUTO_SQL_ANYWHERE =
+  /\b(?:attach|detach|call|copy|export|import|load|install|pragma|prepare|execute)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
+/**
  * Statement-initiating DuckDB commands blocked in automatic SQL. Checked in
  * statement positions (statement start, after `;`, after CTE `WITH ... )`,
  * after set operators, and inside subquery `(`) so ordinary unquoted or
@@ -1569,6 +1576,8 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
   const tokens = tokenizeAutoSqlCode(normalizedCodeOnly);
   let atStatementStart = true;
   let afterSetOperator = false;
+  let afterExplain = false;
+  let explainOptionDepth = -1;
   let depth = 0;
   // Tracks WITH-clause state per paren depth so `WITH x AS (SELECT 1) DELETE ...`
   // is recognized as a statement start immediately after the CTE body closes.
@@ -1582,6 +1591,8 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
     if (tok.kind === "punct" && tok.value === ";") {
       atStatementStart = true;
       afterSetOperator = false;
+      afterExplain = false;
+      explainOptionDepth = -1;
       withState.clear();
       continue;
     }
@@ -1596,7 +1607,9 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
     }
 
     if (tok.kind === "punct" && tok.value === "(") {
-      if (withState.get(depth) === "expect-body") {
+      if (afterExplain && explainOptionDepth === -1) {
+        explainOptionDepth = depth;
+      } else if (withState.get(depth) === "expect-body") {
         withState.set(depth, "in-body");
       }
       depth += 1;
@@ -1607,11 +1620,21 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
 
     if (tok.kind === "punct" && tok.value === ")") {
       depth = Math.max(0, depth - 1);
+      if (explainOptionDepth === depth) {
+        explainOptionDepth = -1;
+        atStatementStart = true;
+        afterExplain = true;
+        continue;
+      }
       if (withState.get(depth) === "in-body") {
         withState.set(depth, "after-body");
       }
       atStatementStart = false;
       afterSetOperator = false;
+      continue;
+    }
+
+    if (explainOptionDepth !== -1) {
       continue;
     }
 
@@ -1626,12 +1649,26 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
         ) {
           continue;
         }
+        if (tok.value === "explain") {
+          afterExplain = true;
+          atStatementStart = true;
+          afterSetOperator = false;
+          continue;
+        }
+        if (afterExplain && tok.value === "analyze") {
+          afterExplain = false;
+          atStatementStart = true;
+          continue;
+        }
+        afterExplain = false;
         if (DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS.has(tok.value)) {
           return true;
         }
         if (tok.value === "with") {
           withState.set(depth, "expect-cte");
         }
+      } else {
+        afterExplain = false;
       }
       atStatementStart = false;
       afterSetOperator = false;
@@ -1786,6 +1823,7 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
   }
   return (
     DISALLOWED_AUTO_SQL_FUNCTIONS.test(normalizedWithQuotedIds) ||
+    DISALLOWED_AUTO_SQL_ANYWHERE.test(normalizedCodeOnly) ||
     hasDisallowedAutoSqlStatement(normalizedCodeOnly) ||
     DISALLOWED_AUTO_SQL_FILE_FROM.test(normalizedCodeOnly) ||
     DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM.test(normalizedWithQuotedIds) ||

@@ -98,6 +98,43 @@ function gzipHeaderLength(data: Uint8Array, label: string): number {
   return Math.min(pos, data.byteLength);
 }
 
+// Standard IEEE 802.3 CRC-32 lookup table for RFC 1952 gzip trailer validation.
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i += 1) {
+  let c = i;
+  for (let k = 0; k < 8; k += 1) {
+    c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+function crc32Update(crc: number, buf: Uint8Array): number {
+  let c = (crc ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < buf.byteLength; i += 1) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function verifyGzipTrailer(
+  data: Uint8Array,
+  memberStart: number,
+  memberEnd: number,
+  actualCrc: number,
+  actualSizeMod32: number,
+): void {
+  // Minimum valid RFC 1952 member: 10-byte header + deflate stream + 8-byte trailer.
+  if (memberEnd - memberStart < 18 || memberEnd < 8 || memberEnd > data.byteLength) {
+    throw new Error("invalid gzip data");
+  }
+  const view = new DataView(data.buffer, data.byteOffset + memberEnd - 8, 8);
+  const expectedCrc = view.getUint32(0, true);
+  const expectedSize = view.getUint32(4, true);
+  if (actualCrc !== expectedCrc || actualSizeMod32 !== expectedSize) {
+    throw new Error("invalid gzip data");
+  }
+}
+
 function inflateStreamBounded(
   StreamCtor: typeof Gunzip | typeof Unzlib,
   data: Uint8Array,
@@ -105,10 +142,22 @@ function inflateStreamBounded(
   label: string,
   isGzip: boolean,
 ): Uint8Array {
-  const initialHeaderLen = isGzip ? gzipHeaderLength(data, label) : 0;
+  let initialHeaderLen = 0;
+  if (isGzip) {
+    if (data.byteLength < 18 || data[0] !== 0x1f || data[1] !== 0x8b || data[2] !== 8) {
+      throw new Error("invalid gzip data");
+    }
+    initialHeaderLen = gzipHeaderLength(data, label);
+    if (data.byteLength < initialHeaderLen + 8) {
+      throw new Error("invalid gzip data");
+    }
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   let pendingWithoutOutput = 0;
+  let memberStart = 0;
+  let memberBytesMod32 = 0;
+  let memberCrc = 0;
 
   const stream = new StreamCtor((chunk) => {
     if (chunk.byteLength > 0) {
@@ -118,8 +167,26 @@ function inflateStreamBounded(
     if (total > maxBytes) {
       throw new DecompressionLimitError(`${label} exceeds ${maxBytes} bytes when decompressed.`);
     }
+    if (isGzip && chunk.byteLength > 0) {
+      memberBytesMod32 = (memberBytesMod32 + chunk.byteLength) >>> 0;
+      memberCrc = crc32Update(memberCrc, chunk);
+    }
     chunks.push(chunk.slice());
   });
+
+  if (isGzip) {
+    (stream as Gunzip).onmember = (nextMemberOffset) => {
+      verifyGzipTrailer(data, memberStart, nextMemberOffset, memberCrc, memberBytesMod32);
+      const nextSlice = data.subarray(nextMemberOffset);
+      if (nextSlice.byteLength < 18 || nextSlice[0] !== 0x1f || nextSlice[1] !== 0x8b || nextSlice[2] !== 8) {
+        throw new Error("invalid gzip data");
+      }
+      gzipHeaderLength(nextSlice, label);
+      memberStart = nextMemberOffset;
+      memberBytesMod32 = 0;
+      memberCrc = 0;
+    };
+  }
 
   if (data.byteLength === 0) {
     stream.push(data, true);
@@ -147,6 +214,10 @@ function inflateStreamBounded(
       stream.push(slice, end >= data.byteLength);
       offset = end;
     }
+  }
+
+  if (isGzip) {
+    verifyGzipTrailer(data, memberStart, data.byteLength, memberCrc, memberBytesMod32);
   }
 
   return concatByteChunks(chunks, total);

@@ -424,6 +424,12 @@ const SCHEME_START_RE = /\b[a-z][a-z0-9+.-]*:\/\//gi;
  */
 function redactSvgCredentials(svg: string): string {
   if (!svg.includes("://")) return svg;
+  const trimmed = svg.trim();
+  // Standalone image URLs (without SVG XML markup) are fetched as plain HTTP
+  // URLs, so preserve `&` query separators without XML entity escaping.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/[\s<>]/.test(trimmed)) {
+    return redactUrlCredentials(svg);
+  }
   let out = "";
   let cursor = 0;
   SCHEME_START_RE.lastIndex = 0;
@@ -431,16 +437,22 @@ function redactSvgCredentials(svg: string): string {
   while ((match = SCHEME_START_RE.exec(svg)) !== null) {
     const start = match.index;
     if (start < cursor) continue;
+    // Only stop at an unmatched `)` when the URL directly follows CSS `url(`.
+    // Outside `url(...)` (e.g. an XML attribute value), `)` is a valid RFC 3986
+    // character and must remain part of the scanned URL.
+    const inCssUrl = /url\(\s*$/i.test(svg.slice(0, start));
     let end = start + match[0].length;
     let parenDepth = 0;
     while (end < svg.length) {
       const ch = svg[end];
       if (/\s/.test(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">") break;
-      if (ch === "(") {
-        parenDepth += 1;
-      } else if (ch === ")") {
-        if (parenDepth === 0) break;
-        parenDepth -= 1;
+      if (inCssUrl) {
+        if (ch === "(") {
+          parenDepth += 1;
+        } else if (ch === ")") {
+          if (parenDepth === 0) break;
+          parenDepth -= 1;
+        }
       }
       end += 1;
     }

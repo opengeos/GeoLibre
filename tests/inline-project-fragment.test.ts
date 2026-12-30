@@ -95,4 +95,18 @@ describe("inline project URL fragment", () => {
       /header exceeds/i,
     );
   });
+
+  it("rejects gzip fragments missing their 8-byte trailer", () => {
+    const valid = gzipSync(strToU8(JSON.stringify(createEmptyProject("Truncated"))));
+    const truncated = valid.subarray(0, valid.length - 8);
+    const base64Url = Buffer.from(truncated)
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+    assert.throws(
+      () => parseInlineProjectFragment(`#${INLINE_PROJECT_FRAGMENT_KEY}=${base64Url}`),
+      /invalid gzip data/i,
+    );
+  });
 });

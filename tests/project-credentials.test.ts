@@ -798,6 +798,38 @@ describe("registry-declared publishable plugin settings", () => {
       outSvg.includes('href="https://cdn.example.com/a.png&quot;&lt;x&gt;"'),
       `expected XML-special chars to stay escaped, got: ${outSvg}`,
     );
+
+    // Standalone image URLs in markerSvg must not XML-escape surviving `&`,
+    // and XML attribute URLs containing an unencoded `)` must still be redacted.
+    const edgeProject = createEmptyProject("SVG URL edges");
+    edgeProject.layers = [
+      {
+        id: "standalone-url",
+        name: "Standalone",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: "https://cdn.example/pin.png?token=TEST&width=32&height=32",
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/pin).png?token=TEST"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEdge, redactedPaths: edgePaths } = redactProjectCredentials(edgeProject);
+    assert.equal(
+      safeEdge.layers[0].style.markerSvg,
+      "https://cdn.example/pin.png?width=32&height=32",
+    );
+    assert.equal(
+      safeEdge.layers[0].style.fillPatternSvg,
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/pin).png"/></svg>',
+    );
+    assert.ok(edgePaths.includes("layers[0].style.markerSvg"));
+    assert.ok(edgePaths.includes("layers[0].style.fillPatternSvg"));
   });
 });
 

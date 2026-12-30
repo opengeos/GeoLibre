@@ -225,6 +225,20 @@ describe("decompressTileData / sniffTileFormat", () => {
     assert.throws(() => decompressTileData(crafted), /header exceeds/i);
   });
 
+  it("rejects header-only and trailer-truncated gzip tile payloads", () => {
+    const headerOnly = new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]);
+    assert.throws(() => decompressTileData(headerOnly), /invalid gzip data/i);
+    const valid = gzipSync(new Uint8Array(2048).fill(42));
+    assert.throws(
+      () => decompressTileData(valid.subarray(0, valid.length - 8)),
+      /invalid gzip data/i,
+    );
+    assert.throws(
+      () => decompressTileData(valid.subarray(0, valid.length - 4)),
+      /invalid gzip data/i,
+    );
+  });
+
   it("detects common tile formats", () => {
     assert.equal(sniffTileFormat(PNG), "png");
     assert.equal(sniffTileFormat(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "jpg");

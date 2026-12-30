@@ -331,24 +331,45 @@ export function extractExternalSourceUrls(sql: string): string[] {
     // `main.read_csv(...)` or `system.main.ST_Read(...)` are also caught.
     const fnName = tok.value.split(".").pop() ?? tok.value;
     if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
-      // Split top-level comma-separated arguments so ordinary named options
-      // (such as `nullstr='missing https://...'`) are not treated as sources.
+      // Split top-level comma-separated arguments (tracking parens, brackets,
+      // and braces so list/map-valued options such as `nullstr=['NA', '...']`
+      // stay grouped under their option name).
       const args: SqlScanToken[][] = [];
       let currentArg: SqlScanToken[] = [];
-      let depth = 1;
-      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+      let parenDepth = 1;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      for (let j = i + 2; j < tokens.length && parenDepth > 0; j += 1) {
         const inner = tokens[j];
         if (inner.kind === "lparen") {
-          depth += 1;
+          parenDepth += 1;
           currentArg.push(inner);
         } else if (inner.kind === "rparen") {
-          depth -= 1;
-          if (depth === 0) {
+          parenDepth -= 1;
+          if (parenDepth === 0) {
             if (currentArg.length > 0) args.push(currentArg);
           } else {
             currentArg.push(inner);
           }
-        } else if (depth === 1 && inner.kind === "other" && inner.value === ",") {
+        } else if (inner.kind === "other" && inner.value === "[") {
+          bracketDepth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "]") {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "{") {
+          braceDepth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "}") {
+          braceDepth = Math.max(0, braceDepth - 1);
+          currentArg.push(inner);
+        } else if (
+          parenDepth === 1 &&
+          bracketDepth === 0 &&
+          braceDepth === 0 &&
+          inner.kind === "other" &&
+          inner.value === ","
+        ) {
           args.push(currentArg);
           currentArg = [];
         } else {

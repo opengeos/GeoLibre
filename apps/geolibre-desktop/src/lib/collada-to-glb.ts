@@ -1,4 +1,3 @@
-import { isPrivateHostname } from "@geolibre/core";
 import { Box3, LoadingManager, Mesh, Object3D, Vector3 } from "three";
 import { ColladaLoader } from "three/addons/loaders/ColladaLoader.js";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
@@ -106,42 +105,26 @@ function recenterAuthoredHorizontalGeometry(scene: Object3D): void {
 export async function convertDaeToGlb(
   daeText: string,
   resolveTexture?: (url: string) => string | undefined,
-  basePath = "",
+  _basePath = "",
   textureTimeoutMs = 8000,
 ): Promise<ConvertedModel> {
   const manager = new LoadingManager();
-  if (resolveTexture) {
-    manager.setURLModifier((url) => {
+  // Never let Three.js ImageLoader issue direct network `<img>` fetches (which
+  // follow redirects and send cookies). Callers resolve archive or pre-fetched
+  // remote textures to local `blob:` URLs via `resolveTexture`; anything else
+  // falls back to the inline 1x1 transparent PNG unless it is already a safe
+  // inline raster data URL or `blob:` URL.
+  manager.setURLModifier((url) => {
+    const trimmed = url.trim();
+    if (resolveTexture) {
       const resolved = resolveTexture(url);
       if (resolved !== undefined) return resolved;
-      if (SAFE_INLINE_RASTER_DATA_URL.test(url.trim())) return url;
-      return UNRESOLVED_ARCHIVE_TEXTURE_URL;
-    });
-  } else {
-    // Remote `.dae` mode: resolve relative texture paths against `basePath`
-    // with standard URL resolution (rather than ColladaLoader's raw string
-    // concatenation), allow inline raster data URLs, blob URLs, and public
-    // HTTP(S) texture URLs, and block private/loopback hosts and non-HTTP
-    // schemes so a remote COLLADA mesh cannot probe local services.
-    manager.setURLModifier((url) => {
-      const trimmed = url.trim();
-      if (SAFE_INLINE_RASTER_DATA_URL.test(trimmed) || /^blob:/i.test(trimmed)) {
-        return trimmed;
-      }
-      try {
-        const parsed = basePath ? new URL(trimmed, basePath) : new URL(trimmed);
-        if (
-          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-          !isPrivateHostname(parsed.hostname)
-        ) {
-          return parsed.href;
-        }
-      } catch {
-        // Unparseable or unresolved relative path: fall back offline.
-      }
-      return UNRESOLVED_ARCHIVE_TEXTURE_URL;
-    });
-  }
+    }
+    if (SAFE_INLINE_RASTER_DATA_URL.test(trimmed) || /^blob:/i.test(trimmed)) {
+      return trimmed;
+    }
+    return UNRESOLVED_ARCHIVE_TEXTURE_URL;
+  });
 
   // Wire the manager's start/done handlers BEFORE parsing: `ColladaLoader.parse`
   // starts texture loads synchronously, so `onStart` must already be attached to

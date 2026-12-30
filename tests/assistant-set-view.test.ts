@@ -7,7 +7,8 @@ import type { MapEngine } from "@geolibre/map";
 
 const { assertPublicSqlRemoteUrls, createHostAssistantTools, resolveSetView } =
   await import("../apps/geolibre-desktop/src/lib/assistant/tools");
-const { runSqlQuery } = await import("../apps/geolibre-desktop/src/lib/sql-workspace");
+const { extractExternalSourceUrls, runSqlQuery } =
+  await import("../apps/geolibre-desktop/src/lib/sql-workspace");
 
 const START: MapViewState = {
   center: [0, 0],
@@ -348,26 +349,20 @@ describe("set_view tool", () => {
         "http://127.0.0.1:9000/local-minio/data.geojson?X-Amz-Signature=minted",
       ]);
 
-      // Named formatting/parse options (like `nullstr`) must not be passed to
-      // `validateRemoteUrl` as if they were source URLs.
-      const optionValidated: string[] = [];
-      await assert.rejects(
-        () =>
-          runSqlQuery(
-            "SELECT * FROM read_csv('https://example.com/a.csv', nullstr='missing https://example.com/value')",
-            [],
-            undefined,
-            {
-              allowCredentialedCloudUrls: false,
-              validateRemoteUrl: (url) => {
-                optionValidated.push(url);
-                throw new Error("STOP_AFTER_OPTIONS_CHECK");
-              },
-            },
-          ),
-        /STOP_AFTER_OPTIONS_CHECK/,
+      // Named formatting/parse options (including list-valued options like
+      // `nullstr=['NA', 'missing https://...']`) must not be extracted as sources.
+      assert.deepEqual(
+        extractExternalSourceUrls(
+          "SELECT * FROM read_csv('https://example.com/a.csv', nullstr='missing https://example.com/value')",
+        ),
+        ["https://example.com/a.csv"],
       );
-      assert.deepEqual(optionValidated, ["https://example.com/a.csv"]);
+      assert.deepEqual(
+        extractExternalSourceUrls(
+          "SELECT * FROM read_csv('https://example.com/a.csv', nullstr=['NA', 'missing https://example.com/value'])",
+        ),
+        ["https://example.com/a.csv"],
+      );
 
       // Unknown named parameters fail closed and are still inspected by validateRemoteUrl.
       const unknownNamedValidated: string[] = [];
