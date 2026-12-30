@@ -18,8 +18,12 @@ _WKT_HEAD_RE = re.compile(
     r"VERTICALCRS|ENGINEERINGCRS|PARAMETRICCRS|TIMECRS)\s*\["
 )
 _LEGACY_EPSG_RE = re.compile(
-    r"^(?:(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[A-Za-z0-9_.-]*:)?|epsg[\s_]+"
-    r"|https?://www\.opengis\.net/def/crs/epsg/[\d.]+/)(\d+)$",
+    r"^(?:"
+    r"(?:(?:urn:(?:x-)?ogc:def:crs:)?epsg:(?:[A-Za-z0-9_.-]*:)?|epsg[\s_]+)(\d+)"
+    r"|https?://www\.opengis\.net/def/crs/epsg/[\d.]+/(\d+)"
+    r"|https?://www\.opengis\.net/gml/srs/epsg\.xml#(\d+)"
+    r"|https?://(?:www\.)?spatialreference\.org/ref/epsg/(\d+)/?"
+    r")$",
     re.IGNORECASE,
 )
 _UNSAFE_PROJ_REF_RE = re.compile(
@@ -75,7 +79,7 @@ def parse_geojson_crs(
             pass
     legacy = _LEGACY_EPSG_RE.fullmatch(name)
     if legacy:
-        raw_code = legacy.group(1)
+        raw_code = next(group for group in legacy.groups() if group is not None)
         try:
             return CRS.from_epsg(int(raw_code))
         except Exception as exc:

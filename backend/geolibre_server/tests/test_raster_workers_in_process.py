@@ -2528,29 +2528,34 @@ def test_interpolate_and_clip_mask_parse_crs_from_user_input_not_trailing_digits
     assert capsys.readouterr().err == ""
     assert out_clip_tmerc.is_file()
 
-    # 1b. Standard OGC HTTP EPSG URI resolves locally without making network calls.
-    pts_ogc_http = _write_geojson(
-        tmp_path / "pts_ogc_http.geojson",
-        {
-            "type": "FeatureCollection",
-            "crs": _crs_member("http://www.opengis.net/def/crs/EPSG/0/3857"),
-            "features": [_point(0, 0, v=1), _point(20, 0, v=2), _point(0, 20, v=3)],
-        },
-    )
-    out_ogc_http = tmp_path / "ogc_http.tif"
-    _run_worker(
-        monkeypatch,
-        "raster_tools.interpolate",
-        {
-            "input_path": str(pts_ogc_http),
-            "output_path": str(out_ogc_http),
-            "field": "v",
-            "resolution": 10,
-        },
-    )
-    assert capsys.readouterr().err == ""
-    with rasterio.open(out_ogc_http) as ds:
-        assert ds.crs.to_epsg() == 3857
+    # 1b. Standard legacy OGC/GML/spatialreference EPSG URIs resolve locally without network calls.
+    for uri in (
+        "http://www.opengis.net/def/crs/EPSG/0/3857",
+        "http://www.opengis.net/gml/srs/epsg.xml#3857",
+        "https://spatialreference.org/ref/epsg/3857/",
+    ):
+        pts_ogc_http = _write_geojson(
+            tmp_path / "pts_ogc_http.geojson",
+            {
+                "type": "FeatureCollection",
+                "crs": _crs_member(uri),
+                "features": [_point(0, 0, v=1), _point(20, 0, v=2), _point(0, 20, v=3)],
+            },
+        )
+        out_ogc_http = tmp_path / "ogc_http.tif"
+        _run_worker(
+            monkeypatch,
+            "raster_tools.interpolate",
+            {
+                "input_path": str(pts_ogc_http),
+                "output_path": str(out_ogc_http),
+                "field": "v",
+                "resolution": 10,
+            },
+        )
+        assert capsys.readouterr().err == ""
+        with rasterio.open(out_ogc_http) as ds:
+            assert ds.crs.to_epsg() == 3857
 
     # 2. Arbitrary strings ending in digits must NOT be misparsed as EPSG:<n>.
     pts_digits = _write_geojson(

@@ -18,6 +18,7 @@ from ._constants import (
 from .credentials import (
     _CREDENTIAL_FIELD_NAMES,
     _CREDENTIAL_URL_PARAMS,
+    _EMBEDDED_SVG_DATA_URL_RE,
     _EMBEDDED_URL_RE,
     _GEOJSON_DATA_KEYS,
     _GEOJSON_PAYLOAD_TYPES,

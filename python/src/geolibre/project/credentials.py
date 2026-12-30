@@ -346,6 +346,9 @@ def _redact_layer_config_field(field: str, value: Any) -> Any:
     return _redact_config(value)
 
 
+_EMBEDDED_SVG_DATA_URL_RE = re.compile(r"data:image/svg\+xml[^\s\"'<>]*", re.IGNORECASE)
+
+
 def _escape_svg_url(url: str, quote_char: str) -> str:
     """Escape a redacted URL for safe re-insertion into an SVG attribute."""
     escaped = url.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -356,26 +359,41 @@ def _escape_svg_url(url: str, quote_char: str) -> str:
     return escaped
 
 
-def _redact_inline_svg(markup: str) -> str:
-    """Redact credentialed URLs inside inline SVG markup, honoring XML entities."""
-    if "://" not in markup:
-        return markup
+def _redact_inline_svg(markup: str, _depth: int = 0) -> str:
+    """Redact credentialed URLs and nested SVG data URLs inside inline SVG markup."""
+    result = markup
+    if "://" in result:
 
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        start = match.start()
-        quote_char = markup[start - 1] if start > 0 and markup[start - 1] in ('"', "'") else ""
-        candidate, trailing = _split_unbalanced_trailing_parens(raw)
-        decoded = html.unescape(candidate)
-        redacted = _redact_single_url(decoded)
-        if redacted == decoded:
-            return raw
-        return _escape_svg_url(redacted, quote_char) + trailing
+        def _replace(match: re.Match[str]) -> str:
+            raw = match.group(0)
+            start = match.start()
+            quote_char = result[start - 1] if start > 0 and result[start - 1] in ('"', "'") else ""
+            candidate, trailing = _split_unbalanced_trailing_parens(raw)
+            decoded = html.unescape(candidate)
+            redacted = _redact_single_url(decoded)
+            if redacted == decoded:
+                return raw
+            return _escape_svg_url(redacted, quote_char) + trailing
 
-    return _EMBEDDED_URL_RE.sub(_replace, markup)
+        result = _EMBEDDED_URL_RE.sub(_replace, result)
+    if "data:" in result.lower():
+
+        def _replace_data_url(match: re.Match[str]) -> str:
+            raw = match.group(0)
+            start = match.start()
+            quote_char = result[start - 1] if start > 0 and result[start - 1] in ('"', "'") else ""
+            candidate, trailing = _split_unbalanced_trailing_parens(raw)
+            decoded = html.unescape(candidate)
+            redacted = _redact_svg_value(decoded, _depth + 1)
+            if redacted == decoded:
+                return raw
+            return _escape_svg_url(redacted, quote_char) + trailing
+
+        result = _EMBEDDED_SVG_DATA_URL_RE.sub(_replace_data_url, result)
+    return result
 
 
-def _redact_svg_value(value: str) -> str:
+def _redact_svg_value(value: str, _depth: int = 0) -> str:
     """Redact credentials in a ``markerSvg`` / ``fillPatternSvg`` value."""
     stripped = value.lstrip()
     if stripped.lower().startswith("data:"):
@@ -386,25 +404,30 @@ def _redact_svg_value(value: str) -> str:
         media_parts = [part.strip() for part in media_spec.split(";")]
         if not media_parts or media_parts[0] != "image/svg+xml":
             return value
+        if _depth >= _MAX_REDACT_DEPTH:
+            return ""
         if "base64" in media_parts[1:]:
             try:
-                decoded = base64.b64decode(unquote(payload), validate=False).decode("utf-8")
+                raw_bytes = base64.b64decode(unquote(payload), validate=False)
+                encoding = "utf-16" if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+                decoded = raw_bytes.decode(encoding)
             except (ValueError, UnicodeDecodeError):
-                return value
-            redacted = _redact_inline_svg(decoded)
+                # Fail closed rather than exporting an uninspected SVG payload.
+                return ""
+            redacted = _redact_inline_svg(decoded, _depth + 1)
             if redacted == decoded:
                 return value
-            reencoded = base64.b64encode(redacted.encode("utf-8")).decode("ascii")
+            reencoded = base64.b64encode(redacted.encode(encoding)).decode("ascii")
             return f"{header},{reencoded}"
         decoded = unquote(payload)
-        redacted = _redact_inline_svg(decoded)
+        redacted = _redact_inline_svg(decoded, _depth + 1)
         if redacted == decoded:
             return value
         # Escape '?' as %3F so subsequent URL parsers do not split on it.
         quoted = quote(redacted, safe="-_.~!*'();:@&=+$,/")
         return f"{header},{quoted}"
     if "<" in value:
-        return _redact_inline_svg(value)
+        return _redact_inline_svg(value, _depth)
     return _redact_url(value)
 
 

@@ -1133,6 +1133,55 @@ def test_redact_credentials_covers_descriptive_links_overview_map_and_svg_styles
     assert "b64tok" not in decoded_out
     assert 'href="https://cdn.example.com/x.png?size=10"' in decoded_out
 
+    # Nested SVG data URL inside inline SVG and UTF-16 base64 SVG are both redacted;
+    # undecodable base64 SVG fails closed.
+    nested_inner = quote(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://h.example/a?token=nestedtok&amp;size=5"/></svg>',
+        safe="",
+    )
+    nested_outer = (
+        f'<svg xmlns="http://www.w3.org/2000/svg">'
+        f'<image href="data:image/svg+xml;utf8,{nested_inner}"/></svg>'
+    )
+    utf16_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:u16pass@h.example/b?token=u16tok"/></svg>'
+    ).encode("utf-16")
+    utf16_data_url = "data:image/svg+xml;base64," + base64.b64encode(utf16_svg).decode("ascii")
+    corrupt_data_url = "data:image/svg+xml;base64," + base64.b64encode(b"\xff\xfe\x00").decode(
+        "ascii"
+    )
+    nested_proj = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-nested",
+                "name": "Nested",
+                "type": "geojson",
+                "style": {
+                    "markerSvg": nested_outer,
+                    "fillPatternSvg": utf16_data_url,
+                },
+            },
+            {
+                "id": "svg-corrupt",
+                "name": "Corrupt",
+                "type": "geojson",
+                "style": {"markerSvg": corrupt_data_url},
+            },
+        ],
+    }
+    nested_safe = redact_credentials(nested_proj)
+    assert "nestedtok" not in nested_safe["layers"][0]["style"]["markerSvg"]
+    assert "%3Fsize=5" in nested_safe["layers"][0]["style"]["markerSvg"]
+    utf16_out = nested_safe["layers"][0]["style"]["fillPatternSvg"]
+    utf16_decoded = base64.b64decode(utf16_out.split(",", 1)[1]).decode("utf-16")
+    assert "u16pass" not in utf16_decoded
+    assert "u16tok" not in utf16_decoded
+    assert 'href="https://h.example/b"' in utf16_decoded
+    assert nested_safe["layers"][1]["style"]["markerSvg"] == ""
+
 
 def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relations() -> None:
     from geolibre.authoring import remove_layer

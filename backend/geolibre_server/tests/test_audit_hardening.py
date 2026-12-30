@@ -459,12 +459,7 @@ def test_sedona_rejects_set_alias_and_set_statements() -> None:
 def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import errno
-    import os
-
     from worker_test_helpers import run_worker
-
-    from geolibre_server.workers.conversion_vector_to_vector import _move_shapefile_sidecars
 
     duckdb = pytest.importorskip("duckdb")
     monkeypatch.delenv("DUCKDB_EXTENSION_DIRECTORY", raising=False)
@@ -512,7 +507,15 @@ def test_conversion_vector_to_vector_rejects_symlink_shapefile_sidecars(
     # Refusing before moving any sidecar leaves no partial .shp behind.
     assert not (out_dir / "pts.shp").exists()
 
-    # Exercise the EXDEV copy-and-replace fallback by patching os.replace directly.
+
+def test_move_shapefile_sidecars_exdev_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import os
+
+    from geolibre_server.workers.conversion_vector_to_vector import _move_shapefile_sidecars
+
     stage_dir = tmp_path / "foreign_fs"
     stage_dir.mkdir()
     staged_dbf = stage_dir / "layer.dbf"
