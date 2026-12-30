@@ -351,7 +351,7 @@ describe("plugin state before the open project's plugins are restored", () => {
     assert.deepEqual(saved()?.toSorted(), [A, B]);
   });
 
-  it("keeps a control position for a renderer that has the control", () => {
+  it("saves a control position that the current renderer cannot apply", () => {
     const plugins = renderPlugins();
     let position: GeoLibreMapControlPosition = "top-right";
     manager.unregister(B, app);

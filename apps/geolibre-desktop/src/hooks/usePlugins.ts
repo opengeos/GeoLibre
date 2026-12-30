@@ -900,7 +900,7 @@ export function savePluginChoicesAfterRestore(
   const unplaced: Record<string, GeoLibreMapControlPosition> = {};
   for (const [id, { project, position }] of heldPositions) {
     if (project !== projectLoadCount) continue;
-    // Kept for a renderer that has this control.
+    // This renderer lacks the control, so only save the place for one that has it.
     const plugin = manager.list().find((item) => item.id === id);
     if (!isPluginEngineSupported(plugin, renderer)) unplaced[id] = position;
     try {
