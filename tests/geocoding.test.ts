@@ -1728,7 +1728,7 @@ describe("Tianditu provider", () => {
     assert.equal(provider.supportsBoundsFilter, false);
     assert.equal(provider.requiresApiKey, true);
     assert.equal(provider.acceptsApiKey, true);
-    assert.equal(provider.browserCorsRestricted, true);
+    assert.equal(provider.browserCorsRestricted, undefined);
     assert.equal(provider.defaultForwardEndpoint, "https://api.tianditu.gov.cn/geocoder");
     assert.equal(provider.defaultReverseEndpoint, "https://api.tianditu.gov.cn/geocoder");
     assert.equal(
@@ -1791,8 +1791,8 @@ describe("Tianditu provider", () => {
       },
     ]);
 
-    // Leaves displayName empty rather than substituting match category `level`,
-    // keeping `level` in attributes, and accepts numeric coords.
+    // Falls back to formatted coordinates rather than substituting match
+    // category `level`, keeping `level` in attributes, and accepts numeric coords.
     const withoutName = provider.parseForward({
       status: "0",
       msg: "ok",
@@ -1802,7 +1802,7 @@ describe("Tianditu provider", () => {
       {
         lat: 39.90621,
         lon: 116.39127,
-        displayName: "",
+        displayName: "39.90621, 116.39127",
         score: null,
         attributes: { level: "兴趣点" },
       },
@@ -1888,6 +1888,16 @@ describe("Tianditu provider", () => {
     );
     assert.throws(
       () => provider.parseForward({ status: "404", msg: "参数错误" }),
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+    );
+    // Generic parameter errors must not be misclassified as auth failures, and
+    // an error message without status/code or payload still raises.
+    assert.throws(
+      () => provider.parseForward({ status: "1", msg: "invalid parameter: keyWord too long" }),
+      (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
+    );
+    assert.throws(
+      () => provider.parseForward({ msg: "参数错误" }),
       (err: unknown) => err instanceof GeocoderServiceError && !err.isAuthError && !err.isRetryable,
     );
   });

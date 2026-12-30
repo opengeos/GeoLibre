@@ -443,9 +443,9 @@ export interface GeocodingProvider {
    */
   acceptsApiKey: boolean;
   /**
-   * Whether the provider's API blocks or may restrict browser cross-origin
-   * requests, so it may need a same-origin proxy to work in the webview. The UI
-   * surfaces a hint when true. Set for Google and Tianditu today.
+   * Whether the provider's API blocks browser cross-origin requests, so it
+   * needs a same-origin proxy to work in the webview. The UI surfaces a hint
+   * when true. Only set for Google's Geocoding API today.
    */
   browserCorsRestricted?: boolean;
   /**
@@ -1766,22 +1766,24 @@ const mapricotProvider: GeocodingProvider = {
 const TIANDITU_GEOCODE_ENDPOINT = "https://api.tianditu.gov.cn/geocoder";
 
 const TIANDITU_AUTH_ERROR_PATTERN =
-  /(?:invalid|missing|illegal|expired|denied|forbidden|unauthori|key|token|\btk\b|白名单|非法|无效|密钥|无权限)/i;
+  /(?:(?:invalid|missing|illegal|expired)\s*(?:key|tk|token)|(?:key|tk|token)\s*(?:invalid|missing|illegal|expired|不能为空)|forbidden|unauthori|\btk\b|白名单|非法\s*(?:key|密钥)|无效\s*(?:key|密钥)|密钥|无权限)/i;
 const TIANDITU_QUOTA_ERROR_PATTERN =
   /(?:quota|rate\s*limit|too\s*many|qps|over\s*limit|配额|超限|频率)/i;
 
 /**
  * Detect a Tianditu error embedded in an HTTP 200 body. Tianditu returns
  * `status: "0"` on success and `status: "101"` when a query has no match.
- * Any other non-zero `status` (or `code` when `status` is absent) is raised as
- * a {@link GeocoderServiceError} so invalid keys, Referer rejections, or quota
- * limits surface as errors rather than empty results.
+ * Any other non-zero `status` (or `code` when `status` is absent, or an error
+ * `msg` without result payload) is raised as a {@link GeocoderServiceError} so
+ * invalid keys, Referer rejections, or quota limits surface as errors rather
+ * than empty results.
  */
 function tiandituServiceError(data: unknown): GeocoderServiceError | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
-  const status = readString(data, "status")?.trim();
-  const code = readString(data, "code")?.trim();
-  const msg = (readString(data, "msg") ?? readString(data, "message"))?.trim();
+  const obj = data as Record<string, unknown>;
+  const status = readString(obj, "status")?.trim();
+  const code = readString(obj, "code")?.trim();
+  const msg = (readString(obj, "msg") ?? readString(obj, "message"))?.trim();
 
   if (status === "0") return null;
 
@@ -1792,7 +1794,14 @@ function tiandituServiceError(data: unknown): GeocoderServiceError | null {
   // auth or quota message.
   if (status === "101" && !isAuthMsg && !isQuotaMsg) return null;
 
-  if (status === undefined && (code === undefined || code === "0") && !isAuthMsg && !isQuotaMsg) {
+  const hasPayload = "location" in obj || "result" in obj;
+  if (
+    status === undefined &&
+    (code === undefined || code === "0") &&
+    !isAuthMsg &&
+    !isQuotaMsg &&
+    (!msg || /^ok$/i.test(msg) || hasPayload)
+  ) {
     return null;
   }
 
@@ -1848,7 +1857,6 @@ const tiandituProvider: GeocodingProvider = {
   supportsBoundsFilter: false,
   requiresApiKey: true,
   acceptsApiKey: true,
-  browserCorsRestricted: true,
   defaultForwardEndpoint: TIANDITU_GEOCODE_ENDPOINT,
   defaultReverseEndpoint: TIANDITU_GEOCODE_ENDPOINT,
   buildForwardUrl: (config, query) =>
@@ -1866,7 +1874,10 @@ const tiandituProvider: GeocodingProvider = {
     const loc = location as Record<string, unknown>;
     const coords = tiandituCoords(loc.lon, loc.lat);
     if (!coords) return [];
-    const displayName = readString(loc, "keyWord")?.trim() || readString(loc, "name")?.trim() || "";
+    const displayName =
+      readString(loc, "keyWord")?.trim() ||
+      readString(loc, "name")?.trim() ||
+      `${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`;
     const level = readString(loc, "level")?.trim();
     return [
       {
