@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAYER_STYLE,
+  normalizeCategorizedStops,
   removeTrailingJsonCommas,
   styleValue,
   type GeoLibreLayer,
@@ -193,6 +194,8 @@ export function normalizeVectorStyleStops(
   mode: VectorStyleMode,
   stops: VectorStyleStop[],
 ): VectorStyleStop[] {
+  if (mode === "categorized") return normalizeCategorizedStops(stops);
+
   const labels = new Set<string>();
   return stops
     .map((stop) => ({
@@ -209,8 +212,6 @@ export function normalizeVectorStyleStops(
       if (mode === "graduated") {
         return typeof stop.value === "number" && Number.isFinite(stop.value);
       }
-      // Categories match by label, and MapLibre rejects a `match` that repeats
-      // one, such as "A" and " A" or 1 and "1".
       const label = String(stop.value).trim();
       if (!label || labels.has(label)) return false;
       labels.add(label);
