@@ -58,6 +58,11 @@ const MSSQL_HOSTS_ENV: &str = "GEOLIBRE_MSSQL_HOSTS";
 // there, so the desktop launcher always sets it.
 #[cfg_attr(feature = "mas", allow(dead_code))]
 const CONVERSION_ROOTS_ENV: &str = "GEOLIBRE_CONVERSION_ROOTS";
+// Asks fs_sandbox.py to name the allowed roots and the override in its 403
+// detail. Only the desktop sets it: there the caller is the user at this
+// machine, who can act on it; a shared web deployment keeps its paths to itself.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+const CONVERSION_ROOTS_IN_ERRORS_ENV: &str = "GEOLIBRE_CONVERSION_ROOTS_IN_ERRORS";
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_DESKTOP_DEFAULT: &str = "*";
 // Desktop starts its loopback sidecar for one user, so the default is unrestricted.
@@ -180,9 +185,8 @@ fn resolve_sidecar_conversion_roots(
 }
 
 /// Where this platform mounts removable media and other drives; only the ones
-/// that exist become confined roots. On Windows the system drive is left out:
-/// the user's home and the temporary directory already cover what the user
-/// owns there, and the drive root would otherwise expose the whole system.
+/// that exist become confined roots. Probing is cheap and silent on macOS and
+/// Linux. Windows has none here: see [`desktop_unprobed_root_candidates`].
 #[cfg_attr(feature = "mas", allow(dead_code))]
 fn desktop_media_root_candidates() -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
@@ -196,6 +200,22 @@ fn desktop_media_root_candidates() -> Vec<std::path::PathBuf> {
             .map(std::path::PathBuf::from)
             .collect()
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Roots listed without checking that they exist. On Windows these are every
+/// drive letter but the system drive's: probing a letter can raise the
+/// "no disk in drive" dialog for an empty card reader or block on a
+/// disconnected network drive, and a root that does not exist is harmless to
+/// the sidecar, which only resolves it. The system drive is left out because
+/// the user's home and the temporary directory already cover what the user
+/// owns there, and the drive root would expose the whole system; a folder such
+/// as `C:\GIS` needs `GEOLIBRE_CONVERSION_ROOTS`. Other platforms have none.
+#[cfg_attr(feature = "mas", allow(dead_code))]
+fn desktop_unprobed_root_candidates() -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let system_drive = std::env::var("SystemDrive")
@@ -209,7 +229,7 @@ fn desktop_media_root_candidates() -> Vec<std::path::PathBuf> {
             .map(|letter| std::path::PathBuf::from(format!("{letter}:\\")))
             .collect()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     {
         Vec::new()
     }
@@ -332,9 +352,11 @@ fn start_geolibre_sidecar_blocking(
         .path()
         .home_dir()
         .map_err(|error| format!("Could not resolve the home directory: {error}"))?;
+    let mut always_roots = vec![home_dir, runtime_dir.clone(), env::temp_dir()];
+    always_roots.extend(desktop_unprobed_root_candidates());
     let conversion_roots = resolve_sidecar_conversion_roots(
         env::var(CONVERSION_ROOTS_ENV).ok(),
-        &[home_dir, runtime_dir.clone(), env::temp_dir()],
+        &always_roots,
         &desktop_media_root_candidates(),
     )?;
     // A value already in the environment wins, so a desktop user who does want
@@ -373,6 +395,7 @@ fn start_geolibre_sidecar_blocking(
         .env("GEOLIBRE_SIDECAR_TOKEN", sidecar_token())
         .env("GEOLIBRE_RUNTIME_DIR", &runtime_dir)
         .env(CONVERSION_ROOTS_ENV, &conversion_roots)
+        .env(CONVERSION_ROOTS_IN_ERRORS_ENV, "1")
         .env(POSTGIS_HOSTS_ENV, &postgis_hosts)
         .env(MSSQL_HOSTS_ENV, &mssql_hosts)
         .env("GEOLIBRE_MSSQL_DESKTOP_AUTH", "1")
@@ -828,7 +851,10 @@ fn is_executable(_path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_sidecar_conversion_roots, CONVERSION_ROOTS_ENV};
+    use super::{
+        desktop_media_root_candidates, desktop_unprobed_root_candidates,
+        resolve_sidecar_conversion_roots, CONVERSION_ROOTS_ENV, CONVERSION_ROOTS_IN_ERRORS_ENV,
+    };
     #[cfg(not(feature = "mas"))]
     use crate::test_support::{ScratchDir, ENV_LOCK};
     // Everything these imports feed is compiled out of the `mas` build, so the
@@ -848,8 +874,39 @@ mod tests {
     use std::process::Command;
 
     #[test]
-    fn sidecar_conversion_roots_env_name_matches_the_python_sidecar() {
+    fn sidecar_conversion_roots_env_names_match_the_python_sidecar() {
         assert_eq!(CONVERSION_ROOTS_ENV, "GEOLIBRE_CONVERSION_ROOTS");
+        assert_eq!(
+            CONVERSION_ROOTS_IN_ERRORS_ENV,
+            "GEOLIBRE_CONVERSION_ROOTS_IN_ERRORS"
+        );
+    }
+
+    #[test]
+    fn media_roots_are_probed_only_where_probing_is_silent() {
+        // Windows lists its non-system drive letters without touching them (an
+        // empty card reader or a disconnected share would stall or prompt);
+        // macOS and Linux probe their mount points, which is cheap and silent.
+        let probed = desktop_media_root_candidates();
+        let unprobed = desktop_unprobed_root_candidates();
+        if cfg!(target_os = "windows") {
+            assert!(probed.is_empty());
+            assert_eq!(unprobed.len(), 25);
+            let system = std::env::var("SystemDrive")
+                .ok()
+                .and_then(|d| d.chars().next())
+                .map(|c| c.to_ascii_uppercase())
+                .unwrap_or('C');
+            assert!(unprobed
+                .iter()
+                .all(|p| !p.to_string_lossy().starts_with(system)));
+        } else {
+            assert!(unprobed.is_empty());
+            assert_eq!(
+                !probed.is_empty(),
+                cfg!(any(target_os = "macos", target_os = "linux"))
+            );
+        }
     }
 
     #[test]

@@ -955,9 +955,10 @@ def _write_layer_input(
 def _ensure_within_roots(path_value: str) -> None:
     """Reject a Whitebox path argument that escapes the configured roots.
 
-    No-op when ``GEOLIBRE_CONVERSION_ROOTS`` is unset (the desktop default,
-    where paths are the user's own filesystem). When it is set (the Docker/web
-    build, whose sidecar is reachable same-origin through the nginx proxy),
+    No-op when ``GEOLIBRE_CONVERSION_ROOTS`` is unset, which only a sidecar
+    started by hand gets: the desktop launcher sets it to the user's own
+    directories and media, and the Docker/web build (whose sidecar is reachable
+    same-origin through the nginx proxy) sets it to its data mount. When set,
     attacker-supplied ``*_in``/``*_out`` paths and batch directories are confined
     to those roots so ``/whitebox/run`` cannot read or overwrite arbitrary
     container files — the same confinement the conversion and raster routers

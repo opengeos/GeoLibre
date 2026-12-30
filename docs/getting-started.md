@@ -1019,6 +1019,34 @@ instead. See the
 [sidecar README](https://github.com/opengeos/GeoLibre/blob/main/backend/geolibre_server/README.md)
 for details.
 
+#### On the desktop
+
+The desktop app starts this sidecar for you and confines its file access to
+your home folder, the app's own data folder, the temporary folder and the
+removable media that is mounted (`/Volumes` on macOS; `/media`, `/mnt` and
+`/run/media` on Linux; every drive but the system drive on Windows). A
+Conversion, Raster or Whitebox tool pointed at a file elsewhere, such as
+`C:\GIS\dem.tif` or `/data/dem.tif`, fails with a message that names the
+allowed folders. Either move the data into one of them, or launch GeoLibre with
+`GEOLIBRE_CONVERSION_ROOTS` listing every folder the sidecar may use, separated
+by `:` (macOS, Linux) or `;` (Windows); the value replaces the default list, so
+include your home folder if you still want it:
+
+```bash
+# macOS / Linux, from a terminal
+GEOLIBRE_CONVERSION_ROOTS="$HOME:/data" open -a "GeoLibre Desktop"   # macOS
+GEOLIBRE_CONVERSION_ROOTS="$HOME:/data" geolibre-desktop               # Linux
+```
+
+```powershell
+# Windows, from PowerShell
+$env:GEOLIBRE_CONVERSION_ROOTS = "$env:USERPROFILE;C:\GIS"; & "$env:LOCALAPPDATA\GeoLibre Desktop\GeoLibre Desktop.exe"
+```
+
+Setting the variable in your login environment (a shell profile, `launchctl
+setenv` on macOS, the user environment variables dialog on Windows) applies it
+to launches from the Dock, Start menu or desktop as well.
+
 ### Optional extras
 
 The base install is deliberately small. Each group of tools has its own extra;

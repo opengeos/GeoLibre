@@ -512,10 +512,15 @@ With no file in either location, existing behavior is unchanged.
 
 The desktop app starts its processing sidecar with a per-launch token and an
 explicit filesystem allowlist (`GEOLIBRE_CONVERSION_ROOTS`): the user's home
-directory, the app runtime directory, the temporary directory and the
-removable-media mounts that exist. A non-blank `GEOLIBRE_CONVERSION_ROOTS` in
-the environment GeoLibre is launched from replaces that list, which is how an
-operator narrows or extends it; the policy file has no field for it.
+directory, the app runtime directory, the temporary directory, the
+removable-media mounts that exist (`/Volumes` on macOS; `/media`, `/mnt`,
+`/run/media` on Linux) and, on Windows, every drive letter but the system
+drive's. A file elsewhere (`C:\GIS`, `/data`, a network mount outside those
+folders) is refused with a 403 whose message names the allowed folders and
+this variable. A non-blank `GEOLIBRE_CONVERSION_ROOTS` in the environment
+GeoLibre is launched from replaces that list, which is how an operator or a
+user narrows or extends it (see [Getting started](getting-started.md#on-the-desktop-1));
+the policy file has no field for it.
 
 A non-empty, valid policy `interface` replaces the legacy profile whole; an
 absent, empty, or dropped invalid `interface` leaves the legacy profile

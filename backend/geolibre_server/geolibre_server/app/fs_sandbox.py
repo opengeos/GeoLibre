@@ -29,11 +29,35 @@ def parse_allowed_roots(raw: str | None = None) -> list[str]:
 # under, set via GEOLIBRE_CONVERSION_ROOTS (os.pathsep-separated). Unset means
 # no restriction, which only a sidecar started by hand (development, tests)
 # gets: the desktop launcher always sets it to the user's home, the app runtime
-# directory, the OS temporary directory and the removable-media mounts that
-# exist (see sidecar.rs), and the bundled Docker image sets it
-# so the sidecar, which is reachable same-origin through the nginx proxy,
-# cannot read or overwrite arbitrary container paths.
+# directory, the OS temporary directory, the removable-media mounts that exist
+# on macOS and Linux and every non-system drive letter on Windows (see
+# sidecar.rs), and the bundled Docker image sets it so the sidecar, which is
+# reachable same-origin through the nginx proxy, cannot read or overwrite
+# arbitrary container paths.
 ALLOWED_ROOTS: list[str] = parse_allowed_roots()
+
+# When set (the desktop launcher sets it; a shared web deployment does not),
+# the 403 for a path outside the roots names the roots and the override, so
+# the person at the machine can act on it instead of reading a bare refusal.
+ROOTS_IN_ERRORS_ENV = "GEOLIBRE_CONVERSION_ROOTS_IN_ERRORS"
+OUTSIDE_ROOTS_DETAIL = "Path is outside the allowed conversion directories"
+
+
+def outside_roots_detail(base: str = OUTSIDE_ROOTS_DETAIL) -> str:
+    """The 403 detail for a path outside the roots.
+
+    The first sentence is stable for callers that match on it. When
+    ``GEOLIBRE_CONVERSION_ROOTS_IN_ERRORS`` is set the roots and the variable
+    that widens them follow, which only a desktop launch asks for.
+    """
+    if os.environ.get(ROOTS_IN_ERRORS_ENV, "").strip().lower() not in {"1", "true"}:
+        return base
+    roots = ", ".join(str(root) for root in allowed_roots()) or "(none)"
+    return (
+        f"{base}. The processing sidecar may only read and write under: {roots}. "
+        "Move the file there, or launch GeoLibre with GEOLIBRE_CONVERSION_ROOTS "
+        "listing the folders it may use."
+    )
 
 
 def allowed_roots() -> Sequence[str | Path]:
@@ -97,7 +121,7 @@ def validate_input_path(
     input_path: str,
     *,
     allow_gdb_directory: bool = True,
-    outside_detail: str = "Path is outside the allowed conversion directories",
+    outside_detail: str = OUTSIDE_ROOTS_DETAIL,
 ) -> str:
     """Validate an input path and return it resolved.
 
@@ -112,7 +136,7 @@ def validate_input_path(
     # out-of-root paths always get the same 403 (a 400/403 split would leak
     # whether a path outside the sandbox exists).
     if not is_within_roots(source):
-        raise HTTPException(status_code=403, detail=outside_detail)
+        raise HTTPException(status_code=403, detail=outside_roots_detail(outside_detail))
     resolved = resolve_path(source, invalid_detail="Invalid input path")
     is_gdb_directory = (
         allow_gdb_directory and resolved.is_dir() and resolved.suffix.lower() == ".gdb"
@@ -131,10 +155,7 @@ def validate_paths(input_path: str, output_path: str) -> tuple[str, str]:
     # Confine output (and failure-cleanup unlinks) BEFORE checking parent
     # existence so callers cannot probe directories outside the sandbox.
     if not is_within_roots(target):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed conversion directories",
-        )
+        raise HTTPException(status_code=403, detail=outside_roots_detail())
     resolved_output = resolve_path(target, invalid_detail="Invalid output path")
     if not resolved_output.parent.is_dir():
         raise HTTPException(
@@ -165,10 +186,7 @@ def validate_extra_input(
     # 400 vs 403 as a filesystem existence oracle, and check extensions on the
     # resolved path so symlinks cannot bypass the format filter.
     if not is_within_roots(resolved):
-        raise HTTPException(
-            status_code=403,
-            detail="Path is outside the allowed conversion directories",
-        )
+        raise HTTPException(status_code=403, detail=outside_roots_detail())
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail=f"{label} not found: {path}")
     allowed_set = set(allowed_extensions) if allowed_extensions else None
@@ -195,7 +213,7 @@ def validate_write_path(
     if not is_within_roots(resolved):
         raise HTTPException(
             status_code=403,
-            detail="Path is outside the allowed directories",
+            detail=outside_roots_detail("Path is outside the allowed directories"),
         )
     allowed_set = set(allowed_extensions)
     if resolved.suffix.lower() not in allowed_set:

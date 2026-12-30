@@ -178,6 +178,36 @@ def test_fs_sandbox_parses_desktop_roots_and_blocks_symlink_escapes(
     assert fs_sandbox.validate_input_path(str(home / "ok.tif")) == str((home / "ok.tif").resolve())
 
 
+def test_fs_sandbox_403_names_the_roots_only_when_the_launcher_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop sets GEOLIBRE_CONVERSION_ROOTS_IN_ERRORS so the refusal is actionable."""
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside" / "a.tif"
+    outside.parent.mkdir()
+    outside.write_bytes(b"x")
+    monkeypatch.delenv("GEOLIBRE_TENANT_WORKSPACES_ROOT", raising=False)
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(home.resolve())])
+
+    monkeypatch.delenv(fs_sandbox.ROOTS_IN_ERRORS_ENV, raising=False)
+    with pytest.raises(HTTPException) as bare:
+        fs_sandbox.validate_input_path(str(outside))
+    assert bare.value.status_code == 403
+    assert bare.value.detail == fs_sandbox.OUTSIDE_ROOTS_DETAIL
+
+    monkeypatch.setenv(fs_sandbox.ROOTS_IN_ERRORS_ENV, "1")
+    with pytest.raises(HTTPException) as named:
+        fs_sandbox.validate_input_path(str(outside))
+    assert named.value.status_code == 403
+    assert named.value.detail.startswith(fs_sandbox.OUTSIDE_ROOTS_DETAIL + ". ")
+    assert str(home.resolve()) in named.value.detail
+    assert "GEOLIBRE_CONVERSION_ROOTS" in named.value.detail
+    with pytest.raises(HTTPException) as write_back:
+        fs_sandbox.validate_write_path(str(outside), allowed_extensions={".tif"})
+    assert write_back.value.detail.startswith("Path is outside the allowed directories. ")
+
+
 def test_sedona_invalid_max_concurrent_logs_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
