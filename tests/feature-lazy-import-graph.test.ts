@@ -257,6 +257,12 @@ describe("first-view feature import graph", () => {
       wrapper: "LazyDialogMount",
     },
     {
+      implementation: "legend/MapLegendPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "MapLegendPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
       implementation: "layout/NetcdfCubeWindow.tsx",
       host: "layout/DesktopShell.tsx",
       component: "NetcdfCubeWindow",

@@ -151,6 +151,11 @@ export const ManagePluginsDialog = lazy(() =>
     import("../ManagePluginsDialog").then((m) => m.ManagePluginsDialog),
   ),
 );
+export const MapLegendPanel = lazy(() =>
+  loadLazyDialog("MapLegendPanel", () =>
+    import("../../legend/MapLegendPanel").then((m) => m.MapLegendPanel),
+  ),
+);
 export const NavigationPanel = lazy(() =>
   loadLazyDialog("NavigationPanel", () =>
     import("../../navigation/NavigationPanel").then((m) => m.NavigationPanel),
