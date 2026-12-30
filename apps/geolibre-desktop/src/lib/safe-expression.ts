@@ -396,7 +396,10 @@ class Parser {
   private parseIdentifier(name: string, pos: number): Node {
     if (name === "true") return { kind: "lit", value: true };
     if (name === "false") return { kind: "lit", value: false };
-    if (name === "null" || name === "undefined") return { kind: "lit", value: null };
+    if (name === "null") return { kind: "lit", value: null };
+    // A missing field reads as undefined, so the literal must be undefined too
+    // for `field === undefined` to keep its JavaScript meaning.
+    if (name === "undefined") return { kind: "lit", value: undefined };
     if (FORBIDDEN_IDENTIFIERS.has(name)) {
       throw new SyntaxError(`"${name}" is not allowed in a field expression.`);
     }

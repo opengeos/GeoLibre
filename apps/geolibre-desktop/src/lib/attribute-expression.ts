@@ -285,7 +285,10 @@ function compileWithSafeEngine(trimmed: string, fieldNames: string[]): CompiledE
   const compiled = compileSafeExpression(trimmed, {
     fields: new Set(fieldNames.filter(isBareIdentifier)),
     helpers: EXPRESSION_HELPERS,
-    constants: EXPRESSION_CONSTANTS,
+    // The JavaScript engine sees the globals NaN and Infinity; the safe engine
+    // resolves nothing global, so they are provided as constants (both are
+    // reserved names, never fields).
+    constants: { ...EXPRESSION_CONSTANTS, NaN: Number.NaN, Infinity: Number.POSITIVE_INFINITY },
     geometryHelperNames: GEOMETRY_HELPER_NAMES,
   });
   const geometryHolder: GeometryHolder = { geometry: null };

@@ -122,6 +122,20 @@ describe("safe expression engine", () => {
     }
   });
 
+  it("keeps undefined, NaN and Infinity as in JavaScript", () => {
+    const run = (expression: string, row: Record<string, unknown> = ROW) =>
+      compileExpression(expression, FIELDS, { engine: "safe" }).evaluate(row, 0, null);
+    assert.equal(run("pop === undefined", { name: "no pop" }), true);
+    assert.equal(run("pop !== undefined"), true);
+    assert.equal(run("pop === undefined"), false);
+    assert.equal(run("undefined == null"), true);
+    assert.equal(run("pop ?? undefined"), 1500);
+    assert.equal(run("Infinity > 1e308"), true);
+    assert.equal(run("1 / 0 === Infinity"), true);
+    assert.equal(run("NaN === NaN"), false);
+    assert.equal(Number.isNaN(run("NaN") as number), true);
+  });
+
   it("does not walk the prototype chain through props[...]", () => {
     const compiled = compileExpression('props["toString"]', FIELDS);
     assert.equal(compiled.evaluate(ROW, 0), undefined);
