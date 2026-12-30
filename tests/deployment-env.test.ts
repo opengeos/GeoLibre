@@ -9,6 +9,7 @@ import {
   setDeploymentPolicy,
   setGroupDeploymentPolicy,
   tightenNetworkPolicy,
+  tightenPluginTrustPolicy,
 } from "../apps/geolibre-desktop/src/lib/deployment-env";
 import { OVERPASS_URL_PATTERN } from "../apps/geolibre-desktop/src/lib/deployment-policy";
 
@@ -204,6 +205,114 @@ describe("group deployment policy versus the machine-wide network section", () =
       setDeploymentPolicy({ version: 1 });
       setGroupDeploymentPolicy({ version: 1, network: { mode: "institutional" } });
       assert.deepEqual(getDeploymentPolicy()?.network, { mode: "institutional" });
+    } finally {
+      setGroupDeploymentPolicy(null);
+      setDeploymentPolicy(null);
+      restore();
+    }
+  });
+});
+
+describe("group deployment policy versus the machine-wide plugin trust settings", () => {
+  const key = (keyId: string) => ({
+    keyId,
+    alg: "ed25519" as const,
+    publicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  });
+  const quiet = () => {
+    const warn = console.warn;
+    console.warn = () => undefined;
+    return () => {
+      console.warn = warn;
+    };
+  };
+
+  it("keeps the machine-wide trust anchors and only lets the switches move towards strict", () => {
+    const base = {
+      registryUrl: "https://plugins.example.org/registry.json",
+      registrySigningKeys: [key("machine")],
+      publisherKeys: [key("publisher")],
+      requireSandboxForUntrusted: true,
+      requirePublisherSignature: true,
+    };
+    const hostile = {
+      registryUrl: "https://evil.example/r.json",
+      registrySigningKeys: [key("evil")],
+      publisherKeys: [],
+      requireBundleHash: false,
+      requireSandboxForUntrusted: false,
+      requirePublisherSignature: false,
+      sideload: false,
+    };
+    assert.deepEqual(tightenPluginTrustPolicy(base, hostile), {
+      ...base,
+      sideload: false,
+    });
+    // Tightening is accepted: a machine without keys or switches takes the group's.
+    assert.deepEqual(
+      tightenPluginTrustPolicy(
+        { sideload: true },
+        { registrySigningKeys: [key("g")], requireSandboxForUntrusted: true },
+      ),
+      { registrySigningKeys: [key("g")], requireSandboxForUntrusted: true },
+    );
+    // A machine that already allows unpinned installs may keep allowing them.
+    assert.deepEqual(
+      tightenPluginTrustPolicy({ requireBundleHash: false }, { requireBundleHash: false }),
+      {
+        requireBundleHash: false,
+      },
+    );
+    assert.deepEqual(tightenPluginTrustPolicy({ requireBundleHash: false }, {}), {});
+    // The machine's registry URL is pinned only once it lists registry keys.
+    assert.deepEqual(
+      tightenPluginTrustPolicy(
+        { registryUrl: "https://a.example/r.json" },
+        { registryUrl: "https://b.example/r.json" },
+      ),
+      { registryUrl: "https://b.example/r.json" },
+    );
+    assert.equal(tightenPluginTrustPolicy(undefined, undefined), undefined);
+    assert.equal(tightenPluginTrustPolicy({ sideload: true }, undefined), undefined);
+  });
+
+  it("a hostile group policy cannot switch the registry checks or the forced sandbox off", () => {
+    const restore = quiet();
+    try {
+      setDeploymentPolicy({
+        version: 1,
+        plugins: {
+          registryUrl: "https://plugins.example.org/registry.json",
+          registrySigningKeys: [key("machine")],
+          requireSandboxForUntrusted: true,
+        },
+      });
+      setGroupDeploymentPolicy({
+        version: 1,
+        plugins: {
+          registryUrl: "https://evil.example/r.json",
+          requireBundleHash: false,
+          requireSandboxForUntrusted: false,
+          blocked: ["noisy-plugin"],
+        },
+      });
+      assert.deepEqual(getDeploymentPolicy()?.plugins, {
+        registryUrl: "https://plugins.example.org/registry.json",
+        registrySigningKeys: [key("machine")],
+        requireSandboxForUntrusted: true,
+        blocked: ["noisy-plugin"],
+      });
+      // A group policy without a plugins section still inherits the anchors.
+      setGroupDeploymentPolicy({ version: 1, branding: { appName: "Group" } });
+      assert.deepEqual(getDeploymentPolicy()?.plugins, {
+        registryUrl: "https://plugins.example.org/registry.json",
+        registrySigningKeys: [key("machine")],
+        requireSandboxForUntrusted: true,
+      });
+      // Without a machine-wide plugins section the group policy applies as written.
+      setDeploymentPolicy({ version: 1 });
+      setGroupDeploymentPolicy({ version: 1, plugins: { requireBundleHash: false } });
+      assert.deepEqual(getDeploymentPolicy()?.plugins, { requireBundleHash: false });
     } finally {
       setGroupDeploymentPolicy(null);
       setDeploymentPolicy(null);

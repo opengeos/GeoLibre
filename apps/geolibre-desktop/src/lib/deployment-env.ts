@@ -20,7 +20,7 @@
 // every reader that goes through `readDeploymentEnv` honours it.
 
 import { getBuildEnvironment } from "@geolibre/core";
-import type { DeploymentPolicy, NetworkDeploymentPolicy } from "./deployment-policy";
+import type { DeploymentPolicy, NetworkDeploymentPolicy, PluginsPolicy } from "./deployment-policy";
 
 /** A `VITE_*`-keyed env record, from either the build or the deployment. */
 export type EnvRecord = Record<string, string | undefined> | undefined;
@@ -75,6 +75,43 @@ function sameNetworkPolicy(a: NetworkDeploymentPolicy, b: NetworkDeploymentPolic
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/**
+ * The plugin trust fields that result when a group policy meets the machine's.
+ * The trust anchors (`registrySigningKeys`, `publisherKeys`) and, once the
+ * machine lists registry keys, `registryUrl` stay the machine-wide document's
+ * whenever it sets them; the three `require*` switches can only move towards
+ * strict: a group policy cannot turn `requireBundleHash` off unless the
+ * machine already did, nor turn `requirePublisherSignature` or
+ * `requireSandboxForUntrusted` off once the machine turned them on. Every
+ * other plugin field is the group's, as before.
+ */
+export function tightenPluginTrustPolicy(
+  base: PluginsPolicy | undefined,
+  group: PluginsPolicy | undefined,
+): PluginsPolicy | undefined {
+  if (!base) return group;
+  const next: PluginsPolicy = { ...(group ?? {}) };
+  for (const key of ["registrySigningKeys", "publisherKeys"] as const) {
+    if (base[key] !== undefined) next[key] = base[key];
+    else if (next[key] === undefined) delete next[key];
+  }
+  if (base.registrySigningKeys !== undefined && base.registrySigningKeys.length > 0) {
+    if (base.registryUrl !== undefined) next.registryUrl = base.registryUrl;
+    else delete next.registryUrl;
+  }
+  if (base.requireBundleHash !== false && next.requireBundleHash === false) {
+    delete next.requireBundleHash;
+  }
+  for (const key of ["requirePublisherSignature", "requireSandboxForUntrusted"] as const) {
+    if (base[key] === true) next[key] = true;
+  }
+  return group === undefined && Object.keys(next).length === 0 ? undefined : next;
+}
+
+function samePluginsPolicy(a: PluginsPolicy | undefined, b: PluginsPolicy | undefined): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
 function sanitizeRemoteGroupPolicy(
   policy: DeploymentPolicy,
   base: DeploymentPolicy | null,
@@ -97,6 +134,17 @@ function sanitizeRemoteGroupPolicy(
     );
     const { fileAccess: _ignored, ...restPlugins } = next.plugins;
     next = { ...next, plugins: restPlugins };
+  }
+  // The registry trust anchors and the install/sandbox requirements belong to
+  // the machine's operator too: a group policy may add to them, never remove.
+  if (base?.plugins !== undefined) {
+    const plugins = tightenPluginTrustPolicy(base.plugins, next.plugins);
+    if (!samePluginsPolicy(plugins, next.plugins)) {
+      console.warn(
+        "[deployment-policy] a group deployment policy can only tighten the machine-wide plugin trust settings; keeping the machine-wide signing keys, registry URL and require* switches",
+      );
+      next = plugins === undefined ? next : { ...next, plugins };
+    }
   }
   // Remote group policies may disable sharing ("off"), but must never redirect
   // sharing.shareUrl to a different host (which could exfiltrate member

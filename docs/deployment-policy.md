@@ -439,11 +439,17 @@ Lifecycle on both web and desktop:
   - plugin controls (`allowed`, `blocked`, `sideload`) come strictly from the
     group policy's `plugins` section, so any base plugin restriction you want
     enforced for a group must be declared in that group's policy;
-  - two security invariants are never overridden by remote group policies:
+  - three security invariants are never overridden by remote group policies:
     `plugins.fileAccess` is always ignored (machine-wide `deployment.json`
-    only), and remote `sharing.shareUrl` overrides are ignored except for
+    only); remote `sharing.shareUrl` overrides are ignored except for
     `"off"` so group policies cannot redirect member credentials to another
-    host.
+    host; and the plugin trust settings can only be tightened: when the
+    machine-wide file sets `plugins.registrySigningKeys` or
+    `plugins.publisherKeys` those keys stay (and so does its `registryUrl`
+    once registry keys are listed), a group policy cannot set
+    `requireBundleHash: false` unless the machine already did, and cannot turn
+    `requirePublisherSignature` or `requireSandboxForUntrusted` off once the
+    machine turned them on.
 - **Unmatched users or older servers:** When no group assignment matches
   (`policy: null`) or the server does not implement the endpoint (`404`),
   GeoLibre keeps the normal startup policy unchanged.
@@ -467,7 +473,8 @@ enforcement.
 > `plugins.allowed`, `plugins.sideload: false`, `services.builtins: false`, or
 > explicit `capabilities` are replaced unless repeated in the group policy
 > (the only exceptions are `plugins.fileAccess`, which is always ignored;
-> `sharing.shareUrl`, where only `"off"` is honoured; and omitted
+> `sharing.shareUrl`, where only `"off"` is honoured; the plugin trust
+> settings listed above, which a group policy can only tighten; and omitted
 > `capabilities`, which keeps the startup list). In addition, organization
 > administrators who configure `plugins.registryUrl` or `plugins.sideload: true`
 > control which third-party plugin code members' clients can fetch and execute,
