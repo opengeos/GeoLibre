@@ -2065,9 +2065,11 @@ export interface GeoLibreAppAPI {
    * sidecar-relative path such as `/providers`; the host resolves the base URL
    * for the current build (loopback on desktop, the same-origin `/sidecar`
    * proxy on the web) and attaches the per-launch auth token, which plugins
-   * never see. Absolute URLs and paths containing `..` are rejected. Available
-   * to host-runtime plugins only and gated by the deployment capability
-   * `processing:sidecar`; the promise rejects when the sidecar is disabled.
+   * never see. Absolute URLs and paths containing `..` are rejected. Handed
+   * to plugins bundled with the host only (external plugins do not receive
+   * it, since the token authorises every sidecar route) and gated by the
+   * deployment capability `processing:sidecar`; the promise rejects when the
+   * sidecar is disabled.
    */
   fetchSidecar?: (path: string, init?: RequestInit) => Promise<Response>;
   /**

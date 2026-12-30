@@ -127,6 +127,7 @@ export class PluginManager {
     });
     const scoped = scopeAppToPlugin(app, id, {
       ...options,
+      sidecar: this.lazyPlugins.has(id),
       pluginName: plugin?.name,
       isLive: () =>
         !this.disabled.has(id) &&
@@ -1548,6 +1549,12 @@ interface ScopeAppOptions {
    */
   pluginName?: string;
   /**
+   * Whether the scope keeps `app.fetchSidecar`. The manager sets it for
+   * plugins bundled with the host (`registerLazy`) only: an external plugin
+   * must not inherit authenticated access to every sidecar route.
+   */
+  sidecar?: boolean;
+  /**
    * Whether the plugin is active or activating. Menu contributions are only
    * accepted then: a restore callback can run for a plugin that stays inactive
    * (`applyProjectState`), and its contributions would otherwise linger, since
@@ -1569,6 +1576,7 @@ function scopeAppToPlugin(
     canAddControl,
     pluginName,
     isLive,
+    sidecar = false,
   } = options;
   const register = app.registerToolbarMenu;
   const registerContribution = app.registerMenuContribution;
@@ -1608,6 +1616,7 @@ function scopeAppToPlugin(
     return app;
 
   const scoped: GeoLibreAppAPI = { ...app };
+  if (!sidecar) delete scoped.fetchSidecar;
   if (!assistantTools) {
     // Registration is activation-only, so a non-activation scope does not carry
     // it at all rather than handing back the host's unscoped implementation.

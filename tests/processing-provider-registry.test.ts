@@ -167,6 +167,40 @@ describe("PluginManager processing-provider ownership", () => {
     dispose();
   });
 
+  it("hands fetchSidecar to plugins bundled with the host only", () => {
+    const manager = new PluginManager();
+    const hostWithSidecar = {
+      ...host,
+      fetchSidecar: async () => new Response(),
+    } as unknown as GeoLibreAppAPI;
+    let externalApi: GeoLibreAppAPI | undefined;
+    manager.register(
+      testPlugin({
+        activate: (api) => {
+          externalApi = api;
+        },
+      }),
+    );
+    assert.equal(manager.activate("tools-plugin", hostWithSidecar), true);
+    assert.equal(externalApi?.fetchSidecar, undefined, "an external plugin gets no sidecar access");
+    assert.equal(typeof externalApi?.registerProcessingProvider, "function");
+
+    let bundledApi: GeoLibreAppAPI | undefined;
+    const bundled = testPlugin({
+      id: "bundled",
+      activate: (api) => {
+        bundledApi = api;
+      },
+    });
+    manager.registerLazy({
+      metadata: { id: "bundled", name: "Bundled", version: "0.1.0", category: "tools", hooks: [] },
+      load: async () => bundled,
+      peek: () => bundled,
+    });
+    assert.equal(manager.activate("bundled", hostWithSidecar), true);
+    assert.equal(typeof bundledApi?.fetchSidecar, "function", "a bundled plugin keeps it");
+  });
+
   it("releases providers when activation throws", () => {
     const manager = new PluginManager();
     manager.register(
