@@ -90,6 +90,7 @@ export {
 } from "./file-io/file-dialogs";
 export {
   openProjectFile,
+  openProjectText,
   type OpenedProjectFile,
   openQgisProjectFile,
   openArcgisProjectFile,
