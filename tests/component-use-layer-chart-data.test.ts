@@ -124,4 +124,55 @@ describe("useLayerChartData", () => {
 
     hook.unmount();
   });
+
+  it("refreshes DuckDB query layer rows on duckdb-layer-updated while ignoring style updates", () => {
+    const store = useAppStore.getState();
+    store.newProject({ name: "DuckDB Chart Refresh" });
+    const layerId = "duckdb-layer-1";
+    const base = createBaseLayer("DuckDB Query", "duckdb-query", { type: "geojson" });
+    store.addLayer({
+      ...base,
+      id: layerId,
+      metadata: {
+        ...base.metadata,
+        sourceKind: "duckdb-query",
+        externalDeckLayer: true,
+      },
+    });
+
+    let renders = 0;
+    const hook = renderHook(() => {
+      renders += 1;
+      return useLayerChartData(layerId);
+    });
+    const initialRows = hook.result.current.rows;
+    assert.equal(renders, 1);
+
+    // Non-data style/opacity changes must not re-render or rebuild rows.
+    act(() => {
+      useAppStore.getState().updateLayer(layerId, { opacity: 0.5 });
+    });
+    assert.equal(renders, 1);
+    assert.strictEqual(hook.result.current.rows, initialRows);
+
+    // Update events for a different DuckDB layer must be ignored.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("geolibre:duckdb-layer-updated", { detail: { layerId: "other-layer" } }),
+      );
+    });
+    assert.equal(renders, 1);
+    assert.strictEqual(hook.result.current.rows, initialRows);
+
+    // Update events for this DuckDB layer must invalidate and rebuild rows.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("geolibre:duckdb-layer-updated", { detail: { layerId } }),
+      );
+    });
+    assert.equal(renders, 2);
+    assert.notStrictEqual(hook.result.current.rows, initialRows);
+
+    hook.unmount();
+  });
 });

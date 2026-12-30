@@ -1,6 +1,6 @@
 import { isDuckDBQueryLayer, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import { getDuckDBLayerRows } from "@geolibre/plugins/maplibre-duckdb";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { coerceNumericStringRows, type ChartRow } from "../lib/attribute-charts";
 import {
@@ -131,7 +131,6 @@ export function useLayerChartData(layerId: string | null): LayerChartData {
         id: found.id,
         name: found.name,
         geojson: found.geojson,
-        datasetId: found.datasetId,
         isDuckDb: isDuckDBQueryLayer(found),
       };
     }),
@@ -139,15 +138,34 @@ export function useLayerChartData(layerId: string | null): LayerChartData {
 
   const id = layerSlice?.id;
   const geojson = layerSlice?.geojson;
-  const datasetId = layerSlice?.datasetId;
   const isDuckDb = layerSlice?.isDuckDb ?? false;
   const layerName = layerSlice?.name ?? "";
 
+  // DuckDB query layers store rows in the plugin cache and signal in-place
+  // edits or query refreshes via `geolibre:duckdb-layer-updated` rather than
+  // replacing `layer.geojson`. Advance a local revision only for data updates
+  // targeting this layer so style-only updates still skip row rebuilds.
+  const [duckDbRevision, setDuckDbRevision] = useState(0);
+  useEffect(() => {
+    if (!isDuckDb || id === undefined || typeof window === "undefined") return;
+    const onDuckDbUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ layerId?: string }>).detail;
+      if (!detail?.layerId || detail.layerId === id) {
+        setDuckDbRevision((rev) => rev + 1);
+      }
+    };
+    window.addEventListener("geolibre:duckdb-layer-updated", onDuckDbUpdated);
+    return () => {
+      window.removeEventListener("geolibre:duckdb-layer-updated", onDuckDbUpdated);
+    };
+  }, [id, isDuckDb]);
+
   const rowData = useMemo(() => {
     if (id === undefined) return EMPTY_ROWS;
-    void datasetId;
+    // `duckDbRevision` invalidates the memo when the DuckDB row cache mutates.
+    void duckDbRevision;
     return buildLayerChartRows({ id, geojson, isDuckDb });
-  }, [id, geojson, datasetId, isDuckDb]);
+  }, [id, geojson, isDuckDb, duckDbRevision]);
 
   return useMemo(() => {
     if (id === undefined) return EMPTY;

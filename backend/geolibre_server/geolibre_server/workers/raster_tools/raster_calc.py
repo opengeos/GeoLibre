@@ -162,6 +162,34 @@ def main() -> None:
         if isinstance(node, ast.Name) and node.id not in safe_funcs
     }
 
+    # Names outside short-circuiting branches (IfExp body/orelse and BoolOp tail)
+    # are guaranteed to execute, so out-of-range band references among them can
+    # fail eagerly before reading any raster bands. Conditional references are
+    # left unbound when out of range so short-circuiting expressions like
+    # ``A if True else A2`` preserve evaluation semantics.
+    def _collect_unconditional_names(root):
+        names = set()
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.Name):
+                if cur.id not in safe_funcs:
+                    names.add(cur.id)
+            elif isinstance(cur, ast.IfExp):
+                stack.append(cur.test)
+            elif isinstance(cur, ast.BoolOp):
+                if cur.values:
+                    stack.append(cur.values[0])
+            else:
+                stack.extend(ast.iter_child_nodes(cur))
+        return names
+
+    unconditional_names = _collect_unconditional_names(tree)
+
+    def _band_sort_key(name):
+        digits = name[1:]
+        return (int(digits), name) if digits.isdigit() else (0, name)
+
     # An expression that references B/C without a supplied path would otherwise
     # fail deep in eval with an opaque "name 'B' is not defined". Catch it before
     # reading any raster bands. Checking AST identifiers avoids false positives
@@ -171,6 +199,8 @@ def main() -> None:
             raise SystemExit(
                 f"Expression references '{letter}' but no Raster {letter} path was provided."
             )
+
+    band_counts = {}
 
     def load_bands(path, letter, namespace, base):
         # ``base`` is None for raster A, else (shape, crs, transform) of A to validate against.
@@ -195,6 +225,7 @@ def main() -> None:
             shape = (ds.height, ds.width)
             crs = ds.crs
             transform = ds.transform
+            band_counts[letter] = ds.count
             if base is not None:
                 if shape != base[0]:
                     raise SystemExit(
@@ -215,11 +246,15 @@ def main() -> None:
                         "align grids before running the calculator."
                     )
 
-            out_of_range = invalid_refs + [
-                name for name, idx in band_refs.items() if idx > ds.count
+            out_of_range = [
+                name
+                for name in (
+                    invalid_refs + [name for name, idx in band_refs.items() if idx > ds.count]
+                )
+                if name in unconditional_names
             ]
             if out_of_range:
-                bad = sorted(out_of_range)[0]
+                bad = sorted(out_of_range, key=_band_sort_key)[0]
                 if letter == "A":
                     raise SystemExit(
                         f"Expression references band {bad}, which the input "
@@ -230,13 +265,14 @@ def main() -> None:
                     f"does not have (band count: {ds.count})."
                 )
 
+            in_range_refs = {name: idx for name, idx in band_refs.items() if idx <= ds.count}
             loaded = {
                 idx: np.ma.filled(ds.read(idx, masked=True).astype("float64"), np.nan)
-                for idx in sorted(set(band_refs.values()))
+                for idx in sorted(set(in_range_refs.values()))
             }
             profile = ds.profile.copy()
 
-        for name, idx in band_refs.items():
+        for name, idx in in_range_refs.items():
             namespace[name] = loaded[idx]
         return profile, shape, crs, transform
 
@@ -307,15 +343,22 @@ def main() -> None:
     except SystemExit:
         raise
     except Exception as exc:
-        # A bare `A<n>` reference past the input's band count surfaces as an opaque
-        # NameError; hint at the real cause (e.g. a spectral index whose band layout
-        # exceeds the raster) instead of the raw "name 'A4' is not defined".
-        band_ref = re.search(r"name '(A\d+)' is not defined", str(exc))
+        # A bare `A<n>`/`B<n>`/`C<n>` reference past the raster's band count
+        # surfaces as an opaque NameError; hint at the real cause instead.
+        band_ref = re.search(r"name '([ABC]\d+)' is not defined", str(exc))
         if band_ref:
-            raise SystemExit(
-                f"Expression references band {band_ref.group(1)}, which the input "
-                "raster does not have. Check the band layout / sensor preset."
-            )
+            bad = band_ref.group(1)
+            letter = bad[0]
+            if letter == "A":
+                raise SystemExit(
+                    f"Expression references band {bad}, which the input "
+                    "raster does not have. Check the band layout / sensor preset."
+                )
+            if letter in band_counts:
+                raise SystemExit(
+                    f"Expression references band {bad}, which Raster {letter} "
+                    f"does not have (band count: {band_counts[letter]})."
+                )
         raise SystemExit(f"Failed to evaluate expression: {exc}")
 
     result = np.asarray(result, dtype="float64")

@@ -2559,3 +2559,59 @@ def test_raster_calc_validates_syntax_bounds_and_alignment_before_reading(
                 "expression": "A1 * 2",
             },
         )
+
+
+def test_raster_calc_preserves_short_circuit_for_conditional_band_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unavailable bands in untaken IfExp branches do not fail; taken branches do."""
+    a = _write_raster(tmp_path / "a1.tif", np.full((4, 4), 7.0, dtype="float32"))
+    b = _write_raster(tmp_path / "b1.tif", np.full((4, 4), 3.0, dtype="float32"))
+
+    out_a = tmp_path / "cond_a.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {"input_path": str(a), "output_path": str(out_a), "expression": "A if True else A2"},
+    )
+    _result(capsys)
+    with rasterio.open(out_a) as ds:
+        assert ds.read(1) == pytest.approx(np.full((4, 4), 7.0, dtype="float32"))
+
+    with pytest.raises(SystemExit, match="Expression references band A2, which the input"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "output_path": str(tmp_path / "cond_a_fail.tif"),
+                "expression": "A if False else A2",
+            },
+        )
+
+    out_b = tmp_path / "cond_b.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {
+            "input_path": str(a),
+            "b_path": str(b),
+            "output_path": str(out_b),
+            "expression": "A if True else B2",
+        },
+    )
+    _result(capsys)
+    with rasterio.open(out_b) as ds:
+        assert ds.read(1) == pytest.approx(np.full((4, 4), 7.0, dtype="float32"))
+
+    with pytest.raises(SystemExit, match="Expression references band B2, which Raster B"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "b_path": str(b),
+                "output_path": str(tmp_path / "cond_b_fail.tif"),
+                "expression": "A if False else B2",
+            },
+        )
