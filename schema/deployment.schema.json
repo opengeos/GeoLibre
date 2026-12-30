@@ -159,8 +159,8 @@
         },
         "requireBundleHash": {
           "type": "boolean",
-          "default": true,
-          "description": "Registry entries need a reviewed bundleSha256 before they can be installed, updated or trusted from a ?plugin= link. false restores trust-on-first-use installs."
+          "default": false,
+          "description": "Registry entries need a reviewed bundleSha256 before they can be installed, updated or trusted from a ?plugin= link. Off by default: entries without a hash install trust-on-first-use."
         },
         "requirePublisherSignature": {
           "type": "boolean",

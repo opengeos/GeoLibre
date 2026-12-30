@@ -160,10 +160,18 @@ describe("fetchPluginRegistry under a signing policy", () => {
     assert.deepEqual(registry.signature, { status: "not-required" });
     assert.deepEqual(requests, [REGISTRY_URL]);
     assert.equal(registry.entries.length, 2);
-    // The hash requirement applies even without signatures.
+    // The hash requirement is opt-in and independent of signatures: without a
+    // policy an unpinned entry installs trust-on-first-use, as before.
     assert.equal(registryEntryBlocker(registry.entries[0]), null);
-    assert.equal(registryEntryBlocker(registry.entries[1]), "unpinned");
-    assert.throws(() => pinRegistryEntryBundle(registry.entries[1]), /no reviewed bundle hash/);
+    assert.equal(registryEntryBlocker(registry.entries[1]), null);
+    assert.equal(registryEntryBlocker(registry.entries[1], policyWith({})), null);
+    const pinned = policyWith({ requireBundleHash: true });
+    assert.equal(registryEntryBlocker(registry.entries[0], pinned), null);
+    assert.equal(registryEntryBlocker(registry.entries[1], pinned), "unpinned");
+    assert.throws(
+      () => pinRegistryEntryBundle(registry.entries[1], pinned),
+      /no reviewed bundle hash/,
+    );
     assert.equal(
       registryEntryBlocker(registry.entries[1], policyWith({ requireBundleHash: false })),
       null,
@@ -248,10 +256,14 @@ describe("fetchPluginRegistry under a signing policy", () => {
     assert.equal(byId.get("moved")?.publisherSignature, "invalid");
     assert.equal(byId.get("stranger")?.publisherSignature, "unknown-key");
     assert.equal(byId.get("unpinned")?.publisherSignature, "none");
-    // Not required: only the hash gate applies.
+    // Not required: nothing blocks an entry the hash gate is not asked about.
     assert.equal(registryEntryBlocker(byId.get("moved")!), null);
     // Required: everything but a verified entry is blocked.
-    const strict = policyWith({ publisherKeys, requirePublisherSignature: true });
+    const strict = policyWith({
+      publisherKeys,
+      requireBundleHash: true,
+      requirePublisherSignature: true,
+    });
     assert.equal(registryEntryBlocker(byId.get("pinned")!, strict), null);
     assert.equal(registryEntryBlocker(byId.get("moved")!, strict), "unsigned");
     assert.equal(registryEntryBlocker(byId.get("stranger")!, strict), "unsigned");

@@ -90,8 +90,10 @@ export type RegistryEntryBlocker = "unpinned" | "unsigned";
 
 /**
  * Whether policy lets this entry be installed: a reviewed `bundleSha256` is
- * mandatory unless `plugins.requireBundleHash` is false, and a valid publisher
- * signature when `plugins.requirePublisherSignature` is true.
+ * mandatory when `plugins.requireBundleHash` is true, and a valid publisher
+ * signature when `plugins.requirePublisherSignature` is true. Both are off
+ * unless the deployment opts in, so a registry without hashes keeps its
+ * trust-on-first-use installs by default.
  *
  * @param entry - A normalized registry entry.
  * @param policy - The active deployment policy (defaults to the current one).
@@ -101,7 +103,7 @@ export function registryEntryBlocker(
   entry: PluginRegistryEntry,
   policy: DeploymentPolicy | null = getDeploymentPolicy(),
 ): RegistryEntryBlocker | null {
-  if (policy?.plugins?.requireBundleHash !== false && !entry.bundleSha256) return "unpinned";
+  if (policy?.plugins?.requireBundleHash === true && !entry.bundleSha256) return "unpinned";
   if (
     policy?.plugins?.requirePublisherSignature === true &&
     entry.publisherSignature !== "verified"
@@ -425,8 +427,11 @@ function bundleHashOrUndefined(value: unknown, id: string): string | undefined {
  *
  * @param entry - The registry entry being installed.
  */
-export function pinRegistryEntryBundle(entry: PluginRegistryEntry): void {
-  if (registryEntryBlocker(entry)) {
+export function pinRegistryEntryBundle(
+  entry: PluginRegistryEntry,
+  policy: DeploymentPolicy | null = getDeploymentPolicy(),
+): void {
+  if (registryEntryBlocker(entry, policy)) {
     throw new Error(
       `Plugin "${entry.id}" cannot be installed: the registry entry has no reviewed bundle hash or publisher signature required by deployment policy.`,
     );

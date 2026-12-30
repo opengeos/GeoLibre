@@ -253,8 +253,8 @@ export function usePluginDeepLink({
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
             );
           } else if (registryEntryBlocker(entry)) {
-            // A link can only install entries the registry pins (and,
-            // where policy asks, signs); nothing is prompted for the rest.
+            // A link installs only entries that pass the deployment policy's
+            // hash and signature gates; nothing is prompted for the rest.
             console.warn(
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: the registry entry has no reviewed bundle hash or publisher signature required by deployment policy.`,
             );

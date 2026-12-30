@@ -165,7 +165,7 @@ An array of the capability names from
 | `fileAccess`                 | object (plugin id → string[]) | Literal absolute file paths each plugin may read; honoured only from a machine-wide policy file.                                                                                                                                                                                                                                                                                 |
 | `registrySigningKeys`        | object[]                      | Ed25519 public keys (`keyId`, `alg: "ed25519"`, raw `publicKey` in base64) trusted to sign the registry. When any is listed the registry must come with a valid detached signature at `<registry URL>.sig`, or it is rejected. See [Signed registries](#signed-registries).                                                                                                      |
 | `publisherKeys`              | object[]                      | Keys (same shape) trusted to sign individual registry entries over id, version and `bundleSha256`.                                                                                                                                                                                                                                                                               |
-| `requireBundleHash`          | boolean                       | Registry entries need a reviewed `bundleSha256` to be installed, updated or trusted from a `?plugin=` link (default true). `false` restores trust-on-first-use installs.                                                                                                                                                                                                         |
+| `requireBundleHash`          | boolean                       | Registry entries need a reviewed `bundleSha256` to be installed, updated or trusted from a `?plugin=` link (default false: entries without a hash install trust-on-first-use, as before).                                                                                                                                                                                        |
 | `requirePublisherSignature`  | boolean                       | Registry entries need a valid publisher signature from `publisherKeys` to be installed (default false).                                                                                                                                                                                                                                                                          |
 | `requireSandboxForUntrusted` | boolean                       | Run external plugins that nothing vouches for (a zip, a plugin directory, a hand-typed manifest URL, or a registry entry without `trustedHost: true`) in the capability sandbox with no capabilities, whatever runtime their manifest asks for (default false). Bundled drop-ins always keep their declared runtime. Manage Plugins shows each plugin's trust level and runtime. |
 
@@ -446,10 +446,9 @@ Lifecycle on both web and desktop:
     host; and the plugin trust settings can only be tightened: when the
     machine-wide file sets `plugins.registrySigningKeys` or
     `plugins.publisherKeys` those keys stay (and so does its `registryUrl`
-    once registry keys are listed), a group policy cannot set
-    `requireBundleHash: false` unless the machine already did, and cannot turn
-    `requirePublisherSignature` or `requireSandboxForUntrusted` off once the
-    machine turned them on.
+    once registry keys are listed), and a group policy cannot turn
+    `requireBundleHash`, `requirePublisherSignature` or
+    `requireSandboxForUntrusted` off once the machine turned them on.
 - **Unmatched users or older servers:** When no group assignment matches
   (`policy: null`) or the server does not implement the endpoint (`404`),
   GeoLibre keeps the normal startup policy unchanged.

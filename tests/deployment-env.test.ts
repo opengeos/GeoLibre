@@ -232,6 +232,7 @@ describe("group deployment policy versus the machine-wide plugin trust settings"
       registryUrl: "https://plugins.example.org/registry.json",
       registrySigningKeys: [key("machine")],
       publisherKeys: [key("publisher")],
+      requireBundleHash: true,
       requireSandboxForUntrusted: true,
       requirePublisherSignature: true,
     };
@@ -256,14 +257,18 @@ describe("group deployment policy versus the machine-wide plugin trust settings"
       ),
       { registrySigningKeys: [key("g")], requireSandboxForUntrusted: true },
     );
-    // A machine that already allows unpinned installs may keep allowing them.
+    // The switches are opt-in: a machine that never turned one on takes the group's word.
     assert.deepEqual(
-      tightenPluginTrustPolicy({ requireBundleHash: false }, { requireBundleHash: false }),
-      {
-        requireBundleHash: false,
-      },
+      tightenPluginTrustPolicy({ requireBundleHash: false }, { requireBundleHash: true }),
+      { requireBundleHash: true },
     );
-    assert.deepEqual(tightenPluginTrustPolicy({ requireBundleHash: false }, {}), {});
+    assert.deepEqual(tightenPluginTrustPolicy({ requireBundleHash: true }, {}), {
+      requireBundleHash: true,
+    });
+    assert.deepEqual(
+      tightenPluginTrustPolicy({ requireBundleHash: true }, { requireBundleHash: false }),
+      { requireBundleHash: true },
+    );
     // The machine's registry URL is pinned only once it lists registry keys.
     assert.deepEqual(
       tightenPluginTrustPolicy(
@@ -284,6 +289,7 @@ describe("group deployment policy versus the machine-wide plugin trust settings"
         plugins: {
           registryUrl: "https://plugins.example.org/registry.json",
           registrySigningKeys: [key("machine")],
+          requireBundleHash: true,
           requireSandboxForUntrusted: true,
         },
       });
@@ -299,6 +305,7 @@ describe("group deployment policy versus the machine-wide plugin trust settings"
       assert.deepEqual(getDeploymentPolicy()?.plugins, {
         registryUrl: "https://plugins.example.org/registry.json",
         registrySigningKeys: [key("machine")],
+        requireBundleHash: true,
         requireSandboxForUntrusted: true,
         blocked: ["noisy-plugin"],
       });
@@ -307,6 +314,7 @@ describe("group deployment policy versus the machine-wide plugin trust settings"
       assert.deepEqual(getDeploymentPolicy()?.plugins, {
         registryUrl: "https://plugins.example.org/registry.json",
         registrySigningKeys: [key("machine")],
+        requireBundleHash: true,
         requireSandboxForUntrusted: true,
       });
       // Without a machine-wide plugins section the group policy applies as written.

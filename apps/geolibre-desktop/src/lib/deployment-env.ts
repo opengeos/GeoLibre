@@ -80,10 +80,9 @@ function sameNetworkPolicy(a: NetworkDeploymentPolicy, b: NetworkDeploymentPolic
  * The trust anchors (`registrySigningKeys`, `publisherKeys`) and, once the
  * machine lists registry keys, `registryUrl` stay the machine-wide document's
  * whenever it sets them; the three `require*` switches can only move towards
- * strict: a group policy cannot turn `requireBundleHash` off unless the
- * machine already did, nor turn `requirePublisherSignature` or
- * `requireSandboxForUntrusted` off once the machine turned them on. Every
- * other plugin field is the group's, as before.
+ * strict: a group policy cannot turn `requireBundleHash`,
+ * `requirePublisherSignature` or `requireSandboxForUntrusted` off once the
+ * machine turned them on. Every other plugin field is the group's, as before.
  */
 export function tightenPluginTrustPolicy(
   base: PluginsPolicy | undefined,
@@ -99,10 +98,11 @@ export function tightenPluginTrustPolicy(
     if (base.registryUrl !== undefined) next.registryUrl = base.registryUrl;
     else delete next.registryUrl;
   }
-  if (base.requireBundleHash !== false && next.requireBundleHash === false) {
-    delete next.requireBundleHash;
-  }
-  for (const key of ["requirePublisherSignature", "requireSandboxForUntrusted"] as const) {
+  for (const key of [
+    "requireBundleHash",
+    "requirePublisherSignature",
+    "requireSandboxForUntrusted",
+  ] as const) {
     if (base[key] === true) next[key] = true;
   }
   return group === undefined && Object.keys(next).length === 0 ? undefined : next;

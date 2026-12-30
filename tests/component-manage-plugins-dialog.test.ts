@@ -196,7 +196,9 @@ describe("ManagePluginsDialog", () => {
     assert.equal(compatInstall.hasAttribute("disabled"), false);
   });
 
-  it("disables Install for an entry without a reviewed bundle hash and says why", async () => {
+  it("disables Install for an entry without a reviewed bundle hash when policy requires one, and says why", async () => {
+    const { setDeploymentPolicy } = await import("../apps/geolibre-desktop/src/lib/deployment-env");
+    setDeploymentPolicy({ version: 1, plugins: { requireBundleHash: true } });
     registry({
       status: 200,
       body: {
@@ -228,6 +230,7 @@ describe("ManagePluginsDialog", () => {
     assert.equal(pinned.hasAttribute("disabled"), false);
     fireEvent.click(pinned);
     assert.deepEqual(manifestUrls(), ["https://plugins.example.com/pinned/plugin.json"]);
+    setDeploymentPolicy(null);
   });
 
   it("shows trust and runtime badges for a loaded plugin and the predicted trust level before install", async () => {
