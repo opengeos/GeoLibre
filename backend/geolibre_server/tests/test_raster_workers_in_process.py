@@ -1378,6 +1378,10 @@ def test_mosaic_warns_when_the_type_rounds_whole_numbers(
         ("uint8", (0, 255), ([5, 0, 255], [0, 7, 255]), [5, 254, 255, 0, 7, 254], 254),
         ("int32", (0, 9), ([5, 0, 9], [0, 7]), [5, 2147483647, 9, 0, 7], 2147483647),
         ("float32", (0, -1), ([5, 0], [0, 7, -1]), [5, np.nan, 0, 7, np.nan], np.nan),
+        ("float32", (np.nan, -1), ([5, np.nan], [0, 7, -1]), [5, np.nan, 0, 7, np.nan], np.nan),
+        # The limits of a 64-bit type are not exact as a double, which writes them.
+        ("int64", (0, 9), ([5, 0, 9], [0, 7]), [5, 2**53, 9, 0, 7], 2**53),
+        ("uint64", (1, 9), ([0, 1, 9], [1, 7]), [0, 2**53, 9, 1, 7], 2**53),
         # The second raster has no nodata value at all.
         ("uint8", (0, None), ([5, 0], [0, 7]), [5, 255, 0, 7], 255),
         # No cell with data holds the first one, which is kept.
@@ -1410,13 +1414,52 @@ def test_mosaic_keeps_a_value_that_is_nodata_in_the_first_raster(
     )
     printed = capsys.readouterr().out
     assert "different nodata values" in printed
-    assert ("since there are cells" in printed) == (output_nodata != nodata[0])
-    has_data = [c != n for part, n in zip(cells, nodata, strict=True) for c in part]
+    kept = output_nodata == nodata[0] or np.isnan(nodata[0])
+    assert ("since there are cells" in printed) == (not kept)
+    has_data = [c != n and c == c for part, n in zip(cells, nodata, strict=True) for c in part]
     with rasterio.open(out) as src:
         assert src.dtypes == (dtype,)
         np.testing.assert_equal(src.nodata, output_nodata)
         np.testing.assert_array_equal(src.read(1), [expected])
         assert (src.dataset_mask() > 0).tolist() == [has_data]
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"), [("first", 4), ("last", 0), ("min", 0), ("max", 4)]
+)
+def test_mosaic_compares_a_value_that_is_nodata_in_the_first_raster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, expected: int
+) -> None:
+    a = _write_raster(tmp_path / "a.tif", [[4, 0, 0]], dtype="uint8", nodata=0)
+    b = _write_raster(tmp_path / "b.tif", [[0, 0, 255]], dtype="uint8", nodata=255)
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out), "method": method},
+    )
+    with rasterio.open(out) as src:
+        assert src.read(1).tolist() == [[expected, 0, 255]]
+        assert src.nodata == 255
+
+
+def test_mosaic_says_that_a_mask_is_shared_by_the_bands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = np.array([[np.arange(256)], [np.ones(256)]])
+    a = _write_raster(tmp_path / "a.tif", data, dtype="uint8", nodata=0)
+    b = _write_raster(tmp_path / "b.tif", data, dtype="uint8", nodata=255, origin=(2560.0, 100))
+    out = tmp_path / "mosaic.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.mosaic",
+        {"input_path": str(a), "raster_2": str(b), "output_path": str(out)},
+    )
+    assert "(0 vs 255); the output has none and masks its empty cells, but not those with" in (
+        capsys.readouterr().out
+    )
+    with rasterio.open(out) as src:
+        assert src.nodata is None
 
 
 def test_mosaic_has_a_mask_where_every_value_is_in_use(

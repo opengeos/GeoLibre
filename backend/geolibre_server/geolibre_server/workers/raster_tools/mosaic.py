@@ -114,6 +114,12 @@ def _same_nodata(a, b):
     return a == b or (a is not None and b is not None and a != a and b != b)
 
 
+def _format_nodata(value):
+    """Return a nodata value as text, without the ``.0`` that rasterio adds."""
+    is_whole = isinstance(value, float) and value.is_integer() and abs(value) < 1e16
+    return str(int(value) if is_whole else value)
+
+
 def _free_nodata(mosaic, filled, nodata, candidates):
     """Return a nodata value that no cell with data holds.
 
@@ -145,15 +151,18 @@ def _free_nodata(mosaic, filled, nodata, candidates):
         # A complex_int16 raster is also read as this, and it has no NaN.
         return None
     limits = np.iinfo(dtype)
-    for value in (*candidates, limits.max, limits.min):
-        whole = value is not None and value == value and value == int(value)
-        if whole and limits.min <= value <= limits.max and is_free(int(value)):
-            return int(value)
+    for value in (*candidates, limits.max, limits.min, 2**53):
+        if value is None or value != value or value != int(value):
+            continue
+        # It is written by way of a double, which is only exact up to 2**53.
+        value = int(value)
+        if limits.min <= value <= limits.max and abs(value) <= 2**53 and is_free(value):
+            return value
     if dtype.itemsize > 2:
         return None
     used = np.zeros(limits.max - limits.min + 1, dtype=bool)
     for band, has_data in zip(mosaic, filled, strict=True):
-        used[band[has_data].astype("int64") - limits.min] = True
+        used[np.unique(band[has_data]).astype("int64") - limits.min] = True
     free = np.flatnonzero(~used)
     return int(free[-1]) + limits.min if free.size else None
 
@@ -261,11 +270,16 @@ def main() -> None:
                     mosaic[~filled] = nodata
             if nodata is None:
                 result = "the output has none and masks its empty cells"
+                if base_nodata is not None and (filled != filled[0]).any():
+                    # A GeoTIFF has one mask for all bands.
+                    result += ", but not those with data in another band"
             else:
-                result = f"output nodata will be {nodata}"
+                result = f"output nodata will be {_format_nodata(nodata)}"
                 if not _same_nodata(nodata, base_nodata):
-                    result += f", since there are cells with the value {base_nodata}"
-            values = " vs ".join(str(v) for v in dict.fromkeys([base_nodata, *other_nodata]))
+                    result += (
+                        f", since there are cells with the value {_format_nodata(base_nodata)}"
+                    )
+            values = " vs ".join(dict.fromkeys(map(_format_nodata, [base_nodata, *other_nodata])))
             print(f"Warning: inputs have different nodata values ({values}); {result}.")
         profile = sources[0].profile.copy()
         profile["nodata"] = nodata
