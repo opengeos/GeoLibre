@@ -68,6 +68,7 @@
         { "url": "https://api.mapricot.com/*" },
         { "url": "https://maps.googleapis.com/*" },
         { "url": "https://www.cartociudad.es/*" },
+        { "url": "https://api.tianditu.gov.cn/*" },
         { "url": "https://share.geolibre.app/*" },
         { "url": "https://datasets.geolibre.app/*" },
         { "url": "https://api.typesafe.ai/*" }
