@@ -565,7 +565,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         if (isLocalFileLayer(layer)) {
           // Local-file vector layers re-read their features from disk (the same
           // conversion the import ran) rather than fetching a URL.
-          const { geojson, featureCount } = await reloadLocalFileLayer(layer);
+          const { geojson, featureCount } = await reloadLocalFileLayer(layer, t);
           const latest = getCurrentRequestLayer();
           if (!latest || !canCommitRefreshResult(latest)) return;
 

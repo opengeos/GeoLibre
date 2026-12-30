@@ -333,7 +333,7 @@ export function useLayerActions({
           }
           // Surface Shapefile field-name limitations so renamed/merged
           // attributes do not come as a surprise to QGIS/ArcGIS users.
-          const warnings = format === "shapefile" ? shapefileFieldWarnings(egressGeojson) : [];
+          const warnings = format === "shapefile" ? shapefileFieldWarnings(egressGeojson, t) : [];
           setRefreshStatuses((current) => ({
             ...current,
             [layer.id]:

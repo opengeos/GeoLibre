@@ -196,11 +196,12 @@ export function useLayerImport({
                 `mislabelled — reproject it, or correct its .prj/crs, and load it again.`,
             );
           }
+          const sourceEntry = layer.onlyEntry ? undefined : layer.sourceEntry;
           const hasLoaderPresentation = Boolean(
             layer.style ||
             layer.levelFilter ||
             layer.filterExpression ||
-            layer.sourceEntry ||
+            sourceEntry ||
             layer.visible === false,
           );
           let smartDropPlan: ReturnType<typeof computeSmartAutoCartography> | null = null;
@@ -250,9 +251,7 @@ export function useLayerImport({
             const added = useAppStore.getState().layers.find((item) => item.id === lastLayerId);
             if (added) {
               useAppStore.getState().updateLayer(lastLayerId, {
-                ...(layer.sourceEntry
-                  ? { metadata: { ...added.metadata, sourceEntry: layer.sourceEntry } }
-                  : {}),
+                ...(sourceEntry ? { metadata: { ...added.metadata, sourceEntry } } : {}),
                 ...(layer.style ? { style: { ...added.style, ...layer.style } } : {}),
                 ...(layer.levelFilter ? { levelFilter: layer.levelFilter } : {}),
                 ...(layer.filterExpression ? { filterExpression: layer.filterExpression } : {}),

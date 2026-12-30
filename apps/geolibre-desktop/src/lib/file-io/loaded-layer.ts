@@ -43,6 +43,17 @@ export interface LoadedVectorLayer {
    * was translated or renamed, or another layer has the same one.
    */
   sourceEntry?: string;
+  /**
+   * Longer keys this layer would have had if the file held more layers like it,
+   * so one saved back then is still found. Not saved.
+   */
+  sourceEntryAliases?: string[];
+  /**
+   * Set when the file has no other vector layer. Its {@link sourceEntry} then
+   * only serves to recognize a layer imported when the file had more, and is
+   * not saved.
+   */
+  onlyEntry?: boolean;
   /** CRS transformation details recorded at import time (issue #4169). */
   crsTransform?: CrsTransformMetadataRecord;
 }
@@ -171,11 +182,19 @@ export function isLoadedModel(layer: LoadedLayer): layer is LoadedModel {
   return "kind" in layer && layer.kind === "model";
 }
 
+/** A KML key that needed an id or a time, since another layer had the same name. */
+const KML_SHARED_NAME = /^kml:.*\}\](#\d+)?$/s;
+
 /**
- * Find the entry of a re-read multi-layer file that a layer was imported from:
- * by its saved `metadata.sourceEntry`, or by display name for a layer saved
- * without one. A saved key that matches nothing means the file has changed: the
- * name then only counts when a single entry has it.
+ * Find the entry of a re-read file that a layer was imported from: by its saved
+ * `metadata.sourceEntry`, or for a layer saved without one, the file's only
+ * entry or the first of its display name. A saved key that matches nothing means
+ * the file has changed: the name then only counts when a single entry has it,
+ * and none shared it when the layer was imported.
+ *
+ * A layer without a key gets the only entry under any name. Most were imported
+ * from a file with one layer and may have been renamed; one saved before keys
+ * were, from a file with several, cannot be told from them.
  *
  * @param loaded - The file's vector layers, as just read.
  * @param layer - The layer to find.
@@ -187,10 +206,12 @@ export function findLoadedEntry(
 ): LoadedVectorLayer | undefined {
   const entryKey = layer.metadata?.sourceEntry;
   const named = loaded.filter((entry) => entry.name === layer.name);
-  if (typeof entryKey !== "string") return named[0];
+  if (typeof entryKey !== "string") return loaded.length === 1 ? loaded[0] : named[0];
+  const only = (entries: LoadedVectorLayer[]) => (entries.length === 1 ? entries[0] : undefined);
   return (
     loaded.find((entry) => entry.sourceEntry === entryKey) ??
-    (named.length === 1 ? named[0] : undefined)
+    only(loaded.filter((entry) => entry.sourceEntryAliases?.includes(entryKey))) ??
+    (KML_SHARED_NAME.test(entryKey) ? undefined : only(named))
   );
 }
 

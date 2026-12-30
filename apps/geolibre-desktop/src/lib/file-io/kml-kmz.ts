@@ -109,17 +109,17 @@ function kmlTimeFromProperty(value: unknown): KmlTimeBounds | null {
 }
 
 /**
- * Give each layer of a multi-layer file a key that a reopened project can find
+ * Give each layer of a file a key that a reopened project can find
  * it by: its Folder path, and its name for a placemark. Where those repeat, its
  * `id` in the file is added. Where that is missing or repeats too, its time is
- * added, and then a count.
+ * added, and then a count. The longer keys it could have had are its aliases,
+ * since removing the others from the file shortens its key.
  */
 function kmlSourceEntries(
   buckets: KmlPlacemarkBucket[],
   perPlacemark: boolean,
-): Map<KmlPlacemarkBucket, string> {
-  const keys = new Map<KmlPlacemarkBucket, string>();
-  if (buckets.length < 2) return keys;
+): Map<KmlPlacemarkBucket, Pick<LoadedVectorLayer, "sourceEntry" | "sourceEntryAliases">> {
+  const keys: ReturnType<typeof kmlSourceEntries> = new Map();
   const seen = new Map<string, number>();
   const count = (key: string) => {
     const times = (seen.get(key) ?? 0) + 1;
@@ -136,11 +136,17 @@ function kmlSourceEntries(
     const byTime = JSON.stringify([...path, { id: placemark?.id, time }]);
     count(byPath);
     if (byId) count(byId);
-    return { bucket, byPath, byId, byTime };
+    return { bucket, byPath, byId, byTime, isPlacemark: placemark !== undefined };
   });
-  for (const { bucket, byPath, byId, byTime } of parts) {
+  for (const { bucket, byPath, byId, byTime, isPlacemark } of parts) {
     const unique = [byPath, byId].find((key) => key && seen.get(key) === 1);
-    keys.set(bucket, `kml:${unique ?? `${byTime}#${count(byTime)}`}`);
+    const longest = `${byTime}#${count(byTime)}`;
+    keys.set(bucket, {
+      sourceEntry: `kml:${unique ?? longest}`,
+      // Never a placemark's count, which shifts when another one is removed and
+      // would then find the wrong one.
+      sourceEntryAliases: byId ? [`kml:${byId}`] : isPlacemark ? [] : [`kml:${longest}`],
+    });
   }
   return keys;
 }
@@ -184,7 +190,11 @@ export function splitKmlFolderLayers(
       Array.isArray(feature.properties?.[KML_FOLDER_PATH_PROPERTY]) ||
       feature.properties?.[KML_TIME_PROPERTY] != null,
   );
-  if (!hasImportMetadata) return [{ data: collection, path }];
+  if (!hasImportMetadata) {
+    const bucket: KmlPlacemarkBucket = { entries: [], groupPath: [], time: null };
+    const sourceEntry = kmlSourceEntries([bucket], false).get(bucket);
+    return [{ data: collection, path, ...sourceEntry, onlyEntry: true }];
+  }
 
   const entries: KmlPlacemarkEntry[] = collection.features.map(({ id, ...feature }, index) => {
     const properties = { ...(feature.properties ?? {}) };
@@ -271,7 +281,7 @@ export function splitKmlFolderLayers(
         path,
         ...(timeLabel ? { name: timeLabel } : {}),
         ...timeSpan,
-        sourceEntry,
+        ...sourceEntry,
       });
       continue;
     }
@@ -283,7 +293,7 @@ export function splitKmlFolderLayers(
         path,
         groupPath: bucket.groupPath,
         ...timeSpan,
-        sourceEntry,
+        ...sourceEntry,
       });
       continue;
     }
@@ -296,14 +306,16 @@ export function splitKmlFolderLayers(
       path,
       groupPath: standsInForFolder ? bucket.groupPath.slice(0, -1) : bucket.groupPath,
       ...timeSpan,
-      sourceEntry,
+      ...sourceEntry,
     });
   }
 
   // Store insertion is top-first, so feed layers in reverse document order to
   // keep their visible layer/group order aligned with Google Earth. The
   // ungrouped placemarks are added first so they settle below the folders.
-  return sequenceTimeFrames([...ungroupedLayers.reverse(), ...folderLayers.reverse()]);
+  const layers = [...ungroupedLayers.reverse(), ...folderLayers.reverse()];
+  if (layers.length === 1) layers[0]!.onlyEntry = true;
+  return sequenceTimeFrames(layers);
 }
 
 /**

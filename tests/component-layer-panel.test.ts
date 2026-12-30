@@ -933,7 +933,7 @@ describe("LayerPanel", () => {
     const status = await screen.findByText(/^Layer exported\./);
     assert.equal(
       status.textContent,
-      "Layer exported. Shapefile field names are ASCII only, so these are renamed: порода → field",
+      "Layer exported. Shapefile field names are ASCII only, so these are renamed: порода → field.",
     );
   });
 });

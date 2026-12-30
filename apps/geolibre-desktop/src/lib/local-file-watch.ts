@@ -1,5 +1,6 @@
 import { hasPathTraversal, type GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
+import type { TFunction } from "i18next";
 import {
   findLoadedEntry,
   isAbsoluteLocalPath,
@@ -91,9 +92,10 @@ export function setLayerWatchConfig(
  * conversion pipeline as the original import (`loadDroppedVectorPaths`), so
  * every supported vector format reloads the same way it first loaded.
  *
- * A single-layer file (the common case, and every GeoJSON) reloads
- * unconditionally. For a multi-layer file (e.g. a GPX with Waypoints/Tracks/
- * Routes) the entry is matched back to the layer by {@link findLoadedEntry}; unlike the
+ * A layer imported from a single-layer file (the common case, and every
+ * GeoJSON) reloads from whatever single layer it holds now. For a multi-layer
+ * file (e.g. a GPX with Waypoints/Tracks/Routes) the entry is matched back to
+ * the layer by {@link findLoadedEntry}, also when only one is left; unlike the
  * once-on-reopen `restoreLocalFileLayers`, this backs the interactive Reload /
  * Watch actions, which can run *after* the user renamed the layer. Rather than
  * silently swapping in the wrong sub-layer's geometry when there is no clear
@@ -106,16 +108,18 @@ export function setLayerWatchConfig(
  * has already been answered.
  *
  * @param layer - A layer for which {@link isLocalFileLayer} is true.
+ * @param t - Translates the messages of the errors, which are shown to the user.
  * @returns The refreshed GeoJSON and its feature count.
  * @throws If the file yields no vector layers (moved, deleted, or now empty),
- *   or if a multi-layer file has no entry that is clearly the layer's.
+ *   or if it has no entry that is clearly the layer's.
  */
 export async function reloadLocalFileLayer(
   layer: GeoLibreLayer,
+  t: TFunction,
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
   const path = layer.sourcePath;
   if (typeof path !== "string" || !path) {
-    throw new Error("This layer has no local file to reload.");
+    throw new Error(t("layers.localFileMissingPath"));
   }
 
   // A layer imported from a QGIS project names the GeoPackage table it reads.
@@ -127,19 +131,11 @@ export async function reloadLocalFileLayer(
     })
   ).filter(isLoadedVectorLayer);
   if (loaded.length === 0) {
-    throw new Error("This file no longer contains any readable vector data.");
+    throw new Error(t("layers.localFileNoVectorData"));
   }
 
-  let match = loaded[0];
-  if (loaded.length > 1) {
-    const found = findLoadedEntry(loaded, layer);
-    if (!found) {
-      throw new Error(
-        `Could not match "${layer.name}" to one layer in this file. The file has changed or the layer was renamed; re-add the file to reload it.`,
-      );
-    }
-    match = found;
-  }
+  const match = findLoadedEntry(loaded, layer);
+  if (!match) throw new Error(t("layers.localFileNoMatch", { layer: layer.name }));
 
   return { geojson: match.data, featureCount: match.data.features.length };
 }
