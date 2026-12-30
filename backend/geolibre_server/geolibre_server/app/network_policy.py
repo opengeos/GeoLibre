@@ -54,7 +54,7 @@ _LEADING_SCHEME = re.compile(r"^\s*([a-z][a-z0-9+.-]*)://", re.IGNORECASE)
 _REMOTE_DRIVER_PREFIX = re.compile(
     r"^\s*(WMS|WMTS|WCS|WFS|OAPIF|OGCAPI|HTTP|HTTPS|FTP|MVT|EEDA|EEDAI|STACIT|STACTA"
     r"|PLScenes|NGW|Carto|AmigoCloud|Elasticsearch|ES|CSW|DAAS"
-    r"|PG|PGB|PostgreSQL|MSSQL|MSSQLSpatial|MySQL|ODBC|OCI|IDB):",
+    r"|PG|PGB|PostgreSQL|MSSQL|MSSQLSpatial|MySQL|ODBC|OCI|IDB):(?!//)",
     re.IGNORECASE,
 )
 # An inline service description handed to GDAL instead of a path.
