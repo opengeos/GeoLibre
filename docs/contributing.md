@@ -159,22 +159,22 @@ unit tests. It needs only Node.
 library tests and desktop launch checks run in CI; commands to run them locally
 are listed below.
 
-| Step               | Command                          | Covers                                                                                                                 |
-| ------------------ | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Lint               | `npm run lint`                   | ESLint syntax + typed Oxlint (see [lint ratchet](maintenance.md#lint-warning-ratchet))                                 |
-| Shared deps check  | `npm run check:shared-deps`      | Dependencies declared by both the app and `packages/plugins` carry the same range (see [Shared dependency ranges](maintenance.md#shared-dependency-ranges)) |
-| i18n catalog check | `npm run i18n:tools:check`       | The processing-tool strings in `en.json` match the tool registries (regenerate with `npm run i18n:tools`)              |
-| Gallery check      | `npm run gallery:check`          | `docs/gallery.md` and the `docs/demos.md` teaser match `scripts/demo-gallery.json` (regenerate with `npm run gallery`) |
-| Plugin docs check  | `npm run plugins:docs:check`     | The built-in plugin table in `docs/user-guide/plugins.md` matches the plugin registry (regenerate with `npm run plugins:docs`) |
-| Build              | `npm run build`                  | TypeScript compile (`tsc -b`) and Vite build                                                                           |
-| Worker checks      | `npm run test:worker`            | Type checks all five workers (`viewer`, `collab`, `collab-node`, `tiles`, `ai-proxy`) and runs the `collab-node` tests |
-| Frontend tests     | `npm run test:frontend:coverage` | Unit tests under `tests/`, gated on a [coverage floor](maintenance.md#coverage-floors)                                 |
-| Untested modules   | `npm run check:untested-modules` | Source files over 500 lines that no test loads, held by a [baseline ratchet](maintenance.md#untested-module-ratchet)   |
-| Test type check    | `npm run typecheck:tests`        | `tsc` over `tests/`, gated on a [type-error ratchet](maintenance.md#test-type-check-ratchet)                           |
-| Backend tests      | `npm run test:backend:coverage`  | `pytest` for the Python sidecar, gated on a [coverage floor](maintenance.md#coverage-floors)                           |
+| Step               | Command                            | Covers                                                                                                                 |
+| ------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Lint               | `npm run lint`                     | ESLint syntax + typed Oxlint (see [lint ratchet](maintenance.md#lint-warning-ratchet))                                 |
+| Shared deps check  | `npm run check:shared-deps`        | Dependencies declared by both the app and `packages/plugins` carry the same range (see [Shared dependency ranges](maintenance.md#shared-dependency-ranges)) |
+| i18n catalog check | `npm run i18n:tools:check`         | The processing-tool strings in `en.json` match the tool registries (regenerate with `npm run i18n:tools`)              |
+| Gallery check      | `npm run gallery:check`            | `docs/gallery.md` and the `docs/demos.md` teaser match `scripts/demo-gallery.json` (regenerate with `npm run gallery`) |
+| Plugin docs check  | `npm run plugins:docs:check`       | The built-in plugin table in `docs/user-guide/plugins.md` matches the plugin registry (regenerate with `npm run plugins:docs`) |
+| Build              | `npm run build`                    | TypeScript compile (`tsc -b`) and Vite build                                                                           |
+| Worker checks      | `npm run test:worker`              | Type checks all five workers (`viewer`, `collab`, `collab-node`, `tiles`, `ai-proxy`) and runs the `collab-node` tests |
+| Frontend tests     | `npm run test:frontend:coverage`   | Unit tests under `tests/`, gated on a [coverage floor](maintenance.md#coverage-floors)                                 |
+| Untested modules   | `npm run check:untested-modules`   | Source files over 500 lines that no test loads, held by a [baseline ratchet](maintenance.md#untested-module-ratchet)   |
+| Test type check    | `npm run typecheck:tests`          | `tsc` over `tests/`, gated on a [type-error ratchet](maintenance.md#test-type-check-ratchet)                           |
+| Backend tests      | `npm run test:backend:coverage`    | `pytest` for the Python sidecar, gated on a [coverage floor](maintenance.md#coverage-floors)                           |
 | Server API tests   | `npm run test:server-api:coverage` | `pytest` for `backend/geolibre_server_api/tests`, gated on a [coverage floor](maintenance.md#coverage-floors)          |
-| Docker tests       | `npm run test:docker`            | `pytest` for the container's deployment and sidecar policy scripts under `docker/tests`                                |
-| Rust check         | `npm run check:rust`             | `cargo check` for the Tauri shell                                                                                      |
+| Docker tests       | `npm run test:docker`              | `pytest` for the container's deployment and sidecar policy scripts under `docker/tests`                                |
+| Rust check         | `npm run check:rust`               | `cargo check` for the Tauri shell                                                                                      |
 
 The middle of the table is grouped into two scripts, which you can also run on
 their own: `npm run ci:frontend` (i18n check through untested modules; Node only)

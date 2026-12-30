@@ -33,9 +33,12 @@ Configuration:
   `*.localhost`, and `tauri://localhost` (requests with no `Origin`/`Referer`
   header are also allowed). Set this to your self-hosted app origin(s) so
   browser session creation does not return `403`.
-- `TRUST_PROXY`: set to `true` or `1` when running behind a reverse proxy so
-  `POST /sessions` rate limiting extracts the client IP from `X-Forwarded-For`
-  instead of the socket address (default `false`).
+- `TRUST_PROXY`: set to `true` or `1` when the relay runs behind a reverse
+  proxy that overwrites or appends `X-Forwarded-For`, so `POST /sessions` rate
+  limiting extracts the client IP from that header instead of the socket address
+  (default `false`). Enable it only when clients cannot reach the relay
+  directly; otherwise a direct client can supply arbitrary `X-Forwarded-For`
+  values and bypass the per-IP rate limit.
 - `TRUST_PROXY_HOPS`: number of trusted reverse-proxy hops in front of the
   relay when `TRUST_PROXY` is enabled (default `1`, minimum `1`). The client IP
   is read that many entries from the right of `X-Forwarded-For`, falling back

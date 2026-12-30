@@ -298,7 +298,7 @@ themselves with GeoLibre on their own site, and to have that page linked from
 here.
 
 <!--
-  Entries go here, one line each, alphabetical by tool name:
+  Entries go here, one line each, alphabetical by tool name (copy without the backticks):
   `- [<Tool> vs GeoLibre](<https URL>), maintained by <the project or author>`
 -->
 
