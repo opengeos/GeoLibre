@@ -3,6 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseProject, PROJECT_VERSION } from "@geolibre/core";
+import { hydrateProjectLayer } from "../packages/core/src/project";
+import { openProjectText } from "../apps/geolibre-desktop/src/lib/file-io/project-files";
+import { isMissingLocalPathError } from "../apps/geolibre-desktop/src/lib/file-io/local-fs";
 import {
   compareDottedVersions,
   migrateProjectDocument,
@@ -36,21 +39,23 @@ describe("project format migration chain", () => {
     assert.equal(compareDottedVersions([0, 2], [0, 2, 0]), 0);
   });
 
-  it("upgrades a 0.1.0 MVP file: styles-map recovery and version bump", () => {
+  it("stamps a 0.1.0 MVP file with the current version and keeps its styles map", () => {
     const result = migrateProjectText(fixture("v0.1.0-mvp.geolibre.json"));
     assert.equal(result.fromVersion, "0.1.0");
     assert.equal(result.toVersion, PROJECT_VERSION);
     assert.deepEqual(result.applied, ["0.1.0→0.2.0"]);
     assert.deepEqual(
       result.diagnostics.map((d) => d.code),
-      ["style-recovered", "version-upgraded"],
+      ["version-upgraded"],
     );
-    assert.equal(result.diagnostics[0].path, "$.layers[1].style");
     const project = parseProject(result.text);
     assert.equal(project.version, PROJECT_VERSION);
-    // The wadis layer had its style only in the 0.1.0 map; it is inline now.
-    assert.equal(project.layers[1].style.strokeColor, "#0ea5e9");
-    assert.equal(project.layers[1].style.strokeWidth, 2);
+    // The wadis layer has its style only in the 0.1.0 map; the map is kept
+    // as written and the parser's hydration still applies it.
+    assert.equal(project.styles?.wadis?.strokeColor, "#0ea5e9");
+    const wadis = hydrateProjectLayer(project, project.layers[1]);
+    assert.equal(wadis.style.strokeColor, "#0ea5e9");
+    assert.equal(wadis.style.strokeWidth, 2);
     // The wells layer keeps its own inline style untouched.
     // (`circleColor` is a 0.1.0-era key the parser keeps but the typed style no longer names.)
     assert.equal(
@@ -93,16 +98,55 @@ describe("project format migration chain", () => {
     assert.equal(result.fromVersion, null);
     assert.deepEqual(
       result.diagnostics.map((d) => d.code),
-      ["version-assumed", "style-recovered", "version-upgraded"],
+      ["version-assumed", "version-upgraded"],
     );
     const project = parseProject(result.text);
     assert.equal(project.version, PROJECT_VERSION);
-    assert.equal(project.layers[0].style.fillColor, "#22c55e");
+    assert.equal(hydrateProjectLayer(project, project.layers[0]).style.fillColor, "#22c55e");
     // Without the chain the parser refuses the file.
     assert.throws(
       () => parseProject(fixture("missing-version.geolibre.json")),
       /missing required fields/,
     );
+  });
+
+  it("applies a step to any version below its target, not only the literal 0.1.0", () => {
+    for (const version of ["0.1", "v0.1.0", " 0.1.0 ", "0.0.9", "0.1.1"]) {
+      const result = migrateProjectDocument({ version, name: "x", layers: [] });
+      assert.deepEqual(result.applied, ["0.1.0→0.2.0"], version);
+      assert.equal(result.toVersion, "0.2.0", version);
+      assert.equal(result.changed, true, version);
+    }
+    // At or past the target nothing applies, whatever the spelling.
+    for (const version of ["0.2", "0.2.0", "v0.2.0"]) {
+      const result = migrateProjectDocument({ version, name: "x", layers: [] });
+      assert.deepEqual(result.applied, [], version);
+      assert.equal(result.changed, false, version);
+    }
+  });
+
+  it("opens dropped or OS-delivered text through the same chain", async () => {
+    // A browser drop has no folder: the migration still runs, so a
+    // version-less file opens instead of failing on "missing required fields".
+    const opened = await openProjectText(fixture("missing-version.geolibre.json"), null);
+    assert.equal(opened.project.version, PROJECT_VERSION);
+    assert.equal(opened.project.name, "Hand-made, no version");
+    assert.equal(opened.path, null);
+  });
+
+  it("recognises a missing parent directory as a missing path", () => {
+    assert.equal(
+      isMissingLocalPathError(new Error("No such file or directory (os error 2)")),
+      true,
+    );
+    assert.equal(
+      isMissingLocalPathError(new Error("The system cannot find the path specified. (os error 3)")),
+      true,
+      "Windows: the folder moved as a whole",
+    );
+    assert.equal(isMissingLocalPathError("Not a directory (os error 20)"), true);
+    assert.equal(isMissingLocalPathError(new Error("forbidden path: /data/x.tif")), false);
+    assert.equal(isMissingLocalPathError(new Error("Permission denied (os error 13)")), false);
   });
 
   it("leaves a newer-format file untouched and says so", () => {

@@ -6,17 +6,18 @@
  * - `0.1.0` (May 2026 MVP): `version, name, mapView, basemapStyleUrl, layers,
  *   styles, metadata`; a layer's style was written both inline and in the
  *   top-level `styles` map keyed by layer id, and some producers wrote only
- *   the map.
+ *   the map (the parser's `hydrateProjectLayer` still reads that map, so
+ *   such files render correctly without any rewrite).
  * - `0.2.0` (June 2026, layer groups): adds `layerGroups` and `layer.groupId`;
  *   every later field is optional and defaults when absent, so the version has
  *   not moved since. The Python package writes the same constant.
  *
  * The parser in `@geolibre/core` accepts any version string and normalizes
  * field by field. What it cannot do is reason about *which* producer wrote
- * the file: a 0.1.0 layer whose style lives only in `styles` opens with the
- * default style, a file from a newer GeoLibre than this build opens silently
- * and loses the fields this build does not know on the next save, and a file
- * without a version (hand-made, or a very old Python export) is refused.
+ * the file: a file from a newer GeoLibre than this build opens silently and
+ * loses the fields this build does not know on the next save, a file without
+ * a version (hand-made, or a very old Python export) is refused, and a 0.1.0
+ * file is never stamped with the format this build writes.
  *
  * This module runs on the raw JSON before parsing, as an ordered chain:
  *
@@ -38,7 +39,6 @@ export const ASSUMED_LEGACY_VERSION = "0.1.0";
 
 export type ProjectMigrationCode =
   | "version-assumed"
-  | "style-recovered"
   | "version-upgraded"
   | "newer-version"
   | "unknown-version";
@@ -96,29 +96,16 @@ export function compareDottedVersions(a: readonly number[], b: readonly number[]
 
 /**
  * 0.1.0 → 0.2.0. The only structural addition in 0.2.0 (`layerGroups`) is
- * optional, so the work is recovering what 0.1.0 producers put elsewhere: a
- * layer with no inline `style` takes its entry from the `styles` map.
+ * optional, and the parser still hydrates a layer whose style lives only in
+ * the 0.1.0 `styles` map, so nothing needs rewriting: the step stamps the
+ * file with the format this build writes and gives the chain its first link
+ * for the next real change.
  */
 const STEP_0_1_TO_0_2: ProjectMigrationStep = {
   id: "0.1.0→0.2.0",
   from: "0.1.0",
   to: "0.2.0",
   apply(document, report) {
-    const styles = isObject(document.styles) ? document.styles : null;
-    if (Array.isArray(document.layers) && styles) {
-      document.layers.forEach((layer, index) => {
-        if (!isObject(layer) || typeof layer.id !== "string") return;
-        if (isObject(layer.style)) return;
-        const mapped = styles[layer.id];
-        if (!isObject(mapped)) return;
-        layer.style = { ...mapped };
-        report({
-          code: "style-recovered",
-          path: `$.layers[${index}].style`,
-          message: `Layer "${layer.id}" had no inline style; copied it from the 0.1.0 "styles" map.`,
-        });
-      });
-    }
     document.version = this.to;
     report({
       code: "version-upgraded",
@@ -182,13 +169,18 @@ export function migrateProjectDocument(raw: unknown): ProjectMigrationResult {
       message: `The project was written by a newer format (${String(document.version)}) than this build supports (${SUPPORTED_PROJECT_VERSION}); settings this build does not know may be lost on save.`,
     });
   } else {
-    // Walk the chain from wherever the file is.
+    // Walk the chain from wherever the file is: a step applies while the
+    // file's version is below the step's target, so `0.1`, `v0.1.0` or
+    // `0.0.9` all reach 0.2.0 and the version is written back canonically.
+    let cursor = current;
     for (const step of PROJECT_MIGRATION_STEPS) {
-      if (document.version !== step.from) continue;
+      const to = parseDottedVersion(step.to)!;
+      if (compareDottedVersions(cursor, to) >= 0) continue;
       if (step.apply(document, report)) {
         changed = true;
         applied.push(step.id);
       }
+      cursor = to;
     }
   }
 
