@@ -61,8 +61,8 @@ import {
   tagFeatureKeys,
 } from "./geo-editor-geometry";
 import {
+  createValidityChecker,
   sameValidityReport,
-  validateFeatureCollection,
   type GeometryValidityReport,
 } from "./geo-editor-validity";
 import type { MapboxGl } from "./geo-editor-mapbox";
@@ -359,8 +359,11 @@ const EMPTY_VALIDITY_REPORT: GeometryValidityReport = {
   issues: [],
   invalidFeatures: [],
   checkedFeatures: 0,
+  uncheckedRings: 0,
 };
 let geometryValidityReport: GeometryValidityReport = EMPTY_VALIDITY_REPORT;
+// Remembers each feature's last geometry so only changed features are re-checked.
+const checkGeometryValidity = createValidityChecker();
 const geometryValidityListeners = new Set<() => void>();
 
 /** The validity of the features currently in the editor (sketches or the edit target). */
@@ -379,12 +382,13 @@ export function subscribeGeometryValidity(listener: () => void): () => void {
 /**
  * Re-check the editor's collection and notify listeners when the problems
  * changed. Called after every draw/edit operation and at session start/end,
- * so a self-intersecting ring is flagged while it is being drawn.
+ * so a self-intersecting ring is flagged while it is being drawn. Pass the
+ * collection when the caller already read it, to avoid a second read.
  */
 function refreshGeometryValidity(collection?: FeatureCollection | null): void {
   const next = geoEditorControl
-    ? validateFeatureCollection(collection ?? geoEditorControl.getAllFeatureCollection())
-    : EMPTY_VALIDITY_REPORT;
+    ? checkGeometryValidity(collection ?? geoEditorControl.getAllFeatureCollection())
+    : checkGeometryValidity(null);
   if (sameValidityReport(geometryValidityReport, next)) return;
   geometryValidityReport = next;
   for (const listener of geometryValidityListeners) {
@@ -1159,7 +1163,8 @@ export function withoutSupersededSketchCopies(
 
 function syncSketchesToStore(createdFeature?: Feature): void {
   if (!geoEditorControl || restoringSketchesToEditor) return;
-  refreshGeometryValidity();
+  const current = geoEditorControl.getAllFeatureCollection();
+  refreshGeometryValidity(current);
 
   // During a geometry-edit session edits live in the editor and are written
   // back only on save. Writing per operation would rebuild the target layer's
@@ -1169,7 +1174,7 @@ function syncSketchesToStore(createdFeature?: Feature): void {
 
   const store = useAppStore.getState();
   const existing = findSketchesLayer(store.layers);
-  let collection = cloneFeatureCollection(geoEditorControl.getAllFeatureCollection());
+  let collection = cloneFeatureCollection(current);
   if (createdFeature) collection = withCreatedSketch(collection, createdFeature, existing?.geojson);
 
   if (unionSketchesWithStoreOnNextSync && existing?.geojson) {

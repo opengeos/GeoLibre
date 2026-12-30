@@ -44,6 +44,7 @@ const EMPTY_VALIDITY: GeometryValidityReport = {
   issues: [],
   invalidFeatures: [],
   checkedFeatures: 0,
+  uncheckedRings: 0,
 };
 
 /** Connect host observers after either a catalog or direct SDK import. */

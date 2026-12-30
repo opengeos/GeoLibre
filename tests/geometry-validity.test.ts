@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Feature, FeatureCollection, Polygon } from "geojson";
 import {
+  createValidityChecker,
+  MAX_CHECKED_RING_VERTICES,
   sameValidityReport,
   segmentIntersection,
   validateFeatureCollection,
@@ -20,6 +22,10 @@ const feature = (id: string, geometry: Feature["geometry"]): Feature => ({
   id,
   properties: {},
   geometry,
+});
+const collection = (features: Feature[]): FeatureCollection => ({
+  type: "FeatureCollection",
+  features,
 });
 
 // A square around a city block and the same vertices as a bow-tie.
@@ -249,6 +255,76 @@ describe("geometry validity", () => {
     assert.equal(segmentIntersection([0, 0], [1, 0], [0, 1], [1, 1]), null);
     assert.deepEqual(segmentIntersection([0, 0], [2, 0], [1, 0], [1, 1]), [1, 0]);
     assert.ok(segmentIntersection([0, 0], [2, 0], [1, 0], [3, 0]));
+  });
+
+  it("skips the quadratic passes above the vertex cap and counts the ring", () => {
+    // A ring around a circle whose vertices 1 and 3 are swapped crosses itself.
+    const crossed = (n: number): Polygon => {
+      const ring: number[][] = [];
+      for (let i = 0; i < n; i += 1) {
+        const t = (2 * Math.PI * i) / n;
+        ring.push([Math.cos(t), Math.sin(t)]);
+      }
+      [ring[1], ring[3]] = [ring[3], ring[1]];
+      ring.push(ring[0]);
+      return { type: "Polygon", coordinates: [ring] };
+    };
+    assert.equal(validateGeometry(crossed(50))[0]?.code, "self-intersection");
+    const big = crossed(MAX_CHECKED_RING_VERTICES + 10);
+    assert.deepEqual(validateGeometry(big), []);
+    const report = validateFeatureCollection(collection([feature("big", big)]));
+    assert.deepEqual(report.invalidFeatures, []);
+    assert.equal(report.uncheckedRings, 1);
+    assert.equal(
+      validateFeatureCollection(collection([feature("small", crossed(50))])).uncheckedRings,
+      0,
+    );
+    // The linear checks still run on a large ring.
+    const open = structuredClone(big);
+    open.coordinates[0].pop();
+    assert.equal(validateGeometry(open)[0]?.code, "ring-not-closed");
+  });
+
+  it("re-validates only the features whose geometry changed", () => {
+    const check = createValidityChecker();
+    const bowTie: Polygon = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0],
+          [2, 2],
+          [2, 0],
+          [0, 2],
+          [0, 0],
+        ],
+      ],
+    };
+    const square: Polygon = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [10, 10],
+          [11, 10],
+          [11, 11],
+          [10, 11],
+          [10, 10],
+        ],
+      ],
+    };
+    const first = check(collection([feature("a", bowTie), feature("b", square)]));
+    assert.deepEqual(first.invalidFeatures, ["a"]);
+    const again = check(collection([feature("a", bowTie), feature("b", square)]));
+    assert.equal(again.issues[0], first.issues[0], "an unchanged feature keeps its issue objects");
+    assert.ok(sameValidityReport(first, again));
+    const edited = check(collection([feature("a", bowTie), feature("b", bowTie)]));
+    assert.deepEqual(edited.invalidFeatures, ["a", "b"]);
+    assert.equal(edited.issues[0], first.issues[0]);
+    const removed = check(collection([feature("b", square)]));
+    assert.deepEqual(removed.invalidFeatures, []);
+    assert.equal(removed.checkedFeatures, 1);
+    const cleared = check(null);
+    assert.equal(cleared.checkedFeatures, 0);
+    assert.equal(cleared.uncheckedRings, 0);
   });
 
   it("reports per feature and compares reports structurally", () => {

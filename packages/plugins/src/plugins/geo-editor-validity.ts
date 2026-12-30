@@ -48,12 +48,28 @@ export interface GeometryValidityReport {
   /** Keys of the features with at least one issue. */
   invalidFeatures: string[];
   checkedFeatures: number;
+  /**
+   * Rings with more than {@link MAX_CHECKED_RING_VERTICES} vertices, whose
+   * self-intersection and ring-crossing passes were skipped (their
+   * coordinate, closure and repeated-vertex checks still ran).
+   */
+  uncheckedRings: number;
 }
+
+/**
+ * The self-intersection pass compares every pair of edges, so it is quadratic
+ * in the ring's vertex count: about 60 ms for 5,000 vertices on a laptop. The
+ * check runs after every editor operation, so rings above this size skip the
+ * quadratic passes and are counted in `uncheckedRings`; the `check-validity`
+ * processing tool (GEOS) remains the authoritative check for such data.
+ */
+export const MAX_CHECKED_RING_VERTICES = 5000;
 
 const EMPTY_REPORT: GeometryValidityReport = {
   issues: [],
   invalidFeatures: [],
   checkedFeatures: 0,
+  uncheckedRings: 0,
 };
 
 function isFinitePosition(position: unknown): position is Position {
@@ -167,7 +183,7 @@ export function validateRing(
   }
   if (open.length > 1 && samePosition(open[0], open[open.length - 1])) open.pop();
   const n = open.length;
-  if (n < 3) return issues;
+  if (n < 3 || n > MAX_CHECKED_RING_VERTICES) return issues;
   for (let i = 0; i < n; i += 1) {
     const a = open[i];
     const b = open[(i + 1) % n];
@@ -196,6 +212,7 @@ function validatePolygonRings(rings: Position[][], part?: number): GeometryValid
   const issues: GeometryValidityIssue[] = [];
   rings.forEach((ring, index) => issues.push(...validateRing(ring, part, index)));
   if (issues.length > 0) return issues;
+  if (rings.some((ring) => ring.length > MAX_CHECKED_RING_VERTICES)) return issues;
   // Rings must not cross each other (a hole cutting through the shell edge).
   for (let r = 0; r < rings.length; r += 1) {
     for (let s = r + 1; s < rings.length; s += 1) {
@@ -254,27 +271,114 @@ export function validityFeatureKey(feature: Feature, index: number): string {
   return feature.id != null ? String(feature.id) : String(index);
 }
 
+/** Rings of a geometry above {@link MAX_CHECKED_RING_VERTICES}. */
+export function ringsAboveCap(geometry: Geometry | null | undefined): number {
+  if (!geometry) return 0;
+  switch (geometry.type) {
+    case "Polygon":
+      return geometry.coordinates.filter((ring) => ring.length > MAX_CHECKED_RING_VERTICES).length;
+    case "MultiPolygon":
+      return geometry.coordinates.reduce(
+        (sum, rings) =>
+          sum + rings.filter((ring) => ring.length > MAX_CHECKED_RING_VERTICES).length,
+        0,
+      );
+    case "GeometryCollection":
+      return geometry.geometries.reduce((sum, member) => sum + ringsAboveCap(member), 0);
+    default:
+      return 0;
+  }
+}
+
+interface FeatureValidity {
+  /** `JSON.stringify` of the geometry: linear to build, so a re-check of an unchanged feature is linear too. */
+  fingerprint: string;
+  issues: FeatureValidityIssue[];
+  uncheckedRings: number;
+}
+
+function validateFeature(feature: Feature, key: string, fingerprint: string): FeatureValidity {
+  return {
+    fingerprint,
+    issues: validateGeometry(feature.geometry).map((issue) => ({ ...issue, featureKey: key })),
+    uncheckedRings: ringsAboveCap(feature.geometry),
+  };
+}
+
+function assembleReport(
+  collection: FeatureCollection,
+  validityOf: (feature: Feature, key: string) => FeatureValidity,
+): GeometryValidityReport {
+  const issues: FeatureValidityIssue[] = [];
+  const invalid = new Set<string>();
+  let uncheckedRings = 0;
+  collection.features.forEach((feature, index) => {
+    const key = validityFeatureKey(feature, index);
+    const validity = validityOf(feature, key);
+    for (const issue of validity.issues) {
+      issues.push(issue);
+      invalid.add(key);
+    }
+    uncheckedRings += validity.uncheckedRings;
+  });
+  return {
+    issues,
+    invalidFeatures: [...invalid],
+    checkedFeatures: collection.features.length,
+    uncheckedRings,
+  };
+}
+
 /** Validate every feature of a collection. */
 export function validateFeatureCollection(
   collection: FeatureCollection | null | undefined,
 ): GeometryValidityReport {
   if (!collection || collection.features.length === 0) return EMPTY_REPORT;
-  const issues: FeatureValidityIssue[] = [];
-  const invalid = new Set<string>();
-  collection.features.forEach((feature, index) => {
-    const key = validityFeatureKey(feature, index);
-    for (const issue of validateGeometry(feature.geometry)) {
-      issues.push({ ...issue, featureKey: key });
-      invalid.add(key);
+  return assembleReport(collection, (feature, key) =>
+    validateFeature(feature, key, JSON.stringify(feature.geometry ?? null)),
+  );
+}
+
+/**
+ * A checker that remembers each feature's last geometry (by key and a
+ * fingerprint of its coordinates) and re-validates only the features that
+ * changed, so an edit to one parcel does not re-run the quadratic pass over
+ * the whole layer. Issue objects of unchanged features are reused as they
+ * were, and features that left the collection are forgotten.
+ */
+export function createValidityChecker(): (
+  collection: FeatureCollection | null | undefined,
+) => GeometryValidityReport {
+  const cache = new Map<string, FeatureValidity>();
+  return (collection) => {
+    if (!collection || collection.features.length === 0) {
+      cache.clear();
+      return EMPTY_REPORT;
     }
-  });
-  return { issues, invalidFeatures: [...invalid], checkedFeatures: collection.features.length };
+    const seen = new Set<string>();
+    const report = assembleReport(collection, (feature, key) => {
+      seen.add(key);
+      const fingerprint = JSON.stringify(feature.geometry ?? null);
+      const cached = cache.get(key);
+      if (cached && cached.fingerprint === fingerprint) return cached;
+      const fresh = validateFeature(feature, key, fingerprint);
+      cache.set(key, fresh);
+      return fresh;
+    });
+    for (const key of [...cache.keys()]) if (!seen.has(key)) cache.delete(key);
+    return report;
+  };
 }
 
 /** Whether two reports describe the same problems (for change notifications). */
 export function sameValidityReport(a: GeometryValidityReport, b: GeometryValidityReport): boolean {
   if (a === b) return true;
-  if (a.issues.length !== b.issues.length || a.checkedFeatures !== b.checkedFeatures) return false;
+  if (
+    a.issues.length !== b.issues.length ||
+    a.checkedFeatures !== b.checkedFeatures ||
+    a.uncheckedRings !== b.uncheckedRings
+  )
+    return false;
   return a.issues.every((issue, index) => {
     const other = b.issues[index];
     return (
