@@ -1327,10 +1327,14 @@ export class PluginManager {
     };
     // A plugin can keep the app it was restored with and open its panel from its
     // own map button later. That is told by the click it happens in: how late a
-    // plugin opens its panel by itself depends on how long its code loads.
-    let restoring = true;
-    const openedByClick = (): boolean =>
-      !restoring && (globalThis as { event?: Event }).event?.type === "click";
+    // plugin opens its panel by itself depends on how long its code loads. The
+    // click that opened the project does not count.
+    const currentEvent = () => (globalThis as { event?: Event }).event;
+    const restoreEvent = currentEvent();
+    const openedByClick = (): boolean => {
+      const event = currentEvent();
+      return event?.type === "click" && event !== restoreEvent;
+    };
     // The panel of a plugin the user just chose stays open: a restored one waits
     // in the rail instead of taking its place.
     const chosenPanelIsOpen = (): boolean => {
@@ -1489,7 +1493,6 @@ export class PluginManager {
       if (result) this.trackActivationResult(id, result);
     }
 
-    restoring = false;
     if (changed) this.notify();
   }
 

@@ -1461,8 +1461,11 @@ describe("PluginManager panel auto-expand on restore", () => {
   const during = (type: string, run: () => void) => {
     const scope = globalThis as { event?: unknown };
     scope.event = { type };
-    run();
-    delete scope.event;
+    try {
+      run();
+    } finally {
+      delete scope.event;
+    }
   };
 
   for (const mount of ["at once", "after its code has loaded"]) {
@@ -1498,12 +1501,14 @@ describe("PluginManager panel auto-expand on restore", () => {
         }),
       );
       // Opening a project is a click too.
-      during("click", () =>
+      during("click", () => {
         manager.restoreProjectState(
           { manifestUrls: [], activePluginIds: ["grid"], mapControlPositions: {}, settings: {} },
           mockApp,
-        ),
-      );
+        );
+        // Cached code can mount while that click is still being handled.
+        open();
+      });
       await flushTimers();
       load();
       await flushTimers();
