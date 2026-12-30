@@ -24,6 +24,7 @@ import {
   MEASURE_METHODS,
   type MeasureMethod,
   type PlanarGrid,
+  type PlanarGridResolver,
   type PlanarGridSource,
 } from "../../planar-measure";
 import type {
@@ -89,7 +90,7 @@ let measureControlMounted = false;
 let measurePanelVisible = false;
 /** How the mounted control measures; geodesic unless chosen otherwise. */
 let measureMethod: MeasureMethod = "geodesic";
-/** Reads the map the control is on, for the active projected CRS; set when the panel attaches. */
+/** Reads the map the control is on, for the active projected CRS; set while a control exists. */
 let measureMapReader: (() => object | null) | null = null;
 const measureMethodListeners = new Set<() => void>();
 
@@ -133,7 +134,7 @@ export function subscribeMeasureMethod(listener: () => void): () => void {
   return () => measureMethodListeners.delete(listener);
 }
 
-/** The projected map CRS the control's map is in, if any. */
+/** The projected map CRS the control's map is in, if any; read at each measurement. */
 function activeMapGrid(): PlanarGridSource {
   const info = getActiveMapCrsInfo(measureMapReader?.() ?? null);
   return info ? { code: info.code, definition: info.definition } : null;
@@ -146,7 +147,7 @@ function activeMapGrid(): PlanarGridSource {
 export function measureCalculatorFor(
   method: MeasureMethod,
   ellipsoid: Ellipsoid,
-  mapCrs?: PlanarGridSource,
+  mapCrs?: PlanarGridResolver,
   onGrid?: (grid: PlanarGrid) => void,
 ): MeasureGeometryCalculator {
   return method === "planar"

@@ -45,6 +45,17 @@ export interface PlanarProjector {
 /** A projected map CRS the host reports as active; `null`/`undefined` means Mercator/globe. */
 export type PlanarGridSource = Pick<PlanarGrid, "code" | "definition"> | null | undefined;
 
+/**
+ * The map CRS a calculator measures on, or a function that reads it when a
+ * measurement is made, so a map CRS switch applies to the next measurement
+ * without rebuilding the calculator.
+ */
+export type PlanarGridResolver = PlanarGridSource | (() => PlanarGridSource);
+
+function resolveGrid(mapCrs: PlanarGridResolver): PlanarGridSource {
+  return typeof mapCrs === "function" ? mapCrs() : mapCrs;
+}
+
 /** WGS 84 as `@geolibre/core` describes Earth. */
 const WGS84 = { semiMajorAxisMeters: 6378137, inverseFlattening: 298.257223563 };
 
@@ -190,11 +201,14 @@ export function planarRingAreaMeters(
  */
 export function createPlanarMeasureCalculator(
   ellipsoid: Ellipsoid,
-  mapCrs?: PlanarGridSource,
+  mapCrs?: PlanarGridResolver,
   onGrid?: (grid: PlanarGrid) => void,
 ): MeasureGeometryCalculator {
   const projectorFor = (first: MeasurePoint): PlanarProjector => {
-    const projector = createPlanarProjector(planarGridFor(first, ellipsoid, mapCrs), ellipsoid);
+    const projector = createPlanarProjector(
+      planarGridFor(first, ellipsoid, resolveGrid(mapCrs)),
+      ellipsoid,
+    );
     onGrid?.(projector.grid);
     return projector;
   };
