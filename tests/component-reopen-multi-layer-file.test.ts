@@ -327,7 +327,7 @@ describe("a layer of a multi-layer file", () => {
     ["no time", ""],
     ["the same time", "<TimeStamp><when>2025-01-01</when></TimeStamp>"],
   ]) {
-    it(`does not reload a renamed placemark from one of its name with ${kind}`, async () => {
+    it(`does not reload a placemark from another of its name with ${kind}`, async () => {
       const path = "/data/counted.kml";
       const photo = (x: number) => placemark("Photo", x).replace("<Point>", `${time}<Point>`);
       files[path] = kml(folder("Trip", photo(1) + photo(2)));
@@ -335,10 +335,12 @@ describe("a layer of a multi-layer file", () => {
       const first = layers().find((_, index) => contents()[index][1]?.[0] === 1);
       assert.ok(first);
       files[path] = kml(folder("Trip", photo(2)));
-      await assert.rejects(
-        reloadLocalFileLayer({ ...first, name: "Morning" }, i18next.t),
-        /Could not match "Morning"/,
-      );
+      for (const name of ["Photo", "Morning"]) {
+        await assert.rejects(
+          reloadLocalFileLayer({ ...first, name }, i18next.t),
+          new RegExp(`Could not match "${name}"`),
+        );
+      }
     });
   }
 

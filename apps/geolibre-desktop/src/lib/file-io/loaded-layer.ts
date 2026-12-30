@@ -182,11 +182,15 @@ export function isLoadedModel(layer: LoadedLayer): layer is LoadedModel {
   return "kind" in layer && layer.kind === "model";
 }
 
+/** A KML key that needed an id or a time, since another layer had the same name. */
+const KML_SHARED_NAME = /^kml:.*\}\](#\d+)?$/s;
+
 /**
  * Find the entry of a re-read file that a layer was imported from: by its saved
  * `metadata.sourceEntry`, or for a layer saved without one, the file's only
  * entry or the first of its display name. A saved key that matches nothing means
- * the file has changed: the name then only counts when a single entry has it.
+ * the file has changed: the name then only counts when a single entry has it,
+ * and none shared it when the layer was imported.
  *
  * A layer without a key gets the only entry under any name. Most were imported
  * from a file with one layer and may have been renamed; one saved before keys
@@ -207,7 +211,7 @@ export function findLoadedEntry(
   return (
     loaded.find((entry) => entry.sourceEntry === entryKey) ??
     only(loaded.filter((entry) => entry.sourceEntryAliases?.includes(entryKey))) ??
-    only(named)
+    (KML_SHARED_NAME.test(entryKey) ? undefined : only(named))
   );
 }
 
