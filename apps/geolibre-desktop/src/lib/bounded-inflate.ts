@@ -212,7 +212,7 @@ function inflateStreamBounded(
         pendingWithoutOutput += slice.byteLength;
         if (pendingWithoutOutput > MAX_GZIP_PENDING_INPUT_BYTES) {
           throw new DecompressionLimitError(
-            `${label} gzip header exceeds ${MAX_GZIP_PENDING_INPUT_BYTES} bytes.`,
+            `${label} gzip stream produced no output after ${MAX_GZIP_PENDING_INPUT_BYTES} bytes of compressed input.`,
           );
         }
       }

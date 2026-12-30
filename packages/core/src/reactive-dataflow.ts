@@ -1482,6 +1482,7 @@ const DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS = new Set([
   "checkpoint",
   "vacuum",
   "analyze",
+  "analyse",
   "prepare",
   "execute",
 ]);
@@ -1658,7 +1659,7 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
           afterSetOperator = false;
           continue;
         }
-        if (afterExplain && tok.value === "analyze") {
+        if (afterExplain && (tok.value === "analyze" || tok.value === "analyse")) {
           afterExplain = false;
           atStatementStart = true;
           continue;
@@ -1684,7 +1685,10 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
         continue;
       }
 
-      if (tok.value === "union" || tok.value === "intersect" || tok.value === "except") {
+      if (
+        !(prev?.kind === "punct" && prev.value === ".") &&
+        (tok.value === "union" || tok.value === "intersect" || tok.value === "except")
+      ) {
         afterSetOperator = true;
         continue;
       }
@@ -1716,7 +1720,7 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
   }
   return false;
 }
-const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
+const DISALLOWED_AUTO_SQL_URI = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//i;
 const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*(?:'|\/|\.\.?\/|~\/|[a-z]:[\\/])/i;
 const DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM = /\b(?:from|join)\s*"[^"]*[./\\:*][^"]*"/i;
 const FROM_LIST_BARE_PATH_PREFIX = /^(?:\/|\.\.?\/|~\/|[a-z]:[\\/])/i;

@@ -143,7 +143,7 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 const GDAL_VSI_PREFIX_RE = /^(?:[a-z]:)?(?:\/+vsi[a-z0-9_]*\/+)+/i;
-const REMOTE_URI_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\//i;
+const REMOTE_URI_SCHEME_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//i;
 
 /** True when `value` starts with a GDAL virtual-filesystem prefix such as `/vsicurl/` or `/vsizip//vsicurl/`. */
 export function isGdalVsiPath(value: string): boolean {
@@ -212,7 +212,7 @@ function namedReaderOptionName(argTokens: readonly SqlScanToken[]): string | nul
 }
 
 type SqlScanToken =
-  | { kind: "word"; value: string }
+  | { kind: "word"; value: string; quoted?: boolean }
   | { kind: "string"; value: string }
   | { kind: "lparen" }
   | { kind: "rparen" }
@@ -227,7 +227,7 @@ function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
       continue;
     }
     if (span.kind === "double-quoted") {
-      tokens.push({ kind: "word", value: unquoteSqlSpan(span) });
+      tokens.push({ kind: "word", value: unquoteSqlSpan(span), quoted: true });
       continue;
     }
     const text = span.text;
@@ -330,6 +330,9 @@ export function extractExternalSourceUrls(sql: string): string[] {
         }
         if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
         if (expectRelation) {
+          if (next.kind === "word" && !next.quoted && next.value.toLowerCase() === "only") {
+            continue;
+          }
           if ((next.kind === "string" || next.kind === "word") && isRemoteOrVsiSource(next.value)) {
             urls.push(next.value.trim());
           }

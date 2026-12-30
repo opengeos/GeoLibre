@@ -1547,6 +1547,7 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "DESC 'secret.parquet'",
       "DESC airports",
       "EXPLAIN ANALYZE COPY airports TO 'output.csv'",
+      "EXPLAIN ANALYSE CREATE TABLE retained AS SELECT 1 AS i",
       "EXPLAIN (FORMAT JSON) DELETE FROM airports",
       "PREPARE p AS COPY airports TO 'x.csv'",
       "PREPARE p AS CREATE SECRET s (TYPE S3)",
@@ -1561,6 +1562,7 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     // remain allowed.
     const hardenedAllowedCases = [
       "SELECT * FROM airports ORDER BY pop DESC",
+      "SELECT * FROM airports a ORDER BY a.except DESC",
       "WITH ranked AS (SELECT * FROM airports) SELECT * FROM ranked LIMIT 10",
       "FROM airports SELECT name WHERE label = 'create' AND kind = 'table'",
       'SELECT * FROM "set" WHERE "show" = \'update\'',

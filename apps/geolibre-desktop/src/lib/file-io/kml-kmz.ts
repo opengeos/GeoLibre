@@ -851,6 +851,7 @@ function xmlElementLocalName(el: Element): string {
  * identically to `ColladaLoader`.
  */
 function extractColladaImageRefs(daeText: string): string[] {
+  if (!/<(?:\w+:)?init_from[\s>]/i.test(daeText)) return [];
   if (typeof DOMParser === "undefined") return [];
   const doc = new DOMParser().parseFromString(daeText, "application/xml");
   if (!doc.documentElement || doc.getElementsByTagName("parsererror").length > 0) {

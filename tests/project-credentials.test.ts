@@ -892,6 +892,107 @@ describe("registry-declared publishable plugin settings", () => {
     assert.ok(encPaths.includes("layers[0].style.markerSvg"));
     assert.ok(encPaths.includes("layers[0].style.fillPatternSvg"));
     assert.ok(encPaths.includes("layers[1].style.markerSvg"));
+
+    // Text nodes, stray quotes in comments/text, nested SVG data URLs, mixed
+    // CDATA + entity text, percent-encoded base64, and stray `%` in data URLs.
+    const nestedRawSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:p@cdn.example/nested.png?token=NESTED_SECRET"/></svg>';
+    const nestedB64 = Buffer.from(nestedRawSvg, "utf8").toString("base64");
+    const percentEncodedB64 = encodeURIComponent(nestedB64);
+    const complexProject = createEmptyProject("Complex SVG");
+    complexProject.layers = [
+      {
+        id: "text-and-comments",
+        name: "TextAndComments",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg">' +
+            "<metadata>https://cdn.example/a?token=META_SECRET</metadata>" +
+            '<!-- href=" -->' +
+            '<text>href="</text>' +
+            '<image href="https://cdn.example/b?token=ATTR_SECRET"/>' +
+            "<style><![CDATA[.a{fill:none}]]>.b{fill:url(https:&#47;&#47;cdn.example/c?token=MIXED_SECRET)}</style>" +
+            "</svg>",
+          fillPatternSvg: `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,${nestedB64}"/><image href="data:image/svg+xml,${encodeURIComponent(nestedRawSvg)}"/></svg>`,
+        },
+        metadata: {},
+      },
+      {
+        id: "encoded-data-urls",
+        name: "EncodedDataUrls",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `data:image/svg+xml;base64,${percentEncodedB64}`,
+          fillPatternSvg:
+            'data:image/svg+xml,<svg width="100%" fill="%23fff"><image href="https%3A%2F%2Fcdn.example%2Fa%3Ftoken%3DPCT_SECRET"/></svg>',
+        },
+        metadata: {},
+      },
+      {
+        id: "large-clean-svg",
+        name: "LargeCleanSvg",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `<svg><text>${"A".repeat(32_000)}</text><desc>${"a.".repeat(10_000)}</desc></svg>`,
+        },
+        metadata: {},
+      },
+    ];
+    const t0 = performance.now();
+    const { project: safeComplex, redactedPaths: complexPaths } =
+      redactProjectCredentials(complexProject);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 500, `expected linear-time SVG scan, took ${elapsedMs.toFixed(1)}ms`);
+
+    const textOut = safeComplex.layers[0].style.markerSvg;
+    assert.ok(!textOut.includes("META_SECRET"), textOut);
+    assert.ok(!textOut.includes("ATTR_SECRET"), textOut);
+    assert.ok(!textOut.includes("MIXED_SECRET"), textOut);
+    assert.ok(textOut.includes("<metadata>https://cdn.example/a</metadata>"), textOut);
+    assert.ok(textOut.includes('href="https://cdn.example/b"'), textOut);
+    assert.ok(textOut.includes("fill:url(https://cdn.example/c)"), textOut);
+
+    const nestedOut = safeComplex.layers[0].style.fillPatternSvg;
+    assert.ok(!nestedOut.includes(nestedB64), nestedOut);
+    assert.ok(!nestedOut.includes("NESTED_SECRET"), nestedOut);
+    const nestedB64Match = /data:image\/svg\+xml;base64,([^"]+)/.exec(nestedOut);
+    assert.ok(nestedB64Match, nestedOut);
+    const decodedNestedB64 = Buffer.from(nestedB64Match[1], "base64").toString("utf8");
+    assert.ok(!decodedNestedB64.includes("NESTED_SECRET"), decodedNestedB64);
+    assert.ok(decodedNestedB64.includes("https://cdn.example/nested.png"), decodedNestedB64);
+
+    const pctB64Out = safeComplex.layers[1].style.markerSvg;
+    assert.ok(pctB64Out.startsWith("data:image/svg+xml;base64,"), pctB64Out);
+    const decodedPctB64 = Buffer.from(
+      pctB64Out.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf8");
+    assert.ok(!decodedPctB64.includes("NESTED_SECRET"), decodedPctB64);
+
+    const strayPctOut = safeComplex.layers[1].style.fillPatternSvg;
+    assert.ok(!strayPctOut.includes("PCT_SECRET"), strayPctOut);
+    const decodedStrayPct = decodeURIComponent(strayPctOut.slice("data:image/svg+xml,".length));
+    assert.ok(decodedStrayPct.includes('fill="#fff"'), decodedStrayPct);
+    assert.ok(decodedStrayPct.includes('width="100%"'), decodedStrayPct);
+    assert.ok(decodedStrayPct.includes('href="https://cdn.example/a"'), decodedStrayPct);
+    assert.ok(complexPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(complexPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.ok(complexPaths.includes("layers[1].style.markerSvg"));
+    assert.ok(complexPaths.includes("layers[1].style.fillPatternSvg"));
+    assert.ok(!complexPaths.includes("layers[2].style.markerSvg"));
   });
 });
 
