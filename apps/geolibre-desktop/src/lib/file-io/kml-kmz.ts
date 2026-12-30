@@ -136,14 +136,19 @@ function kmlSourceEntries(
     const byTime = JSON.stringify([...path, { id: placemark?.id, time }]);
     count(byPath);
     if (byId) count(byId);
-    return { bucket, byPath, byId, byTime };
+    // With no id or time, only the count tells it apart, and that shifts when
+    // another one is removed: as an alias, it could find the wrong placemark.
+    const onlyCounted = placemark !== undefined && !placemark.id && !placemark.time;
+    return { bucket, byPath, byId, byTime, onlyCounted };
   });
-  for (const { bucket, byPath, byId, byTime } of parts) {
+  for (const { bucket, byPath, byId, byTime, onlyCounted } of parts) {
     const unique = [byPath, byId].find((key) => key && seen.get(key) === 1);
     const longest = `${byTime}#${count(byTime)}`;
     keys.set(bucket, {
       sourceEntry: `kml:${unique ?? longest}`,
-      sourceEntryAliases: [byId, longest].flatMap((key) => (key ? [`kml:${key}`] : [])),
+      sourceEntryAliases: [byId, onlyCounted ? undefined : longest].flatMap((key) =>
+        key ? [`kml:${key}`] : [],
+      ),
     });
   }
   return keys;
