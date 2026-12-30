@@ -10,6 +10,11 @@ import {
 } from "../packages/core/src/index";
 import { openProjectFromUrlForPlugin } from "../apps/geolibre-desktop/src/lib/plugin-open-project";
 import {
+  NetworkBlockedError,
+  resetNetworkPolicyForTests,
+  setNetworkPolicy,
+} from "../apps/geolibre-desktop/src/lib/network-policy";
+import {
   createS3Connection,
   type S3Connection,
 } from "../apps/geolibre-desktop/src/lib/s3-connections";
@@ -27,6 +32,8 @@ import {
   revokeS3MediaObject,
   setS3AmbientCustomEndpointAllowed,
   type S3MediaInvokeFn,
+  executeS3SignedXmlRequest,
+  s3RequestUrl,
 } from "../apps/geolibre-desktop/src/lib/tauri-s3-media";
 
 const SAMPLE_HANDLE = "a".repeat(64);
@@ -684,5 +691,46 @@ describe("desktop S3 signer native protocol resolution and web fallback", () => 
       allowlistCalls.map((c) => c.cmd),
       ["s3_set_ambient_custom_endpoint_allowed", "s3_list_ambient_custom_endpoints"],
     );
+  });
+});
+
+describe("S3 native commands under the network policy", () => {
+  afterEach(() => resetNetworkPolicyForTests());
+
+  it("derives the endpoint the request reaches", () => {
+    assert.equal(s3RequestUrl({ region: "EU-WEST-1" }), "https://s3.eu-west-1.amazonaws.com/");
+    assert.equal(s3RequestUrl({}), "https://s3.us-east-1.amazonaws.com/");
+    assert.equal(s3RequestUrl({ endpoint: " http://minio.lan:9000 " }), "http://minio.lan:9000");
+  });
+
+  it("refuses to register or list under strict offline before invoking Rust", async () => {
+    setNetworkPolicy({ mode: "strict-offline", allowedOrigins: [], source: "deployment" });
+    let invoked = 0;
+    const invokeFn = (async () => {
+      invoked += 1;
+      return {} as never;
+    }) as never;
+    await assert.rejects(
+      registerS3MediaObject(
+        { bucket: "b", key: "k", pathStyle: false, requesterPays: false } as never,
+        { invokeFn },
+      ),
+      (error: unknown) => error instanceof NetworkBlockedError,
+    );
+    await assert.rejects(
+      executeS3SignedXmlRequest({ bucket: "b", region: "us-east-1" } as never, { invokeFn }),
+      (error: unknown) => error instanceof NetworkBlockedError,
+    );
+    assert.equal(invoked, 0);
+    // A listed endpoint is still reachable.
+    setNetworkPolicy({
+      mode: "strict-offline",
+      allowedOrigins: ["http://minio.lan:9000"],
+      source: "deployment",
+    });
+    await executeS3SignedXmlRequest({ bucket: "b", endpoint: "http://minio.lan:9000" } as never, {
+      invokeFn,
+    });
+    assert.equal(invoked, 1);
   });
 });

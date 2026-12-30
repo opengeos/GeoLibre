@@ -16,6 +16,7 @@ import {
   resetSqlDatabase,
   rowsFromResult,
 } from "./duckdb-vector-loader";
+import { assertNetworkAllowed } from "./network-policy";
 import {
   GDAL_AUTO_FID_COLUMN,
   caseInsensitiveKeyRenames,
@@ -468,6 +469,9 @@ async function registerRemoteSources(
   const readerByUrl = new Map<string, string>();
   for (const match of matches) {
     const url = match[2];
+    // DuckDB's worker fetches the registered URL itself, outside the page's
+    // policy wrappers: the network policy decides here.
+    assertNetworkAllowed(url, "fetch");
     if (validateRemoteUrl) validateRemoteUrl(url);
     if (!readerByUrl.has(url)) readerByUrl.set(url, match[1].toLowerCase());
   }

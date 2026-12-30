@@ -4,6 +4,11 @@ import {
   isNetcdfFileUrl,
   openRemoteNetcdfFile,
 } from "../apps/geolibre-desktop/src/lib/netcdf-remote-client";
+import {
+  NetworkBlockedError,
+  resetNetworkPolicyForTests,
+  setNetworkPolicy,
+} from "../apps/geolibre-desktop/src/lib/network-policy";
 import { setLocalizedErrorTranslator } from "../packages/plugins/src/localized-error";
 
 /**
@@ -440,5 +445,28 @@ describe("openRemoteNetcdfFile startup", () => {
       await assert.rejects(file.readGrid("reflectance"), /closed/);
       await assert.rejects(file.listAxes("reflectance"), /closed/);
     });
+  });
+});
+
+describe("openRemoteNetcdfFile under the network policy", () => {
+  it("refuses a remote URL in strict offline mode before any worker is created", async () => {
+    let constructed = 0;
+    class CountingWorker {
+      constructor() {
+        constructed += 1;
+      }
+    }
+    setNetworkPolicy({ mode: "strict-offline", allowedOrigins: [], source: "deployment" });
+    try {
+      await withWorkerStub(CountingWorker, async () => {
+        await assert.rejects(
+          openRemoteNetcdfFile("https://data.example.com/scene.nc"),
+          (error: unknown) => error instanceof NetworkBlockedError,
+        );
+      });
+      assert.equal(constructed, 0);
+    } finally {
+      resetNetworkPolicyForTests();
+    }
   });
 });

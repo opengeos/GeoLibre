@@ -15,6 +15,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { assertNetworkAllowed } from "./network-policy";
 import { usesLocalhostCustomSchemeOrigin, type NativeMediaPlatform } from "./local-media-url";
 import {
   isCustomNonAwsS3Endpoint,
@@ -236,10 +237,23 @@ export function buildS3MediaRegistrationRequest(
  * Register an S3/MinIO object in Rust and return its session-scoped
  * `geolibre-s3` protocol URL.
  */
+/**
+ * The HTTPS endpoint an S3 request will reach: the connection's own endpoint,
+ * or the regional AWS one. Used to ask the network policy before Rust signs
+ * and sends anything.
+ */
+export function s3RequestUrl(request: { endpoint?: string; region?: string }): string {
+  const endpoint = request.endpoint?.trim();
+  if (endpoint) return endpoint;
+  const region = request.region?.trim().toLowerCase() || "us-east-1";
+  return `https://s3.${region}.amazonaws.com/`;
+}
+
 export async function registerS3MediaObject(
   request: RegisterS3MediaObjectInput,
   options?: { platform?: NativeMediaPlatform; invokeFn?: S3MediaInvokeFn },
 ): Promise<RegisteredS3MediaObject> {
+  assertNetworkAllowed(s3RequestUrl(request), "native");
   const invokeFn = options?.invokeFn ?? invoke;
   const registered = await invokeFn<NativeRegisteredS3MediaObject>("register_s3_media_object", {
     request,
@@ -337,6 +351,7 @@ export async function executeS3SignedXmlRequest(
   request: S3SignedXmlRequestInput,
   options?: { invokeFn?: S3MediaInvokeFn },
 ): Promise<S3SignedXmlResponse> {
+  assertNetworkAllowed(s3RequestUrl(request), "native");
   const invokeFn = options?.invokeFn ?? invoke;
   return invokeFn<S3SignedXmlResponse>("s3_signed_xml_request", { request });
 }

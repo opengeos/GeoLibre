@@ -119,6 +119,29 @@ const LOCAL_SCHEMES: ReadonlySet<string> = new Set([
   "file:",
 ]);
 
+/**
+ * Schemes whose handler opens a socket from the desktop process or from a
+ * worker: the app's signed S3 protocol and the cloud object stores DuckDB and
+ * the Iceberg loader read through httpfs. They are judged like a remote URL
+ * whose host is unknown here: refused in strict offline mode, left to the
+ * native layer's own checks otherwise.
+ */
+const NETWORK_SCHEMES: ReadonlySet<string> = new Set([
+  "geolibre-s3:",
+  "s3:",
+  "s3a:",
+  "gs:",
+  "gcs:",
+  "az:",
+  "azure:",
+  "abfss:",
+  "r2:",
+  "hf:",
+]);
+
+/** The `http://<scheme>.localhost` form (Windows, Android) of a network protocol above. */
+const NETWORK_PSEUDO_LOCAL_HOSTS: ReadonlySet<string> = new Set(["geolibre-s3.localhost"]);
+
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 /** The IPv4 loopback block beyond 127.0.0.1 (`127.x.y.z`). */
@@ -155,6 +178,12 @@ export function isRequestAllowed(
     return true;
   }
   if (LOCAL_SCHEMES.has(parsed.protocol)) return true;
+  if (
+    NETWORK_SCHEMES.has(parsed.protocol) ||
+    NETWORK_PSEUDO_LOCAL_HOSTS.has(parsed.hostname.toLowerCase())
+  ) {
+    return policy.mode !== "strict-offline";
+  }
   if (
     parsed.protocol === "http:" ||
     parsed.protocol === "https:" ||

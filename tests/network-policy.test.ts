@@ -644,3 +644,31 @@ describe("network policy: institutional mode", () => {
     assert.equal(decide("http://192.168.1.10/x.png"), undefined);
   });
 });
+
+describe("network policy: protocols that open sockets elsewhere", () => {
+  const STRICT = { mode: "strict-offline", allowedOrigins: [], source: "deployment" } as const;
+  const INSTITUTIONAL = {
+    mode: "institutional",
+    allowedOrigins: [],
+    source: "deployment",
+  } as const;
+  const PAGE_URL = "https://app.example.org/";
+
+  it("refuses the signed S3 protocol and cloud object stores in strict offline mode only", () => {
+    for (const url of [
+      "geolibre-s3://localhost/object/abc/scene.tif",
+      "http://geolibre-s3.localhost/object/abc/scene.tif",
+      "s3://bucket/path/data.parquet",
+      "gs://bucket/data.parquet",
+      "az://container/data.parquet",
+      "abfss://container@account.dfs.core.windows.net/x",
+    ]) {
+      assert.equal(isRequestAllowed(url, STRICT as never, PAGE_URL), false, url);
+      assert.equal(isRequestAllowed(url, INSTITUTIONAL as never, PAGE_URL), true, url);
+      assert.equal(isRequestAllowed(url, DEFAULT_NETWORK_POLICY, PAGE_URL), true, url);
+    }
+    // The app's other local protocols are still local.
+    assert.equal(isRequestAllowed("local-pmtiles://localhost/x", STRICT as never, PAGE_URL), true);
+    assert.equal(isRequestAllowed("http://mbtiles.localhost/x", STRICT as never, PAGE_URL), true);
+  });
+});

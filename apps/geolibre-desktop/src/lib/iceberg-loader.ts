@@ -23,6 +23,7 @@ import {
   quoteIdentifier,
   quoteSqlString,
 } from "./duckdb-geometry";
+import { assertNetworkAllowed } from "./network-policy";
 import {
   acquireSqlDatabase,
   ensureIcebergExtension,
@@ -125,6 +126,9 @@ async function withIcebergConnection<T>(
       });
       await ensureIcebergExtension(db, active);
       if (config.mode === "catalog") {
+        // The iceberg extension reads the catalog and its data files from the
+        // DuckDB worker, outside the page's policy wrappers.
+        assertNetworkAllowed(config.location, "fetch");
         await active.query(buildIcebergAttachSql(config));
         attached = true;
       }

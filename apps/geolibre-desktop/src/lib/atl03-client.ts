@@ -6,6 +6,7 @@ import {
 } from "@geolibre/plugins/atl03";
 import type { Atl03Source, Atl03WorkerResponse } from "../workers/atl03.worker";
 import { h5wasmChunkUrl } from "./h5wasm-chunk-url";
+import { assertNetworkAllowed } from "./network-policy";
 
 /** An ATL03 granule opened lazily in one or more workers. */
 export interface Atl03Granule {
@@ -155,6 +156,9 @@ export function splitBeams(beams: string[], parts: number): string[][] {
  * @throws If the worker cannot open it as ATL03.
  */
 export async function openAtl03Granule(source: Atl03Source): Promise<Atl03Granule> {
+  // Remote granules are read inside the workers (range requests the page's
+  // policy wrappers never see), so the URL is judged before any worker starts.
+  if (source.kind === "url") assertNetworkAllowed(source.url, "fetch");
   const primary = await spawnReader(source);
   const helpers: Promise<ReaderWorker>[] = [];
   let closed = false;

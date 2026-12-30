@@ -9,6 +9,7 @@ import type {
 import { LocalizedError } from "@geolibre/plugins/localized-error";
 import type { NetcdfWorkerResponse } from "../workers/netcdf-remote.worker";
 import { h5wasmChunkUrl } from "./h5wasm-chunk-url";
+import { assertNetworkAllowed } from "./network-policy";
 
 /**
  * A remote NetCDF/HDF file read over HTTP through a worker: by range request,
@@ -94,6 +95,9 @@ export async function openRemoteNetcdfFile(
   }: { signal?: AbortSignal; onProgress?: (received: number, total: number | null) => void } = {},
 ): Promise<RemoteNetcdfFile> {
   signal?.throwIfAborted();
+  // The worker reads the file itself (synchronous XMLHttpRequest), outside the
+  // page's policy wrappers, so the URL is judged here before it is spawned.
+  assertNetworkAllowed(url, "fetch");
   const worker = new Worker(new URL("../workers/netcdf-remote.worker.ts", import.meta.url), {
     type: "module",
   });
