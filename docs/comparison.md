@@ -299,7 +299,7 @@ here.
 
 <!--
   Entries go here, one line each, alphabetical by tool name:
-  - [<Tool> vs GeoLibre](<https URL>), maintained by <the project or author>
+  `- [<Tool> vs GeoLibre](<https URL>), maintained by <the project or author>`
 -->
 
 - [Maptitude vs GeoLibre](https://www.caliper.com/maptitude/solutions/maptitude-vs-geolibre.htm), maintained by Caliper Corporation
