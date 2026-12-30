@@ -8,6 +8,7 @@
 
 import {
   computeLayoutSnapGuides,
+  PRINT_LAYOUT_TOKEN_PATTERN,
   resolvePrintLayoutTokens,
   type LayoutItemBox,
   type LayoutSnapGuide,
@@ -44,10 +45,14 @@ const MAP_DEPENDENT_ELEMENTS: ReadonlySet<LayoutElementId> = new Set([
 
 /**
  * Single-pass matcher covering both `{{...}}` dynamic tokens and legacy `{atlas.*}` tokens.
- * `{{@attr.FIELD}}` takes the same field names as `{atlas.attr:FIELD}`.
+ * `{{@attr.FIELD}}` matches the same field names as `{atlas.attr:FIELD}`.
  */
-const COMBINED_TOKEN_RE =
-  /\{\{@?(?:attr\.[^{}]+|[a-zA-Z0-9_.-]+)\}\}|\{atlas\.(?:name|pagenumber|total|attr:[^{}]+)\}/g;
+const COMBINED_TOKEN_RE = new RegExp(
+  `${PRINT_LAYOUT_TOKEN_PATTERN}|${String.raw`\{atlas\.(?:name|pagenumber|total|attr:[^{}]+)\}`}`,
+  "g",
+);
+
+const DYNAMIC_TOKEN_RE = new RegExp(PRINT_LAYOUT_TOKEN_PATTERN, "g");
 
 /**
  * Derive a WGS84 `[west, south, east, north]` bounding box from the active
@@ -232,7 +237,7 @@ export function resolveLayoutOptionTokensForPage(
 /** Remove dynamic `{{@...}}` / `{{...}}` tokens when deriving a combined atlas filename. */
 export function stripDynamicLayoutTokens(text: string): string {
   return text
-    .replace(/\{\{@?(?:attr\.[^{}]+|[a-zA-Z0-9_.-]+)\}\}/g, "")
+    .replace(DYNAMIC_TOKEN_RE, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }

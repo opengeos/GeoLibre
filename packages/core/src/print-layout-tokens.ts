@@ -67,8 +67,13 @@ export const PRINT_LAYOUT_DYNAMIC_TOKENS: readonly PrintLayoutTokenDescriptor[] 
   { token: "{{@atlas_totalpages}}", id: "atlas_totalpages", atlasOnly: true },
 ];
 
-/** Dynamic tokens. Attribute field names may hold any characters except braces. */
-const TOKEN_RE = /\{\{@?(attr\.[^{}]+|[a-zA-Z0-9_.-]+)\}\}/g;
+/**
+ * Regex source for one dynamic token, with the token name in the first group.
+ * Attribute field names may hold any characters except braces.
+ */
+export const PRINT_LAYOUT_TOKEN_PATTERN = String.raw`\{\{@?(attr\.[^{}]+|[a-zA-Z0-9_.-]+)\}\}`;
+
+const TOKEN_RE = new RegExp(PRINT_LAYOUT_TOKEN_PATTERN, "g");
 
 /**
  * Resolve Print Layout dynamic text expressions of the form `{{@token_name}}`
