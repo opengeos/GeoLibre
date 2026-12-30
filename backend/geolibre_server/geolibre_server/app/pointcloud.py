@@ -44,6 +44,7 @@ from .runtime import (
     can_bootstrap_uv,
     ensure_runtime_packages,
     probe_python_import,
+    redact_log_message,
     resolve_configured_python,
 )
 
@@ -203,7 +204,7 @@ def pointcloud_status():
             "message": "Point cloud runtime (laspy + lazrs) is not installed.",
         }
     except RuntimeBootstrapError as exc:
-        logger.warning("Point cloud runtime unavailable: %s", exc)
+        logger.warning("Point cloud runtime unavailable: %s", redact_log_message(exc))
         return {
             "available": False,
             "installed": False,
@@ -232,7 +233,11 @@ def pointcloud_apply_labels(request: ApplyLabelsRequest):
     try:
         _ensure_pointcloud_runtime()
     except RuntimeBootstrapError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("Point cloud runtime unavailable: %s", redact_log_message(exc))
+        raise HTTPException(
+            status_code=503,
+            detail="Point cloud runtime is unavailable. Check the sidecar logs.",
+        ) from exc
     # Labels can run to megabytes, past the per-argument limit of a command
     # line, so the job reads them from a private temporary file.
     payload_dir = _payload_dir()

@@ -49,6 +49,7 @@ from .runtime import (
     RuntimeBootstrapError,
     ensure_runtime_packages,
     probe_python_import,
+    redact_log_message,
 )
 
 router = APIRouter(prefix="/obia", tags=["obia"])
@@ -271,7 +272,11 @@ def _start(tool_id: str, script: str, params: dict, uses: str | None = None):
     try:
         _ensure_obia_runtime()
     except RuntimeBootstrapError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        logger.warning("OBIA runtime unavailable: %s", redact_log_message(exc))
+        raise HTTPException(
+            status_code=503,
+            detail="Native OBIA runtime is unavailable. Check the sidecar logs.",
+        ) from exc
     out_dir = _new_job_dir(protect=uses)
     try:
         job = _start_job(
@@ -318,7 +323,7 @@ def _start_install() -> None:
             _ensure_obia_runtime()
             _INSTALL_ERROR = None
         except Exception as exc:  # noqa: BLE001 - reported through /status
-            logger.warning("OBIA runtime install failed: %s", exc)
+            logger.warning("OBIA runtime install failed: %s", redact_log_message(exc))
             _INSTALL_ERROR = "Native OBIA runtime is unavailable. Check the sidecar logs."
             _INSTALL_FAILED_AT = time.time()
 
@@ -346,7 +351,7 @@ def obia_status():
                 "max_pixels": NATIVE_MAX_PIXELS,
             }
     except RuntimeBootstrapError as exc:
-        logger.warning("OBIA runtime unavailable: %s", exc)
+        logger.warning("OBIA runtime unavailable: %s", redact_log_message(exc))
         return {
             "available": False,
             "message": "Native OBIA runtime is unavailable. Check the sidecar logs.",

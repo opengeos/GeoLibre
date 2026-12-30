@@ -374,3 +374,146 @@ def test_mfa_invalid_totp_skips_backup_code_scrypt(
             assert calls == 0
     finally:
         app.state.engine.dispose()
+
+
+def test_oidc_fetch_json_enforces_identity_header_bounded_gzip_and_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gzip
+    import ipaddress
+    import socket
+    import threading
+    import time
+    import zlib
+
+    import httpx
+    from geolibre_server_api import egress, oidc
+
+    # 1. Sends Accept-Encoding: identity while preserving caller headers without mutating them.
+    seen_headers: list[httpx.Headers] = []
+
+    class _ChunkedStream(httpx.SyncByteStream):
+        def __init__(self, data: bytes, chunk_size: int = 1024) -> None:
+            self._data = data
+            self._chunk_size = chunk_size
+
+        def __iter__(self):
+            for offset in range(0, len(self._data), self._chunk_size):
+                yield self._data[offset : offset + self._chunk_size]
+
+    def _raw_deflate(data: bytes) -> bytes:
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        return compressor.compress(data) + compressor.flush()
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(request.headers)
+        if request.url.path == "/plain":
+            return httpx.Response(200, stream=_ChunkedStream(b'{"ok": true}'))
+        if request.url.path == "/gzip-ok":
+            payload = gzip.compress(b'{"compressed": true}')
+            return httpx.Response(
+                200, stream=_ChunkedStream(payload), headers={"Content-Encoding": "gzip"}
+            )
+        if request.url.path == "/deflate-zlib-ok":
+            payload = zlib.compress(b'{"deflate": "zlib"}')
+            return httpx.Response(
+                200,
+                stream=_ChunkedStream(payload, chunk_size=1),
+                headers={"Content-Encoding": "deflate"},
+            )
+        if request.url.path == "/deflate-raw-ok":
+            payload = _raw_deflate(b'{"deflate": "raw"}')
+            return httpx.Response(
+                200,
+                stream=_ChunkedStream(payload, chunk_size=1),
+                headers={"Content-Encoding": "deflate"},
+            )
+        if request.url.path == "/deflate-raw-bomb":
+            bomb = _raw_deflate(b'{"a":"' + (b"0" * (oidc.MAX_BODY + 65_536)) + b'"}')
+            assert len(bomb) < oidc.MAX_BODY
+            return httpx.Response(
+                200, stream=_ChunkedStream(bomb), headers={"Content-Encoding": "deflate"}
+            )
+        if request.url.path == "/gzip-bomb":
+            # 2 MiB of zeros compresses to ~2 KiB, well under MAX_BODY raw, > MAX_BODY decoded.
+            bomb = gzip.compress(b'{"a":"' + (b"0" * (oidc.MAX_BODY + 65_536)) + b'"}')
+            assert len(bomb) < oidc.MAX_BODY
+            return httpx.Response(
+                200, stream=_ChunkedStream(bomb), headers={"Content-Encoding": "gzip"}
+            )
+        if request.url.path == "/brotli":
+            return httpx.Response(
+                200, stream=_ChunkedStream(b"{}"), headers={"Content-Encoding": "br"}
+            )
+        return httpx.Response(404)
+
+    caller_headers = {"Accept": "application/json"}
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        assert oidc.fetch_json(
+            client, "GET", "https://idp.example/plain", headers=caller_headers
+        ) == {"ok": True}
+        assert caller_headers == {"Accept": "application/json"}
+        assert seen_headers[-1]["accept"] == "application/json"
+        assert seen_headers[-1]["accept-encoding"] == "identity"
+
+        assert oidc.fetch_json(client, "GET", "https://idp.example/gzip-ok") == {"compressed": True}
+        assert oidc.fetch_json(client, "GET", "https://idp.example/deflate-zlib-ok") == {
+            "deflate": "zlib"
+        }
+        assert oidc.fetch_json(client, "GET", "https://idp.example/deflate-raw-ok") == {
+            "deflate": "raw"
+        }
+
+        # Gzip and raw-DEFLATE bombs must fail with "response too large" via iter_raw().
+        def _forbid_iter_bytes(self, *args, **kwargs):
+            raise AssertionError("fetch_json must use iter_raw(), not iter_bytes()")
+
+        monkeypatch.setattr(httpx.Response, "iter_bytes", _forbid_iter_bytes)
+        with pytest.raises(oidc.OidcError, match="response too large"):
+            oidc.fetch_json(client, "GET", "https://idp.example/gzip-bomb")
+        with pytest.raises(oidc.OidcError, match="response too large"):
+            oidc.fetch_json(client, "GET", "https://idp.example/deflate-raw-bomb")
+        with pytest.raises(oidc.OidcError, match="unsupported content encoding"):
+            oidc.fetch_json(client, "GET", "https://idp.example/brotli")
+
+    # 2. Wraps http.stream(...) in egress.outbound_deadline so trickling headers abort on time.
+    stop_event = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def _trickle_headers():
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(2.0)
+            try:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                stop_event.wait(0.12)
+                conn.sendall(b"X-Slow: 1\r\n")
+            except OSError:
+                return
+            stop_event.wait(3.0)
+
+    thread = threading.Thread(target=_trickle_headers, daemon=True)
+    thread.start()
+    ssl_context = httpx.create_ssl_context(trust_env=False)
+    transport = egress.GuardedTransport(ssl_context, (ipaddress.ip_network("127.0.0.0/8"),))
+    monkeypatch.setattr(oidc, "FETCH_DEADLINE_SECONDS", 0.35)
+    try:
+        with httpx.Client(transport=transport, timeout=5.0, trust_env=False) as client:
+            started = time.monotonic()
+            with pytest.raises(oidc.OidcError, match="timeout"):
+                oidc.fetch_json(client, "GET", f"http://127.0.0.1:{port}/")
+            elapsed = time.monotonic() - started
+            assert elapsed < 1.5, elapsed
+    finally:
+        stop_event.set()
+        listener.close()
+        thread.join(timeout=2.0)
+        transport.close()

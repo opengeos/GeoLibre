@@ -3,16 +3,15 @@
 
 def main() -> None:
     import json
-    import re
     import sys
 
     import rasterio
-    from rasterio.crs import CRS
     from rasterio.mask import mask as rio_mask
     from rasterio.warp import transform_geom
 
     from geolibre_server.workers.color_table import read_color_table, write_color_table
     from geolibre_server.workers.empty_cells import keep_alpha_band
+    from geolibre_server.workers.geojson_crs import parse_geojson_crs
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -35,27 +34,7 @@ def main() -> None:
 
     # Resolve the mask CRS: an explicit GeoJSON ``crs`` member if present, else the
     # GeoJSON default of WGS84 (EPSG:4326).
-    mask_crs = CRS.from_epsg(4326)
-    crs_member = gj.get("crs")
-    if isinstance(crs_member, dict):
-        name = crs_member.get("properties", {}).get("name", "")
-        digits = re.search(r"(\d+)$", str(name))
-        if digits:
-            try:
-                mask_crs = CRS.from_epsg(int(digits.group(1)))
-            except Exception as exc:
-                print(
-                    f"Warning: could not parse mask CRS '{name}' "
-                    f"({exc}); assuming WGS84 (EPSG:4326)",
-                    file=sys.stderr,
-                )
-        elif name:
-            # Consistent with the zones/interpolate sections: warn on a non-empty
-            # name we could not interpret, stay silent for an absent/blank field.
-            print(
-                f"Warning: could not parse mask CRS '{name}'; assuming WGS84 (EPSG:4326)",
-                file=sys.stderr,
-            )
+    mask_crs = parse_geojson_crs(gj, label="mask CRS")
 
     with rasterio.open(input_path) as src:
         if src.crs is None:

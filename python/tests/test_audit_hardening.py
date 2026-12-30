@@ -960,3 +960,326 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
 
     remove_layer(project, "all")
     assert project["interaction"]["identify"] is None
+
+
+def test_redact_credentials_covers_descriptive_links_overview_map_and_svg_styles() -> None:
+    from geolibre.project.credentials import redact_credentials, redact_layer
+
+    layer = {
+        "id": "l1",
+        "name": "Sites",
+        "type": "geojson",
+        "descriptiveMetadata": {
+            "title": "Sites",
+            "links": [
+                {
+                    "label": "Docs",
+                    "href": "https://user:linkpass@docs.example.com/spec?token=linktok&v=1",
+                }
+            ],
+        },
+        "style": {
+            "markerShape": "custom",
+            "markerSvg": "https://user:markpass@cdn.example.com/pin.svg?apiKey=markkey",
+            "fillPattern": "svg",
+            "fillPatternSvg": (
+                '<svg xmlns="http://www.w3.org/2000/svg">'
+                '<image href="https://user:patpass@cdn.example.com/p.png?sig=patsig"/>'
+                "</svg>"
+            ),
+        },
+    }
+    project = {
+        "version": 1,
+        "overviewMap": {
+            "visible": True,
+            "basemapStyleUrl": "https://user:ovpass@tiles.example.com/style.json?access_token=ovtok",
+            "layerIds": ["l1"],
+        },
+        "layers": [layer],
+        "styles": {
+            "l1": {
+                "markerSvg": "https://user:stpass@cdn.example.com/s.svg?token=sttok",
+            }
+        },
+        "styleLibrary": [
+            {
+                "id": "sl1",
+                "name": "Custom",
+                "kind": "symbol",
+                "tags": [],
+                "updatedAt": "",
+                "style": {
+                    "markerSvg": "https://user:libmpass@cdn.example.com/m.svg?api_key=libmkey",
+                    "fillPatternSvg": (
+                        '<svg xmlns="http://www.w3.org/2000/svg">'
+                        '<image href="https://user:libppass@cdn.example.com/f.png?token=libptok"/>'
+                        "</svg>"
+                    ),
+                },
+            }
+        ],
+    }
+
+    safe_layer = redact_layer(layer)
+    assert (
+        safe_layer["descriptiveMetadata"]["links"][0]["href"] == "https://docs.example.com/spec?v=1"
+    )
+    assert safe_layer["style"]["markerSvg"] == "https://cdn.example.com/pin.svg"
+    assert "patpass" not in safe_layer["style"]["fillPatternSvg"]
+    assert "patsig" not in safe_layer["style"]["fillPatternSvg"]
+    assert "http://www.w3.org/2000/svg" in safe_layer["style"]["fillPatternSvg"]
+
+    safe = redact_credentials(project)
+    dumped = json.dumps(safe)
+    for secret in (
+        "linkpass",
+        "linktok",
+        "markpass",
+        "markkey",
+        "patpass",
+        "patsig",
+        "ovpass",
+        "ovtok",
+        "stpass",
+        "sttok",
+        "libmpass",
+        "libmkey",
+        "libppass",
+        "libptok",
+    ):
+        assert secret not in dumped, f"secret leaked: {secret}"
+    assert safe["overviewMap"]["basemapStyleUrl"] == "https://tiles.example.com/style.json"
+    assert safe["styleLibrary"][0]["style"]["markerSvg"] == "https://cdn.example.com/m.svg"
+
+    # Inline SVG XML entities (&amp;, &#38;, &#x26;) must be decoded before redaction
+    # in both parameter orders, and data: SVG URLs with literal '?' text must stay intact.
+    from urllib.parse import quote
+
+    literal_q_svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>?token=legend</text></svg>'
+    data_url_literal_q = "data:image/svg+xml;utf8," + quote(literal_q_svg, safe="?=")
+    data_url_secret = "data:image/svg+xml;utf8," + quote(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:dpass@cdn.example.com/i.png?size=20&amp;token=dtok"/>'
+        "<text>?token=legend</text></svg>",
+        safe="?=",
+    )
+    svg_project = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-1",
+                "name": "Entities",
+                "type": "geojson",
+                "style": {
+                    "markerSvg": (
+                        '<svg xmlns="http://www.w3.org/2000/svg">'
+                        '<image href="https://h.example/a.png?token=priv1&amp;size=20"/>'
+                        '<image href="https://h.example/b.png?size=20&amp;token=priv2"/>'
+                        '<image href="https://h.example/c.png?a=1&#38;token=priv3&#x26;b=2"/>'
+                        "</svg>"
+                    ),
+                    "fillPatternSvg": data_url_literal_q,
+                },
+            },
+            {
+                "id": "svg-2",
+                "name": "DataUrlSecret",
+                "type": "geojson",
+                "style": {"markerSvg": data_url_secret},
+            },
+        ],
+    }
+    svg_safe = redact_credentials(svg_project)
+    marker_out = svg_safe["layers"][0]["style"]["markerSvg"]
+    assert "priv1" not in marker_out
+    assert "priv2" not in marker_out
+    assert "priv3" not in marker_out
+    assert 'href="https://h.example/a.png?size=20"' in marker_out
+    assert 'href="https://h.example/b.png?size=20"' in marker_out
+    assert 'href="https://h.example/c.png?a=1&amp;b=2"' in marker_out
+    # Data URL with non-credential '?token=legend' text stays untouched and valid.
+    assert svg_safe["layers"][0]["style"]["fillPatternSvg"] == data_url_literal_q
+    # Data URL carrying a credentialed embedded URL scrubs the credential and escapes '?'.
+    data_out = svg_safe["layers"][1]["style"]["markerSvg"]
+    assert "dpass" not in data_out
+    assert "dtok" not in data_out
+    assert "%3Fsize=20" in data_out
+    assert "%3Ftoken=legend" in data_out
+
+    # Percent-encoded base64 SVG data URL is decoded before redaction.
+    import base64
+
+    b64_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:b64pass@cdn.example.com/x.png?token=b64tok&amp;size=10"/></svg>'
+    )
+    encoded_b64 = quote(base64.b64encode(b64_svg.encode("utf-8")).decode("ascii"), safe="")
+    b64_proj = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-b64",
+                "name": "B64",
+                "type": "geojson",
+                "style": {"markerSvg": f"data:image/svg+xml;base64,{encoded_b64}"},
+            }
+        ],
+    }
+    b64_safe = redact_credentials(b64_proj)
+    b64_out = b64_safe["layers"][0]["style"]["markerSvg"]
+    decoded_out = base64.b64decode(b64_out.split(",", 1)[1]).decode("utf-8")
+    assert "b64pass" not in decoded_out
+    assert "b64tok" not in decoded_out
+    assert 'href="https://cdn.example.com/x.png?size=10"' in decoded_out
+
+    # Nested SVG data URL inside inline SVG and UTF-16 base64 SVG are both redacted;
+    # undecodable base64 SVG fails closed.
+    nested_inner = quote(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://h.example/a?token=nestedtok&amp;size=5"/></svg>',
+        safe="",
+    )
+    nested_outer = (
+        f'<svg xmlns="http://www.w3.org/2000/svg">'
+        f'<image href="data:image/svg+xml;utf8,{nested_inner}"/></svg>'
+    )
+    utf16_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<image href="https://u:u16pass@h.example/b?token=u16tok"/></svg>'
+    ).encode("utf-16")
+    utf16_data_url = "data:image/svg+xml;base64," + base64.b64encode(utf16_svg).decode("ascii")
+    corrupt_data_url = "data:image/svg+xml;base64," + base64.b64encode(b"\xff\xfe\x00").decode(
+        "ascii"
+    )
+    nested_proj = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "svg-nested",
+                "name": "Nested",
+                "type": "geojson",
+                "style": {
+                    "markerSvg": nested_outer,
+                    "fillPatternSvg": utf16_data_url,
+                },
+            },
+            {
+                "id": "svg-corrupt",
+                "name": "Corrupt",
+                "type": "geojson",
+                "style": {"markerSvg": corrupt_data_url},
+            },
+        ],
+    }
+    nested_safe = redact_credentials(nested_proj)
+    assert "nestedtok" not in nested_safe["layers"][0]["style"]["markerSvg"]
+    assert "%3Fsize=5" in nested_safe["layers"][0]["style"]["markerSvg"]
+    utf16_out = nested_safe["layers"][0]["style"]["fillPatternSvg"]
+    utf16_decoded = base64.b64decode(utf16_out.split(",", 1)[1]).decode("utf-16")
+    assert "u16pass" not in utf16_decoded
+    assert "u16tok" not in utf16_decoded
+    assert 'href="https://h.example/b"' in utf16_decoded
+    assert nested_safe["layers"][1]["style"]["markerSvg"] == ""
+
+
+def test_remove_layer_scrubs_overview_map_joins_and_attribute_form_value_relations() -> None:
+    from geolibre.authoring import remove_layer
+
+    shared_geojson = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "code": "A1",
+                    "a_name": "Alpha",
+                    "c_name": "Charlie",
+                },
+                "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+            }
+        ],
+    }
+    project = {
+        "version": 1,
+        "overviewMap": {
+            "visible": True,
+            "datasetMode": "custom",
+            "layerIds": ["lookup-a", "parcels", "lookup-c"],
+        },
+        "layers": [
+            {"id": "lookup-a", "name": "Lookup A", "type": "geojson"},
+            {"id": "lookup-c", "name": "Lookup C", "type": "geojson"},
+            {
+                "id": "snapshot",
+                "name": "Snapshot",
+                "type": "geojson",
+                "geojson": shared_geojson,
+            },
+            {
+                "id": "parcels",
+                "name": "Parcels",
+                "type": "geojson",
+                "geojson": shared_geojson,
+                "joins": [
+                    {
+                        "id": "j-a",
+                        "joinLayerId": "lookup-a",
+                        "targetField": "code",
+                        "joinField": "id",
+                        "addedFields": ["a_name"],
+                    },
+                    {
+                        "id": "j-c",
+                        "joinLayerId": "lookup-c",
+                        "targetField": "code",
+                        "joinField": "id",
+                        "addedFields": ["c_name"],
+                    },
+                ],
+                "attributeForm": {
+                    "fields": [
+                        {
+                            "field": "code",
+                            "widget": "valueMap",
+                            "valueMap": [{"value": "A1", "label": "Alpha"}],
+                            "valueRelation": {"layerId": "lookup-a", "keyField": "id"},
+                        },
+                        {
+                            "field": "cat",
+                            "widget": "valueMap",
+                            "valueRelation": {"layerId": "lookup-c", "keyField": "id"},
+                        },
+                    ]
+                },
+            },
+        ],
+    }
+
+    remove_layer(project, "lookup-a")
+
+    assert project["overviewMap"]["layerIds"] == ["parcels", "lookup-c"]
+    parcels = next(layer for layer in project["layers"] if layer["id"] == "parcels")
+    assert [j["id"] for j in parcels["joins"]] == ["j-c"]
+    props = parcels["geojson"]["features"][0]["properties"]
+    assert "a_name" not in props
+    assert props == {"code": "A1", "c_name": "Charlie"}
+    assert "valueRelation" not in parcels["attributeForm"]["fields"][0]
+    assert parcels["attributeForm"]["fields"][0]["valueMap"] == [{"value": "A1", "label": "Alpha"}]
+    assert parcels["attributeForm"]["fields"][1]["valueRelation"] == {
+        "layerId": "lookup-c",
+        "keyField": "id",
+    }
+
+    remove_layer(project, "lookup-c")
+    assert project["overviewMap"]["layerIds"] == ["parcels"]
+    assert "joins" not in parcels
+    assert "c_name" not in parcels["geojson"]["features"][0]["properties"]
+    assert "valueRelation" not in parcels["attributeForm"]["fields"][1]
+    # Unjoined layer sharing the original GeoJSON object must not be mutated.
+    snapshot = next(layer for layer in project["layers"] if layer["id"] == "snapshot")
+    assert snapshot["geojson"]["features"][0]["properties"] == {
+        "code": "A1",
+        "a_name": "Alpha",
+        "c_name": "Charlie",
+    }

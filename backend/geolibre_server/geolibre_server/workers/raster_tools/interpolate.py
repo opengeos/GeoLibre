@@ -4,13 +4,13 @@
 def main() -> None:
     import json
     import math
-    import re
     import sys
 
     import numpy as np
     import rasterio
-    from rasterio.crs import CRS
     from rasterio.transform import from_origin
+
+    from geolibre_server.workers.geojson_crs import parse_geojson_crs
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -59,20 +59,22 @@ def main() -> None:
             skipped += 1
             continue
         coords = geom.get("coordinates") or []
-        if len(coords) < 2:
+        if not isinstance(coords, (list, tuple)) or len(coords) < 2:
             skipped += 1
             continue
         val = ((feat or {}).get("properties") or {}).get(field)
         try:
+            x = float(coords[0])
+            y = float(coords[1])
             z = float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             skipped += 1
             continue
-        if not np.isfinite(z):
+        if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
             skipped += 1
             continue
-        xs.append(float(coords[0]))
-        ys.append(float(coords[1]))
+        xs.append(x)
+        ys.append(y)
         zs.append(z)
 
     if len(zs) < 3:
@@ -93,29 +95,7 @@ def main() -> None:
     pz = np.asarray(zs, dtype="float64")
 
     # --- Resolve CRS (explicit GeoJSON member, else WGS84 default) --------------
-    epsg = 4326
-    crs_member = gj.get("crs")
-    if isinstance(crs_member, dict):
-        name = crs_member.get("properties", {}).get("name", "")
-        digits = re.search(r"(\d+)$", str(name))
-        if digits:
-            # digits matches ``(\d+)$``, so int() can never raise here.
-            epsg = int(digits.group(1))
-        elif name:
-            # Consistent with the mask/zones sections: warn on a non-empty name we
-            # could not interpret, stay silent for an absent/blank field.
-            print(
-                f"Warning: could not parse CRS '{name}'; assuming WGS84 (EPSG:4326)",
-                file=sys.stderr,
-            )
-    try:
-        crs = CRS.from_epsg(epsg)
-    except Exception as exc:
-        print(
-            f"Warning: could not use EPSG:{epsg} ({exc}); assuming WGS84 (EPSG:4326)",
-            file=sys.stderr,
-        )
-        crs = CRS.from_epsg(4326)
+    crs = parse_geojson_crs(gj, label="CRS", epsg_warning_style="use")
 
     # --- Build the output grid from the points' extent -------------------------
     minx, maxx = float(px.min()), float(px.max())

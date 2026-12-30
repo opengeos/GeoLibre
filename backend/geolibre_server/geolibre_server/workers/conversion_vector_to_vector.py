@@ -3,6 +3,65 @@
 from geolibre_server.workers.conversion_helpers import shapefile_field_warnings
 
 
+def _move_shapefile_sidecars(produced: list[str], out_dir: str, stem: str) -> None:
+    """Move staged shapefile sidecars into *out_dir* without following symlinks."""
+    import errno
+    import os
+    import shutil
+    import tempfile
+
+    out_dir_abs = os.path.abspath(out_dir or ".")
+    out_dir_real = os.path.realpath(out_dir_abs)
+    moves: list[tuple[str, str]] = []
+    for sidecar in produced:
+        ext = os.path.splitext(sidecar)[1]
+        if not ext or os.path.sep in ext or (os.path.altsep and os.path.altsep in ext):
+            raise SystemExit(f"Invalid shapefile sidecar extension: {ext!r}")
+        dst = os.path.join(out_dir_abs, stem + ext)
+        if os.path.islink(dst):
+            raise SystemExit(
+                f"Refusing to overwrite symlink shapefile sidecar: {os.path.basename(dst)}"
+            )
+        dst_real = os.path.realpath(dst)
+        if (
+            os.path.commonpath([out_dir_real, dst_real]) != out_dir_real
+            or os.path.dirname(dst_real) != out_dir_real
+        ):
+            raise SystemExit(
+                "Refusing to write shapefile sidecar outside output directory: "
+                f"{os.path.basename(dst)}"
+            )
+        moves.append((sidecar, dst))
+
+    for sidecar, dst in moves:
+        if os.path.islink(dst):
+            raise SystemExit(
+                f"Refusing to overwrite symlink shapefile sidecar: {os.path.basename(dst)}"
+            )
+        try:
+            os.replace(sidecar, dst)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            # Defense-in-depth fallback when staging and output are on different filesystems
+            # (e.g. if out_dir did not exist yet when mkdtemp ran): copy to a temp file in
+            # out_dir first so the final replacement stays atomic and never follows symlinks.
+            fd, staged = tempfile.mkstemp(prefix=".geolibre-sidecar-", dir=out_dir_abs)
+            try:
+                os.close(fd)
+                shutil.copy2(sidecar, staged)
+                if os.path.islink(dst):
+                    raise SystemExit(
+                        f"Refusing to overwrite symlink shapefile sidecar: {os.path.basename(dst)}"
+                    )
+                os.replace(staged, dst)
+                os.unlink(sidecar)
+            except BaseException:
+                if os.path.exists(staged):
+                    os.unlink(staged)
+                raise
+
+
 def main() -> None:
     import glob
     import json
@@ -203,9 +262,13 @@ def main() -> None:
         # The Shapefile driver writes a .shp plus .shx/.dbf/.prj/.cpg sidecars. Write
         # the whole set into a temp directory first so a mid-write failure leaves
         # nothing behind in the user's directory (the outer cleanup only unlinks
-        # output_path, not the sidecars). On success the bundle is zipped into
-        # output_path (.zip) or moved next to it (.shp).
-        tmp_dir = tempfile.mkdtemp(prefix="geolibre-shapefile-")
+        # output_path, not the sidecars). Stage inside out_dir for bare .shp outputs
+        # so moving sidecars stays on the same filesystem and uses atomic os.replace;
+        # normal exits clean it in finally (a hard kill can leave a hidden dir, which
+        # is not swept automatically to avoid racing concurrent conversions).
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        stage_dir = out_dir if (not zip_shapefile and os.path.isdir(out_dir)) else None
+        tmp_dir = tempfile.mkdtemp(prefix=".geolibre-shapefile-", dir=stage_dir)
         stem = os.path.splitext(os.path.basename(output_path))[0] or "layer"
         copy_target = os.path.join(tmp_dir, stem + ".shp")
     else:
@@ -238,10 +301,8 @@ def main() -> None:
                 # Move the .shp and every sidecar next to output_path, keeping the
                 # output's basename stem. Only happens after a successful COPY, so a
                 # failure never scatters partial sidecars in the user's directory.
-                out_dir = os.path.dirname(output_path) or "."
-                for sidecar in produced:
-                    ext = os.path.splitext(sidecar)[1]
-                    shutil.move(sidecar, os.path.join(out_dir, stem + ext))
+                out_dir = os.path.dirname(os.path.abspath(output_path))
+                _move_shapefile_sidecars(produced, out_dir, stem)
     finally:
         if tmp_dir:
             shutil.rmtree(tmp_dir, ignore_errors=True)

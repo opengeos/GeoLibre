@@ -659,10 +659,33 @@ def duplicate_layer(
     return layer_summary(cloned)
 
 
+def _strip_layer_feature_properties(layer: dict[str, Any], fields: set[str]) -> None:
+    """Remove materialized *fields* from inline GeoJSON feature properties on *layer*."""
+    if not fields:
+        return
+    geojson = layer.get("geojson")
+    features = geojson.get("features") if isinstance(geojson, dict) else None
+    if not isinstance(features, list):
+        return
+    changed = False
+    next_features: list[Any] = []
+    for feature in features:
+        props = feature.get("properties") if isinstance(feature, dict) else None
+        if isinstance(props, dict) and any(field in props for field in fields):
+            changed = True
+            next_props = {key: value for key, value in props.items() if key not in fields}
+            next_features.append({**feature, "properties": next_props})
+        else:
+            next_features.append(feature)
+    if changed:
+        layer["geojson"] = {**geojson, "features": next_features}
+
+
 def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
     """Scrub a removed layer id from every project part that references it.
 
-    Covers bookmarks, story chapters, split views, dashboard widgets, Print
+    Covers bookmarks, story chapters, split views, overview map, surviving
+    layer joins and attribute form value relations, dashboard widgets, Print
     Layout blocks, comments, legend config, selection, and identify targets.
     """
     _drop_dashboard_and_print_references(project, layer_id)
@@ -753,6 +776,45 @@ def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
                 per_layer = pane.get(key)
                 if isinstance(per_layer, dict):
                     per_layer.pop(layer_id, None)
+    overview_map = project.get("overviewMap")
+    if isinstance(overview_map, dict) and isinstance(overview_map.get("layerIds"), list):
+        overview_map["layerIds"] = [
+            value for value in overview_map["layerIds"] if value != layer_id
+        ]
+    for surviving in layers_of(project):
+        if not isinstance(surviving, dict):
+            continue
+        joins = surviving.get("joins")
+        if isinstance(joins, list):
+            removed_fields: set[str] = set()
+            kept_joins: list[Any] = []
+            retained_fields: set[str] = set()
+            for entry in joins:
+                if isinstance(entry, dict) and entry.get("joinLayerId") == layer_id:
+                    added = entry.get("addedFields")
+                    if isinstance(added, list):
+                        removed_fields.update(col for col in added if isinstance(col, str))
+                else:
+                    kept_joins.append(entry)
+                    if isinstance(entry, dict) and isinstance(entry.get("addedFields"), list):
+                        retained_fields.update(
+                            col for col in entry["addedFields"] if isinstance(col, str)
+                        )
+            if len(kept_joins) != len(joins):
+                if kept_joins:
+                    surviving["joins"] = kept_joins
+                else:
+                    surviving.pop("joins", None)
+                _strip_layer_feature_properties(surviving, removed_fields - retained_fields)
+        attr_form = surviving.get("attributeForm")
+        form_fields = attr_form.get("fields") if isinstance(attr_form, dict) else None
+        if isinstance(form_fields, list):
+            for field_cfg in form_fields:
+                if not isinstance(field_cfg, dict):
+                    continue
+                relation = field_cfg.get("valueRelation")
+                if isinstance(relation, dict) and relation.get("layerId") == layer_id:
+                    field_cfg.pop("valueRelation", None)
 
 
 def _drop_swipe_reference(project: dict[str, Any], layer: dict[str, Any]) -> None:

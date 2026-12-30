@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import html
 import re
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote, unquote_plus
 
 from ._constants import _PROJECT_CONSTANTS
 
@@ -344,11 +346,113 @@ def _redact_layer_config_field(field: str, value: Any) -> Any:
     return _redact_config(value)
 
 
+_EMBEDDED_SVG_DATA_URL_RE = re.compile(r"data:image/svg\+xml[^\s\"'<>]*", re.IGNORECASE)
+
+
+def _escape_svg_url(url: str, quote_char: str) -> str:
+    """Escape a redacted URL for safe re-insertion into an SVG attribute."""
+    escaped = url.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if quote_char == '"':
+        escaped = escaped.replace('"', "&quot;")
+    elif quote_char == "'":
+        escaped = escaped.replace("'", "&#39;")
+    return escaped
+
+
+def _redact_inline_svg(markup: str, _depth: int = 0) -> str:
+    """Redact credentialed URLs and nested SVG data URLs inside inline SVG markup."""
+    result = markup
+    if "://" in result:
+
+        def _replace(match: re.Match[str]) -> str:
+            raw = match.group(0)
+            start = match.start()
+            quote_char = result[start - 1] if start > 0 and result[start - 1] in ('"', "'") else ""
+            candidate, trailing = _split_unbalanced_trailing_parens(raw)
+            decoded = html.unescape(candidate)
+            redacted = _redact_single_url(decoded)
+            if redacted == decoded:
+                return raw
+            return _escape_svg_url(redacted, quote_char) + trailing
+
+        result = _EMBEDDED_URL_RE.sub(_replace, result)
+    if "data:" in result.lower():
+
+        def _replace_data_url(match: re.Match[str]) -> str:
+            raw = match.group(0)
+            start = match.start()
+            quote_char = result[start - 1] if start > 0 and result[start - 1] in ('"', "'") else ""
+            candidate, trailing = _split_unbalanced_trailing_parens(raw)
+            decoded = html.unescape(candidate)
+            redacted = _redact_svg_value(decoded, _depth + 1)
+            if redacted == decoded:
+                return raw
+            return _escape_svg_url(redacted, quote_char) + trailing
+
+        result = _EMBEDDED_SVG_DATA_URL_RE.sub(_replace_data_url, result)
+    return result
+
+
+def _redact_svg_value(value: str, _depth: int = 0) -> str:
+    """Redact credentials in a ``markerSvg`` / ``fillPatternSvg`` value."""
+    stripped = value.lstrip()
+    if stripped.lower().startswith("data:"):
+        header, sep, payload = value.partition(",")
+        if not sep:
+            return value
+        media_spec = header.lstrip()[5:].lower()
+        media_parts = [part.strip() for part in media_spec.split(";")]
+        if not media_parts or media_parts[0] != "image/svg+xml":
+            return value
+        if _depth >= _MAX_REDACT_DEPTH:
+            return ""
+        if "base64" in media_parts[1:]:
+            try:
+                raw_bytes = base64.b64decode(unquote(payload), validate=False)
+                encoding = "utf-16" if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+                decoded = raw_bytes.decode(encoding)
+            except (ValueError, UnicodeDecodeError):
+                # Fail closed rather than exporting an uninspected SVG payload.
+                return ""
+            redacted = _redact_inline_svg(decoded, _depth + 1)
+            if redacted == decoded:
+                return value
+            reencoded = base64.b64encode(redacted.encode(encoding)).decode("ascii")
+            return f"{header},{reencoded}"
+        decoded = unquote(payload)
+        redacted = _redact_inline_svg(decoded, _depth + 1)
+        if redacted == decoded:
+            return value
+        # Escape '?' as %3F so subsequent URL parsers do not split on it.
+        quoted = quote(redacted, safe="-_.~!*'();:@&=+$,/")
+        return f"{header},{quoted}"
+    if "<" in value:
+        return _redact_inline_svg(value, _depth)
+    return _redact_url(value)
+
+
+def _sweep_style_svg_urls(style: Any) -> None:
+    """Redact standalone, data-URL, or embedded credential URLs in custom SVG style fields."""
+    if not isinstance(style, dict):
+        return
+    for field in ("markerSvg", "fillPatternSvg"):
+        if isinstance(style.get(field), str):
+            style[field] = _redact_svg_value(style[field])
+
+
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:
     """Redact a layer's credential-bearing config fields in place."""
     for field in _LAYER_CREDENTIAL_FIELDS:
         if field in layer:
             layer[field] = _redact_layer_config_field(field, layer[field])
+    descriptive = layer.get("descriptiveMetadata")
+    if isinstance(descriptive, dict):
+        links = descriptive.get("links")
+        if isinstance(links, list):
+            for link in links:
+                if isinstance(link, dict) and isinstance(link.get("href"), str):
+                    link["href"] = _redact_url(link["href"])
+    _sweep_style_svg_urls(layer.get("style"))
 
 
 def redact_layer_field(value: Any) -> Any:
@@ -422,6 +526,9 @@ def redact_credentials(
     safe = copy.deepcopy(project)
     if isinstance(safe.get("basemapStyleUrl"), str):
         safe["basemapStyleUrl"] = _redact_url(safe["basemapStyleUrl"])
+    overview_map = safe.get("overviewMap")
+    if isinstance(overview_map, dict) and isinstance(overview_map.get("basemapStyleUrl"), str):
+        overview_map["basemapStyleUrl"] = _redact_url(overview_map["basemapStyleUrl"])
     preferences = safe.get("preferences")
     if isinstance(preferences, dict):
         # Only rows explicitly marked non-secret travel (same rule as the app's
@@ -497,6 +604,15 @@ def redact_credentials(
     for section in ("storymap", "processingHistory", "obia"):
         if section in safe and safe[section] is not None:
             safe[section] = _redact_config(safe[section])
+    style_library = safe.get("styleLibrary")
+    if isinstance(style_library, list):
+        for entry in style_library:
+            if isinstance(entry, dict):
+                _sweep_style_svg_urls(entry.get("style"))
+    styles_map = safe.get("styles")
+    if isinstance(styles_map, dict):
+        for style in styles_map.values():
+            _sweep_style_svg_urls(style)
     if "metadata" in safe:
         safe["metadata"] = _redact_config(safe["metadata"])
     return safe

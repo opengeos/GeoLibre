@@ -12,6 +12,7 @@ import importlib
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Any, Callable, Sequence
+from urllib.parse import unquote_plus
 
 from pydantic import BaseModel
 
@@ -102,6 +104,77 @@ _MODULE_IMPORT_CACHE: dict[str, tuple[float, str | None]] = {}
 
 class RuntimeBootstrapError(RuntimeError):
     """Raised when a usable managed runtime cannot be initialized."""
+
+
+_LOG_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+# Standalone copy for the sidecar package (independent of the python/ wheel);
+# covers common credential and OAuth query parameter names in runtime setup URLs.
+_SENSITIVE_LOG_QUERY_KEYS = frozenset(
+    {
+        "accesstoken",
+        "accesskey",
+        "apikey",
+        "auth",
+        "authkey",
+        "authorization",
+        "awsaccesskeyid",
+        "bearer",
+        "clientsecret",
+        "idtoken",
+        "key",
+        "password",
+        "privatekey",
+        "pwd",
+        "refreshtoken",
+        "sastoken",
+        "secret",
+        "secretkey",
+        "sig",
+        "signature",
+        "subscriptionkey",
+        "token",
+        "xapikey",
+    }
+)
+
+
+def _redact_url_for_log(url: str) -> str:
+    """Strip userinfo and credential query/fragment parameters from a URL for logs."""
+    before_hash, hash_sep, fragment = url.partition("#")
+    base, query_sep, query = before_hash.partition("?")
+    scheme_idx = base.find("://")
+    if scheme_idx != -1:
+        auth_start = scheme_idx + 3
+        auth_end = base.find("/", auth_start)
+        if auth_end == -1:
+            auth_end = len(base)
+        authority = base[auth_start:auth_end]
+        if "@" in authority:
+            base = base[:auth_start] + authority.rsplit("@", 1)[1] + base[auth_end:]
+
+    def _clean_params(raw: str) -> str:
+        kept: list[str] = []
+        for pair in raw.split("&"):
+            if not pair:
+                continue
+            key = unquote_plus(pair.split("=", 1)[0]).lower().replace("-", "").replace("_", "")
+            if key in _SENSITIVE_LOG_QUERY_KEYS or key.startswith(("xamz", "xgoog")):
+                continue
+            kept.append(pair)
+        return "&".join(kept)
+
+    cleaned_query = _clean_params(query) if query_sep else ""
+    cleaned_fragment = _clean_params(fragment) if (hash_sep and "=" in fragment) else ""
+    return (
+        base
+        + (f"?{cleaned_query}" if cleaned_query else "")
+        + (f"#{cleaned_fragment}" if (hash_sep and cleaned_fragment) else "")
+    )
+
+
+def redact_log_message(message: object) -> str:
+    """Scrub URL userinfo and credential query parameters from a diagnostic log string."""
+    return _LOG_URL_RE.sub(lambda match: _redact_url_for_log(match.group(0)), str(message))
 
 
 class JobState(BaseModel):
