@@ -19,10 +19,11 @@ interface RegistryPluginTrustDialogProps {
 
 /**
  * Prompts before a `?plugin=<registry id>` link installs a plugin from the
- * official registry, or updates an installed one whose new version is held back. The link only names the plugin, so the dialog shows what
- * the registry knows about it (name, author, description, homepage) and where
- * its code is fetched from, and requires an explicit decision. Dismissing
- * installs and updates nothing.
+ * official registry, or updates an installed one whose new version is held back.
+ * The link only names the plugin, so the dialog shows what the registry knows
+ * about it (name, author, description, homepage) and where its code is fetched
+ * from, and requires an explicit decision. Dismissing installs and updates
+ * nothing.
  */
 export function RegistryPluginTrustDialog({ link }: RegistryPluginTrustDialogProps) {
   const { t } = useTranslation();

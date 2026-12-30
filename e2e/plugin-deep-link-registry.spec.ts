@@ -54,7 +54,11 @@ async function mockRegistryPlugin(page: Page): Promise<void> {
           id: ${JSON.stringify(REGISTRY_PLUGIN_ID)},
           name: "E2E Registry Plugin",
           version: "1.0.0",
-          activate() { document.body.dataset.e2eRegistryPlugin = "active"; },
+          activate(app) {
+            document.body.dataset.e2eRegistryPlugin = "active";
+            // As a plugin that keeps its state in the address does.
+            app.setUrlParameters(new URLSearchParams("e2eQuery=default"));
+          },
           deactivate() { delete document.body.dataset.e2eRegistryPlugin; },
           urlParameterNames: ["e2eQuery"],
           handleUrlParameters(_app, params) {
@@ -130,7 +134,11 @@ test("?plugin= neither prompts nor installs a registry plugin in layout=viewer",
  * Records the plugin as installed, with a pin for other contents than the ones
  * now served (1.0.0), so the app holds it back.
  */
-async function installWithPin(page: Page, pinnedVersion: string): Promise<void> {
+async function installWithPin(
+  page: Page,
+  pinnedVersion: string,
+  url = REGISTRY_MANIFEST_URL,
+): Promise<void> {
   await page.addInitScript(
     ({ url, version }) => {
       localStorage.setItem(
@@ -144,7 +152,7 @@ async function installWithPin(page: Page, pinnedVersion: string): Promise<void> 
         JSON.stringify({ [url]: { hash: "0".repeat(64), version } }),
       );
     },
-    { url: REGISTRY_MANIFEST_URL, version: pinnedVersion },
+    { url, version: pinnedVersion },
   );
 }
 
@@ -172,6 +180,18 @@ test("?plugin= offers the update of a held-back plugin, then activates it", asyn
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("?plugin= offers the update of a plugin installed under another spelling of its URL", async ({
+  page,
+}) => {
+  await mockRegistryPlugin(page);
+  await installWithPin(page, "0.9.0", REGISTRY_MANIFEST_URL.replace("plugins.", "PLUGINS."));
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}`);
+  await page.getByRole("button", { name: "Update and load" }).click({ timeout: 60_000 });
+  await expect(page.locator("body[data-e2e-registry-plugin='active']")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+});
+
 test("?plugin= keeps a held-back plugin off when the update is dismissed", async ({ page }) => {
   await mockRegistryPlugin(page);
   await installWithPin(page, "0.9.0");
@@ -187,15 +207,25 @@ test("?plugin= keeps a held-back plugin off when the update is dismissed", async
   await expect(dialog.getByText("Update this plugin?")).toBeVisible({ timeout: 60_000 });
 });
 
-for (const { name, pinnedVersion, query } of [
-  { name: "contents that changed under the same version", pinnedVersion: "1.0.0", query: "" },
-  { name: "an update in layout=viewer", pinnedVersion: "0.9.0", query: "&layout=viewer" },
+for (const { name, pinnedVersion, query, message } of [
+  {
+    name: "contents that changed under the same version",
+    pinnedVersion: "1.0.0",
+    query: "",
+    message: "from the ?plugin= link did not activate",
+  },
+  {
+    name: "an update in layout=viewer",
+    pinnedVersion: "0.9.0",
+    query: "&layout=viewer",
+    message: "layout=viewer never accepts updates",
+  },
 ]) {
   test(`?plugin= does not offer ${name}`, async ({ page }) => {
     await mockRegistryPlugin(page);
     await installWithPin(page, pinnedVersion);
     const warning = page.waitForEvent("console", {
-      predicate: (message) => message.text().includes("from the ?plugin= link did not activate"),
+      predicate: (entry) => entry.text().includes(message),
       timeout: 60_000,
     });
     await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}${query}`);

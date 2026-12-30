@@ -189,8 +189,8 @@ a new version in the registry, the prompt shows both versions and offers
 **Update and load**; until you accept, the plugin stays off. Trust confirmation does
 not bypass policy; a denied plugin will not load or activate. In read-only
 `layout=viewer`, an installed registry plugin still opens, but the prompt is
-skipped: uninstalled ones are never installed, nor updates accepted. This is distinct from project manifest URL trust, which is
-suppressed by `sideload: false`. Permitted registry entries remain eligible
+skipped, so nothing is installed or updated. This is distinct from project
+manifest URL trust, which is suppressed by `sideload: false`. Permitted registry entries remain eligible
 with sideload disabled. See [Plugin policy](../deployment-policy.md#plugin-precedence).
 
 ## Manage Plugins

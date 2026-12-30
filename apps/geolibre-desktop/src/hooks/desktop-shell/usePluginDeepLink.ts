@@ -69,8 +69,12 @@ interface PluginDeepLinkOptions {
 /** A registry plugin a `?plugin=` link names that cannot open without the user's consent. */
 export interface PendingRegistryPlugin {
   entry: PluginRegistryEntry;
-  /** Set when the plugin is installed and its new version is held back; unset when not installed. */
-  heldBack?: HeldBackPluginBundle;
+  /**
+   * Set when the plugin is installed and its new version is held back; unset
+   * when not installed. `installedUrl` is the manifest URL as the settings spell
+   * it, which the held-back bundle is recorded under.
+   */
+  heldBack?: HeldBackPluginBundle & { installedUrl: string };
 }
 
 /** Registry plugins a `?plugin=` link names that await the user's trust decision. */
@@ -121,18 +125,20 @@ function reportActivationFailure(id: string, error: unknown): void {
 /**
  * Accepts the update the prompt showed, as Update does in Manage Plugins, then
  * opens the plugin. A failure is shown: the prompt is already closed.
+ *
+ * @param entry - The registry entry of the plugin.
+ * @param installedUrl - Its manifest URL as the settings spell it.
+ * @param search - The link's query, read before any plugin could rewrite it.
+ * @param mapControllerRef - The map engine.
  */
 async function updateAndActivate(
   entry: PluginRegistryEntry,
+  installedUrl: string,
+  search: string,
   mapControllerRef: RefObject<MapEngine | null>,
 ): Promise<void> {
   try {
-    await upgradeExternalPlugin(
-      entry.manifestUrl,
-      mapControllerRef,
-      entry.version,
-      entry.bundleSha256,
-    );
+    await upgradeExternalPlugin(installedUrl, mapControllerRef, entry.version, entry.bundleSha256);
   } catch (error) {
     console.error(`[GeoLibre] Could not update the plugin "${entry.id}"`, error);
     notify.error(i18next.t("notifications.pluginUpdateFailed", { id: entry.id }), {
@@ -147,14 +153,13 @@ async function updateAndActivate(
       return;
     }
     // An install re-runs the plugin scan, and the restore that follows hands the
-    // plugin the link's own parameters. An update does not, so do it here, under
-    // the restore's context key: while the address is unchanged, plugins that
-    // already handled it are skipped.
-    const { search } = window.location;
+    // plugin the link's own parameters. An update does not, so do it here, for
+    // this plugin alone: the others already handled them.
     await getPluginManager().handleUrlParameters(
       new URLSearchParams(search),
       createAppAPI(mapControllerRef),
       `${useAppStore.getState().projectGeneration}:${search}`,
+      entry.id,
     );
   } catch (error) {
     reportActivationFailure(entry.id, error);
@@ -294,18 +299,27 @@ export function usePluginDeepLink({
         const registry = await fetchPluginRegistry();
         const matches = matchRegistryDeepLinkNames(names, registry.entries);
         unknown = matches.unknown;
-        const installedUrls = new Set(
-          useDesktopSettingsStore.getState().desktopSettings.pluginManifestUrls.map(canonicalUrl),
+        const installedUrls = new Map(
+          useDesktopSettingsStore
+            .getState()
+            .desktopSettings.pluginManifestUrls.map((url) => [canonicalUrl(url), url] as const),
         );
         const toPrompt: PendingRegistryPlugin[] = [];
         for (const entry of matches.entries) {
           const loaded = getPluginManager()
             .list()
             .some((plugin) => plugin.id === entry.id);
-          if (installedUrls.has(entry.manifestUrl)) {
-            const heldBack = getExternalPluginHeldBack().get(entry.manifestUrl);
-            if (!loaded && !viewer && isHeldBackUpdate(entry, heldBack)) {
-              if (canPrompt(entry)) toPrompt.push({ entry, heldBack });
+          const installedUrl = installedUrls.get(entry.manifestUrl);
+          if (installedUrl !== undefined) {
+            const heldBack = getExternalPluginHeldBack().get(installedUrl);
+            if (!loaded && heldBack && isHeldBackUpdate(entry, heldBack)) {
+              if (viewer) {
+                console.warn(
+                  `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: its update is held back, and layout=viewer never accepts updates.`,
+                );
+              } else if (canPrompt(entry)) {
+                toPrompt.push({ entry, heldBack: { ...heldBack, installedUrl } });
+              }
               continue;
             }
             // Contained per entry so one throwing plugin neither hides the
@@ -429,11 +443,15 @@ export function usePluginDeepLink({
     if (pending.length === 0) return;
     setPending([]);
     setActivating((count) => count + 1);
+    // Before any plugin starts: one can publish its own parameters as it does.
+    const { search } = window.location;
     void (async () => {
       // Updates first: installing changes the settings, and the plugin scan that
       // follows would fetch the held-back bundles again while they are replaced.
       for (const { entry, heldBack } of pending) {
-        if (heldBack) await updateAndActivate(entry, mapControllerRef);
+        if (heldBack) {
+          await updateAndActivate(entry, heldBack.installedUrl, search, mapControllerRef);
+        }
       }
       const installs = pending.filter(({ heldBack }) => !heldBack).map(({ entry }) => entry);
       if (installs.length === 0) return;

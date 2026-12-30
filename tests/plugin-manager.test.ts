@@ -327,6 +327,30 @@ describe("PluginManager URL parameters", () => {
     ]);
   });
 
+  it("dispatches to one plugin alone when asked, without a second run later", async () => {
+    const calls: string[] = [];
+    const manager = new PluginManager();
+    for (const id of ["first", "late"]) {
+      manager.register(
+        testPlugin({
+          id,
+          urlParameterNames: ["data"],
+          handleUrlParameters: () => {
+            calls.push(id);
+          },
+        }),
+      );
+    }
+
+    // A new context, as when a plugin rewrote the address: "first" must not run.
+    await manager.handleUrlParameters(new URLSearchParams("data=1"), app, "ctx", "late");
+    assert.deepEqual(calls, ["late"]);
+    assert.equal(manager.isActive("first"), false);
+
+    await manager.handleUrlParameters(new URLSearchParams("data=1"), app, "ctx");
+    assert.deepEqual(calls, ["late", "first"]);
+  });
+
   it("activates an installed-but-inactive plugin that owns a present parameter", async () => {
     const calls: string[] = [];
     const activateApps: GeoLibreAppAPI[] = [];
