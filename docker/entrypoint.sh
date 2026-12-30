@@ -108,9 +108,10 @@ if [ "$AI_ENABLED" = "1" ]; then
   esac
   export GEOLIBRE_AI_URL
   export GEOLIBRE_AI_MODEL="${GEOLIBRE_AI_MODEL:-openai/gpt-5.6-luna}"
-  export GEOLIBRE_AI_PROXY_URL GEOLIBRE_AI_PROXY_TOKEN
 
-  python -c '
+  GEOLIBRE_AI_PROXY_URL="$GEOLIBRE_AI_PROXY_URL" \
+    GEOLIBRE_AI_PROXY_TOKEN="$GEOLIBRE_AI_PROXY_TOKEN" \
+    python -c '
 import ipaddress
 import os
 import re
@@ -775,6 +776,23 @@ else
   printf '# Basic Auth disabled (GEOLIBRE_AUTH_USER/GEOLIBRE_AUTH_PASSWORD not set).\n' > "$AUTH_CONF"
   rm -f "$HTPASSWD"
 fi
+
+# Scrub nginx-only secrets from the process environment before spawning the
+# sidecar or exec'ing nginx so child processes cannot read them from os.environ.
+BROKER_CREDENTIAL_ENVS="$(python /usr/local/lib/geolibre/credential_broker.py --print-credential-envs)"
+set -f
+for var_name in $BROKER_CREDENTIAL_ENVS; do
+  unset "$var_name"
+done
+set +f
+unset BROKER_CREDENTIAL_ENVS var_name \
+  GEOLIBRE_AI_PROXY_TOKEN \
+  GEOLIBRE_AI_PROXY_URL \
+  GEOLIBRE_AUTH_USER \
+  GEOLIBRE_AUTH_PASSWORD \
+  GEOLIBRE_CREDENTIAL_BROKER \
+  GEOLIBRE_CREDENTIAL_BROKER_FILE \
+  HASH
 
 if [ "${GEOLIBRE_DISABLE_SIDECAR:-0}" = "1" ]; then
   echo "Sidecar disabled: GEOLIBRE_DISABLE_SIDECAR=1."

@@ -15,8 +15,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   build:
@@ -38,6 +36,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -255,6 +255,9 @@ jobs:
     # steps, and deploying its site would take /fdroid/repo offline.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     # Deploys run one at a time and in order; never cancel one in flight.
     concurrency:
       group: pages-deploy-${{ github.ref }}

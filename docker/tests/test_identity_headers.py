@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -263,3 +264,90 @@ def test_csrf_sec_fetch_site_guard_in_nginx_and_ai_proxy(tmp_path: Path) -> None
             check=False,
         )
         assert bad_proc.returncode != 0, f"expected {bad_host} to be rejected"
+
+
+def test_entrypoint_scrubs_nginx_only_secrets_before_starting_sidecar(tmp_path: Path) -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    scrub_idx = text.index("--print-credential-envs")
+    uvicorn_idx = text.index("python -m uvicorn geolibre_server.app.main:app")
+    assert scrub_idx < uvicorn_idx
+
+    match = re.search(
+        r"(BROKER_CREDENTIAL_ENVS=.*?GEOLIBRE_CREDENTIAL_BROKER_FILE[^\n]*\n[^\n]*HASH)",
+        text,
+        flags=re.DOTALL,
+    )
+    assert match is not None, "Could not locate secret-scrubbing block in entrypoint.sh"
+
+    broker_script = ROOT / "docker" / "credential_broker.py"
+    scrub_block = match.group(1).replace(
+        "python /usr/local/lib/geolibre/credential_broker.py",
+        f'"{sys.executable}" "{broker_script}"',
+    )
+
+    broker_file = tmp_path / "broker.json"
+    broker_file.write_text(
+        '[{"id":"r1","upstreamBaseUrl":"https://api.mapbox.com/v1/",'
+        '"authType":"header","authName":"Authorization","authPrefix":"Bearer ",'
+        '"credentialEnv":"UPSTREAM_API_SECRET",'
+        '"allowedOrigins":["https://maps.example.org"]}]',
+        encoding="utf-8",
+    )
+
+    probe = (
+        "set -e\n"
+        + scrub_block
+        + '\n"'
+        + sys.executable
+        + '" -c "import json, os; print(json.dumps(sorted(os.environ.keys())))"\n'
+    )
+    test_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GEOLIBRE_SIDECAR_TOKEN": "keep-sidecar-token",
+        "GEOLIBRE_AI_PROXY_TOKEN": "secret-ai-token",
+        "GEOLIBRE_AI_PROXY_URL": "https://ai.example.org",
+        "GEOLIBRE_AUTH_USER": "admin",
+        "GEOLIBRE_AUTH_PASSWORD": "secret-password",
+        "GEOLIBRE_CREDENTIAL_BROKER_FILE": str(broker_file),
+        "UPSTREAM_API_SECRET": "secret-upstream-key",
+    }
+    proc = subprocess.run(
+        ["/bin/sh", "-c", probe],
+        env=test_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    remaining_keys = set(json.loads(proc.stdout.strip()))
+    assert "GEOLIBRE_SIDECAR_TOKEN" in remaining_keys
+    for scrubbed in (
+        "GEOLIBRE_AI_PROXY_TOKEN",
+        "GEOLIBRE_AI_PROXY_URL",
+        "GEOLIBRE_AUTH_USER",
+        "GEOLIBRE_AUTH_PASSWORD",
+        "GEOLIBRE_CREDENTIAL_BROKER",
+        "GEOLIBRE_CREDENTIAL_BROKER_FILE",
+        "UPSTREAM_API_SECRET",
+    ):
+        assert scrubbed not in remaining_keys, f"{scrubbed} leaked into sidecar environment"
+
+    # Also verify inline GEOLIBRE_CREDENTIAL_BROKER is scrubbed along with its credentialEnv.
+    inline_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GEOLIBRE_SIDECAR_TOKEN": "keep-sidecar-token",
+        "GEOLIBRE_CREDENTIAL_BROKER": broker_file.read_text(encoding="utf-8"),
+        "UPSTREAM_API_SECRET": "secret-upstream-key",
+    }
+    inline_proc = subprocess.run(
+        ["/bin/sh", "-c", probe],
+        env=inline_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert inline_proc.returncode == 0, inline_proc.stderr
+    inline_keys = set(json.loads(inline_proc.stdout.strip()))
+    assert "GEOLIBRE_SIDECAR_TOKEN" in inline_keys
+    assert "GEOLIBRE_CREDENTIAL_BROKER" not in inline_keys
+    assert "UPSTREAM_API_SECRET" not in inline_keys
