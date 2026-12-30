@@ -59,8 +59,10 @@ const EMPTY_REPORT: GeometryValidityReport = {
 function isFinitePosition(position: unknown): position is Position {
   return (
     Array.isArray(position) &&
+    // 2 (XY), 3 (XYZ) or 4 (XYZM) numbers: GeoLibre's own linear-referencing
+    // tools write an M value, which is not an invalid coordinate.
     position.length >= 2 &&
-    position.length <= 3 &&
+    position.length <= 4 &&
     position.every((value) => typeof value === "number" && Number.isFinite(value))
   );
 }

@@ -104,6 +104,42 @@ describe("geometry validity", () => {
     assert.deepEqual(validateGeometry(null), []);
   });
 
+  it("accepts XYZ and XYZM positions and rejects five numbers or non-numbers", () => {
+    assert.deepEqual(
+      validateGeometry({
+        type: "LineString",
+        coordinates: [
+          [42.5, 16.9, 0, 0],
+          [42.6, 16.95, 0, 1234.5],
+        ],
+      }),
+      [],
+    );
+    assert.deepEqual(
+      validateGeometry({
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 0, 1],
+            [1, 0, 1],
+            [1, 1, 1],
+            [0, 1, 1],
+            [0, 0, 1],
+          ],
+        ],
+      }),
+      [],
+    );
+    assert.equal(
+      validateGeometry({ type: "Point", coordinates: [1, 2, 3, 4, 5] })[0]?.code,
+      "invalid-coordinate",
+    );
+    assert.equal(
+      validateGeometry({ type: "Point", coordinates: [1, Number.NaN] })[0]?.code,
+      "invalid-coordinate",
+    );
+  });
+
   it("flags a self-intersecting (bow-tie) ring at the crossing point", () => {
     const issues = validateGeometry(BOW_TIE);
     assert.equal(issues.length, 1);
