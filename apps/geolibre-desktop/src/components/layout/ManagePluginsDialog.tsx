@@ -62,6 +62,7 @@ import {
 } from "../../lib/external-plugins";
 import {
   fetchPluginRegistry,
+  isHeldBackUpdate as isRegistryHeldBackUpdate,
   isNewerVersion,
   pinRegistryEntryBundle,
   satisfiesMinVersion,
@@ -261,20 +262,10 @@ export function ManagePluginsDialog({
   // than the loaded one (directional, not any mismatch). isNewerVersion orders
   // a pre-release below its release, so an rc user is offered the GA build.
   // A bundle the SHA-256 pin held back is also an update when the registry
-  // announces exactly the version now served and it is newer than the pinned one
-  // (a pin written before versions were recorded has none to compare, so the
-  // match with the registry stands in). Any other change stays a failure.
+  // announces it (see isHeldBackUpdate in plugin-registry.ts).
   const isHeldBackUpdate = useCallback(
-    (entry: PluginRegistryEntry) => {
-      const held = heldBack.get(entry.manifestUrl);
-      return (
-        isInstalled(entry) &&
-        held !== undefined &&
-        held.pluginId === entry.id &&
-        held.version === entry.version &&
-        (held.pinnedVersion === null || isNewerVersion(entry.version, held.pinnedVersion))
-      );
-    },
+    (entry: PluginRegistryEntry) =>
+      isInstalled(entry) && isRegistryHeldBackUpdate(entry, heldBack.get(entry.manifestUrl)),
     [heldBack, isInstalled],
   );
   const isUpgradeable = useCallback(

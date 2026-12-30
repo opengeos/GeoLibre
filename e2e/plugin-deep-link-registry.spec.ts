@@ -11,7 +11,8 @@ const REGISTRY_ORIGIN = "https://plugins.geolibre.app";
 
 /**
  * Serves a one-plugin registry, its manifest, and its entry module in place of
- * plugins.geolibre.app. Activating the plugin sets a data attribute on `<body>`.
+ * plugins.geolibre.app. Activating the plugin sets a data attribute on `<body>`,
+ * and so does its own link parameter, `e2eQuery`.
  */
 async function mockRegistryPlugin(page: Page): Promise<void> {
   const cors = { "access-control-allow-origin": "*" };
@@ -55,6 +56,10 @@ async function mockRegistryPlugin(page: Page): Promise<void> {
           version: "1.0.0",
           activate() { document.body.dataset.e2eRegistryPlugin = "active"; },
           deactivate() { delete document.body.dataset.e2eRegistryPlugin; },
+          urlParameterNames: ["e2eQuery"],
+          handleUrlParameters(_app, params) {
+            document.body.dataset.e2eQuery = params.get("e2eQuery");
+          },
         };`,
       });
     }
@@ -120,3 +125,82 @@ test("?plugin= neither prompts nor installs a registry plugin in layout=viewer",
   await expect(page.locator("body[data-e2e-registry-plugin]")).toHaveCount(0);
   await warning;
 });
+
+/**
+ * Records the plugin as installed, with a pin for other contents than the ones
+ * now served (1.0.0), so the app holds it back.
+ */
+async function installWithPin(page: Page, pinnedVersion: string): Promise<void> {
+  await page.addInitScript(
+    ({ url, version }) => {
+      localStorage.setItem(
+        "geolibre.desktopSettings",
+        JSON.stringify({ uiProfile: { onboarded: true }, pluginManifestUrls: [url] }),
+      );
+      // Only once: a reload must find the pin the app left.
+      if (localStorage.getItem("geolibre.pluginBundlePins")) return;
+      localStorage.setItem(
+        "geolibre.pluginBundlePins",
+        JSON.stringify({ [url]: { hash: "0".repeat(64), version } }),
+      );
+    },
+    { url: REGISTRY_MANIFEST_URL, version: pinnedVersion },
+  );
+}
+
+test("?plugin= offers the update of a held-back plugin, then activates it", async ({ page }) => {
+  await mockRegistryPlugin(page);
+  await installWithPin(page, "0.9.0");
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}&e2eQuery=rivers`);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("v0.9.0 → v1.0.0")).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator("body[data-e2e-registry-plugin]")).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "Update and load" }).click();
+  await expect(page.locator("body[data-e2e-registry-plugin='active']")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+
+  // The updated plugin also gets the link's own parameters, as an installed one does.
+  await expect(page.locator("body[data-e2e-query='rivers']")).toHaveCount(1);
+
+  // The update is pinned: the same link now opens the plugin without asking.
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}`);
+  await expect(page.locator("body[data-e2e-registry-plugin='active']")).toHaveCount(1, {
+    timeout: 60_000,
+  });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("?plugin= keeps a held-back plugin off when the update is dismissed", async ({ page }) => {
+  await mockRegistryPlugin(page);
+  await installWithPin(page, "0.9.0");
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}`);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Update this plugin?")).toBeVisible({ timeout: 60_000 });
+  await dialog.getByRole("button", { name: "Don't load" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("body[data-e2e-registry-plugin]")).toHaveCount(0);
+
+  // Still held back, so the next visit asks again.
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}`);
+  await expect(dialog.getByText("Update this plugin?")).toBeVisible({ timeout: 60_000 });
+});
+
+for (const { name, pinnedVersion, query } of [
+  { name: "contents that changed under the same version", pinnedVersion: "1.0.0", query: "" },
+  { name: "an update in layout=viewer", pinnedVersion: "0.9.0", query: "&layout=viewer" },
+]) {
+  test(`?plugin= does not offer ${name}`, async ({ page }) => {
+    await mockRegistryPlugin(page);
+    await installWithPin(page, pinnedVersion);
+    const warning = page.waitForEvent("console", {
+      predicate: (message) => message.text().includes("from the ?plugin= link did not activate"),
+      timeout: 60_000,
+    });
+    await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID}${query}`);
+    await warning;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator("body[data-e2e-registry-plugin]")).toHaveCount(0);
+  });
+}

@@ -1,3 +1,4 @@
+import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import i18next from "i18next";
 import {
@@ -20,11 +21,12 @@ import {
   pluginDeepLinkFromSearch,
   pluginDeepLinkNames,
 } from "../../lib/plugin-deep-link";
-import { pluginManifestUrlsForIds } from "../../lib/external-plugins";
+import { pluginManifestUrlsForIds, type HeldBackPluginBundle } from "../../lib/external-plugins";
 import { notify } from "../../lib/notify";
 import { scrubForIssueReport } from "../../lib/issue-report";
 import {
   fetchPluginRegistry,
+  isHeldBackUpdate,
   pinRegistryEntryBundle,
   satisfiesMinVersion,
   type PluginRegistryEntry,
@@ -33,11 +35,14 @@ import { awaitingEntryState, deepLinkSettled } from "../../lib/settle-gate";
 import { mergeStringLists } from "../../lib/string-lists";
 import {
   activateDeepLinkedPlugin,
+  createAppAPI,
   DEEP_LINKABLE_PLUGIN_IDS,
+  getExternalPluginHeldBack,
   getExternalPluginLoadIssues,
   getPluginManager,
   markPluginDeepLinkSettled,
   subscribeToExternalPluginLoads,
+  upgradeExternalPlugin,
 } from "../usePlugins";
 import { useDesktopSettingsStore } from "../useDesktopSettings";
 import type { LayoutOptions } from "../useLayoutOptions";
@@ -61,13 +66,20 @@ interface PluginDeepLinkOptions {
   projectUrlSettled: boolean;
 }
 
+/** A registry plugin a `?plugin=` link names that cannot open without the user's consent. */
+export interface PendingRegistryPlugin {
+  entry: PluginRegistryEntry;
+  /** Set when the plugin is installed and its new version is held back; unset when not installed. */
+  heldBack?: HeldBackPluginBundle;
+}
+
 /** Registry plugins a `?plugin=` link names that await the user's trust decision. */
 export interface RegistryPluginDeepLinkState {
-  /** Registry entries not yet installed, shown in the trust prompt. */
-  pending: PluginRegistryEntry[];
-  /** Install the pending plugins (their manifest URLs) and activate them. */
+  /** Registry plugins to install or to update, shown in the trust prompt. */
+  pending: PendingRegistryPlugin[];
+  /** Install or update the pending plugins and activate them. */
   trust: () => void;
-  /** Dismiss the prompt for this page load without installing anything. */
+  /** Dismiss the prompt for this page load without installing or updating anything. */
   dismiss: () => void;
 }
 
@@ -107,6 +119,75 @@ function reportActivationFailure(id: string, error: unknown): void {
 }
 
 /**
+ * Accepts the update the prompt showed, as Update does in Manage Plugins, then
+ * opens the plugin. A failure is shown: the prompt is already closed.
+ */
+async function updateAndActivate(
+  entry: PluginRegistryEntry,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<void> {
+  try {
+    await upgradeExternalPlugin(
+      entry.manifestUrl,
+      mapControllerRef,
+      entry.version,
+      entry.bundleSha256,
+    );
+  } catch (error) {
+    console.error(`[GeoLibre] Could not update the plugin "${entry.id}"`, error);
+    notify.error(i18next.t("notifications.pluginUpdateFailed", { id: entry.id }), {
+      description: error instanceof Error ? scrubForIssueReport(error.message) : undefined,
+      error,
+    });
+    return;
+  }
+  try {
+    if (!(await activateDeepLinkedPlugin(entry.id, mapControllerRef))) {
+      console.warn(`[GeoLibre] The plugin "${entry.id}" from the ?plugin= link did not activate.`);
+      return;
+    }
+    // An install re-runs the plugin scan, and the restore that follows hands the
+    // plugin the link's own parameters. An update does not, so do it here, under
+    // the restore's context key: while the address is unchanged, plugins that
+    // already handled it are skipped.
+    const { search } = window.location;
+    await getPluginManager().handleUrlParameters(
+      new URLSearchParams(search),
+      createAppAPI(mapControllerRef),
+      `${useAppStore.getState().projectGeneration}:${search}`,
+    );
+  } catch (error) {
+    reportActivationFailure(entry.id, error);
+  }
+}
+
+/**
+ * Whether this GeoLibre can run a registry entry, so the prompt may offer it.
+ * Warns when it cannot.
+ */
+function canPrompt(entry: PluginRegistryEntry): boolean {
+  if (!satisfiesMinVersion(__GEOLIBRE_VERSION__, entry.minGeoLibreVersion)) {
+    console.warn(
+      `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
+    );
+    return false;
+  }
+  const apiCompatibility = checkPluginApiCompatibility(entry, resolveHostPluginApiVersion());
+  if (!apiCompatibility.compatible) {
+    const message = formatPluginApiIncompatibility(
+      entry.name,
+      apiCompatibility.declaredApiVersion,
+      apiCompatibility.hostApiVersion,
+      apiCompatibility.reason,
+    );
+    console.warn(`[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${message}`);
+    notify.warning(message);
+    return false;
+  }
+  return true;
+}
+
+/**
  * Activates the built-in plugins a `?plugin=<id>` deep link names, once per
  * page load, e.g. `…/?plugin=swipe` or `…/?plugin=maplibre-gl-time-slider`.
  *
@@ -122,9 +203,10 @@ function reportActivationFailure(id: string, error: unknown): void {
  * by id. A registry plugin that is already installed is activated like a
  * built-in one; one that is not is never loaded silently: it is returned in
  * `pending` for a trust prompt, and only "Trust and load" installs and
- * activates it. In the read-only viewer an installed registry plugin still
- * activates, but one that is not installed is skipped with a warning: the
- * viewer has no place to prompt and never installs plugins.
+ * activates it. An installed one whose new version is held back is offered as an
+ * update in the same prompt. In the read-only viewer an installed registry plugin
+ * still activates, but one that is not installed, or is held back, is skipped with
+ * a warning: the viewer has no place to prompt and never installs plugins.
  *
  * @param options - The map engine, the viewer guard, and the readiness signals.
  * @returns The registry plugins awaiting the user's decision.
@@ -146,7 +228,7 @@ export function usePluginDeepLink({
   );
   const handled = useRef(false);
   const projectSettled = useRef(false);
-  const [pending, setPending] = useState<PluginRegistryEntry[]>([]);
+  const [pending, setPending] = useState<PendingRegistryPlugin[]>([]);
   // Registry plugins the user trusted, activated as each one loads.
   const [awaiting, setAwaiting] = useState<PluginRegistryEntry[]>([]);
   // The link's own activations are done once its names are resolved and no
@@ -215,12 +297,17 @@ export function usePluginDeepLink({
         const installedUrls = new Set(
           useDesktopSettingsStore.getState().desktopSettings.pluginManifestUrls.map(canonicalUrl),
         );
-        const toPrompt: PluginRegistryEntry[] = [];
+        const toPrompt: PendingRegistryPlugin[] = [];
         for (const entry of matches.entries) {
           const loaded = getPluginManager()
             .list()
             .some((plugin) => plugin.id === entry.id);
           if (installedUrls.has(entry.manifestUrl)) {
+            const heldBack = getExternalPluginHeldBack().get(entry.manifestUrl);
+            if (!loaded && !viewer && isHeldBackUpdate(entry, heldBack)) {
+              if (canPrompt(entry)) toPrompt.push({ entry, heldBack });
+              continue;
+            }
             // Contained per entry so one throwing plugin neither hides the
             // others nor drops the ones still waiting for the trust prompt.
             try {
@@ -247,27 +334,8 @@ export function usePluginDeepLink({
             console.warn(
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it is not installed, and layout=viewer never installs plugins.`,
             );
-          } else if (!satisfiesMinVersion(__GEOLIBRE_VERSION__, entry.minGeoLibreVersion)) {
-            console.warn(
-              `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
-            );
-          } else {
-            const apiCompatibility = checkPluginApiCompatibility(
-              entry,
-              resolveHostPluginApiVersion(),
-            );
-            if (!apiCompatibility.compatible) {
-              const message = formatPluginApiIncompatibility(
-                entry.name,
-                apiCompatibility.declaredApiVersion,
-                apiCompatibility.hostApiVersion,
-                apiCompatibility.reason,
-              );
-              console.warn(`[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${message}`);
-              notify.warning(message);
-            } else {
-              toPrompt.push(entry);
-            }
+          } else if (canPrompt(entry)) {
+            toPrompt.push({ entry });
           }
         }
         setPending(toPrompt);
@@ -359,19 +427,29 @@ export function usePluginDeepLink({
 
   const trust = useCallback(() => {
     if (pending.length === 0) return;
-    // Pin each reviewed hash before the URLs are installed and loaded.
-    pending.forEach(pinRegistryEntryBundle);
-    const current = useDesktopSettingsStore.getState().desktopSettings;
-    useDesktopSettingsStore.getState().setDesktopSettings({
-      ...current,
-      pluginManifestUrls: mergeStringLists(
-        current.pluginManifestUrls,
-        pending.map((entry) => entry.manifestUrl),
-      ),
-    });
-    setAwaiting((entries) => [...entries, ...pending]);
     setPending([]);
-  }, [pending]);
+    setActivating((count) => count + 1);
+    void (async () => {
+      // Updates first: installing changes the settings, and the plugin scan that
+      // follows would fetch the held-back bundles again while they are replaced.
+      for (const { entry, heldBack } of pending) {
+        if (heldBack) await updateAndActivate(entry, mapControllerRef);
+      }
+      const installs = pending.filter(({ heldBack }) => !heldBack).map(({ entry }) => entry);
+      if (installs.length === 0) return;
+      // Pin each reviewed hash before the URLs are installed and loaded.
+      installs.forEach(pinRegistryEntryBundle);
+      const current = useDesktopSettingsStore.getState().desktopSettings;
+      useDesktopSettingsStore.getState().setDesktopSettings({
+        ...current,
+        pluginManifestUrls: mergeStringLists(
+          current.pluginManifestUrls,
+          installs.map((entry) => entry.manifestUrl),
+        ),
+      });
+      setAwaiting((entries) => [...entries, ...installs]);
+    })().finally(() => setActivating((count) => count - 1));
+  }, [pending, mapControllerRef]);
 
   const dismiss = useCallback(() => setPending([]), []);
 
