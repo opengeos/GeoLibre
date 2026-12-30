@@ -224,8 +224,11 @@ export interface AppApiHost extends Pick<
   >;
   /** The project's plugin state as it would be persisted right now. */
   projectPluginStateSnapshot: () => unknown;
-  /** Writes the plugin state to the project when it differs from `previousJson`. */
-  persistProjectPluginState: (previousJson: string) => void;
+  /**
+   * Saves that a plugin was switched to the project when the plugin state differs
+   * from `previousJson`, or holds it until the project's plugins are restored.
+   */
+  savePluginChoice: (pluginId: string, previousJson: string) => void;
   /** Records a contained plugin failure in the diagnostics panel. */
   reportPluginError: (pluginId: string, action: string, error: unknown) => void;
   /** Binds a temporal layer to the Time Slider and opens its dock. */
@@ -825,7 +828,7 @@ export function createAppAPI(
         host.reportPluginError(pluginId, "deactivate", error);
         return false;
       }
-      host.persistProjectPluginState(before);
+      host.savePluginChoice(pluginId, before);
       return !manager.isActive(pluginId);
     },
     getTimelineState: host.getTimelineState,
