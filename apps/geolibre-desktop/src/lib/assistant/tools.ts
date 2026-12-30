@@ -20,7 +20,7 @@ import { z } from "zod";
 import { loadScriptingApi } from "../scripting/load-scripting-api";
 import { projectedGeoJsonCrs } from "../crs-utils";
 import { consoleDeps, runConsoleCode } from "../pyodide/pyodide-console";
-import { rewriteCloudUrls } from "../sql-cloud-urls";
+import { extractExternalSourceUrls, isGdalVsiPath, rewriteCloudUrls } from "../sql-cloud-urls";
 import { cleanStatement, maskSqlLiterals, runSqlQuery } from "../sql-workspace";
 import { createXyzTileUrlTemplate } from "../xyz-url";
 import { findNamedTileBasemap, NAMED_TILE_BASEMAPS } from "./basemaps";
@@ -376,6 +376,12 @@ function assertLiteralReaderArguments(sql: string): void {
         `DuckDB reader ${fnName}() in assistant SQL requires a plain string literal source path.`,
       );
     }
+
+    for (const argTok of argTokens) {
+      if (argTok.kind === "string" && isGdalVsiPath(argTok.value)) {
+        throw new Error("GDAL virtual filesystem (/vsi*) paths are not allowed in assistant SQL.");
+      }
+    }
   }
 }
 
@@ -390,6 +396,21 @@ function assertLiteralReaderArguments(sql: string): void {
 export function assertPublicSqlRemoteUrls(sql: string): void {
   assertLiteralReaderArguments(sql);
   const rewritten = rewriteCloudUrls(sql);
+  for (const sourceUrl of extractExternalSourceUrls(rewritten)) {
+    if (isGdalVsiPath(sourceUrl)) {
+      throw new Error("GDAL virtual filesystem (/vsi*) paths are not allowed in assistant SQL.");
+    }
+  }
+  // Inspect decoded string literals (including E'...' escape strings) after
+  // cloud-URL rewriting so escaped URLs or non-HTTP(S) schemes cannot bypass
+  // the raw-SQL URL scan.
+  for (const token of tokenizeAssistantSql(rewritten)) {
+    if (token.kind !== "string") continue;
+    for (const match of token.value.matchAll(SQL_URL_RE)) {
+      const raw = match[1].replace(/[;,]+$/, "");
+      assertPublicHttpUrl(raw);
+    }
+  }
   for (const candidateSql of [sql, rewritten]) {
     for (const match of candidateSql.matchAll(SQL_URL_RE)) {
       const raw = match[1].replace(/[;,]+$/, "");
@@ -637,6 +658,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       }
       assertPublicSqlRemoteUrls(input.sql);
       const result = await runSqlQuery(input.sql, store().layers, undefined, {
+        allowCredentialedCloudUrls: false,
         validateRemoteUrl: assertPublicHttpUrl,
       });
       // An empty source list means the query reads no layer, table or file, so
@@ -692,7 +714,33 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 30_000);
       try {
-        const response = await fetch(input.url, { signal: controller.signal });
+        let response: Response;
+        try {
+          response = await fetch(input.url, {
+            signal: controller.signal,
+            redirect: "error",
+            credentials: "omit",
+          });
+        } catch (error) {
+          if (error instanceof TypeError && !controller.signal.aborted) {
+            const cause = (error as { cause?: unknown }).cause;
+            const detail =
+              cause instanceof Error
+                ? cause.message
+                : typeof cause === "string"
+                  ? cause
+                  : error.message;
+            if (/redirect/i.test(detail)) {
+              throw new Error(
+                `Refusing to follow HTTP redirect for "${input.url}". Provide the final direct URL instead.`,
+              );
+            }
+            throw new Error(
+              `Fetch failed for "${input.url}" (redirects are blocked; if this URL redirects, provide the final direct URL instead): ${detail}`,
+            );
+          }
+          throw error;
+        }
         if (!response.ok) {
           throw new Error(`Fetch failed: ${response.status} ${response.statusText}`);
         }

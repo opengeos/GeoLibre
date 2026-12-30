@@ -7,8 +7,11 @@
 // Kept free of Tauri / MapLibre imports so it can be unit-tested under Node.
 
 import type { GeoLibreLayer } from "@geolibre/core";
-import { gunzipSync, unzlibSync } from "fflate";
 import type { Database, SqlValue, Statement } from "sql.js";
+import { DecompressionLimitError, gunzipBounded, unzlibBounded } from "./bounded-inflate";
+
+/** Hard upper bound on a single decompressed MBTiles tile payload (32 MiB). */
+export const MAX_MBTILES_TILE_BYTES = 32 * 1024 * 1024;
 
 /**
  * Largest `.mbtiles` the browser will open. The whole file is read into an
@@ -252,17 +255,21 @@ export function readMbtilesMetadataFromDb(db: Database, fallbackName: string): M
 }
 
 /** Inflate gzip- or zlib-wrapped tile payloads; anything else is returned as-is. */
-export function decompressTileData(data: Uint8Array): Uint8Array {
+export function decompressTileData(
+  data: Uint8Array,
+  maxBytes: number = MAX_MBTILES_TILE_BYTES,
+): Uint8Array {
   if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
-    return gunzipSync(data);
+    return gunzipBounded(data, maxBytes, "MBTiles tile");
   }
   if (data.length > 2 && data[0] === 0x78) {
     try {
-      const inflated = unzlibSync(data);
+      const inflated = unzlibBounded(data, maxBytes, "MBTiles tile");
       // fflate yields an empty result (rather than throwing) for some bogus
       // streams; a real zlib tile never inflates to nothing.
       if (inflated.length > 0) return inflated;
-    } catch {
+    } catch (error) {
+      if (error instanceof DecompressionLimitError) throw error;
       // Not actually zlib (e.g. a raster payload that merely starts with 'x').
     }
   }

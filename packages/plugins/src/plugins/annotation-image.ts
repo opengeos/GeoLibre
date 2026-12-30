@@ -241,18 +241,26 @@ function sanitizeSvgNodeTree(root: Element): void {
     const attrs = Array.from(el.attributes);
     for (const attr of attrs) {
       const name = attr.name.toLowerCase();
+      const rawLocal = attr.localName || name;
+      const colonIdx = rawLocal.lastIndexOf(":");
+      const localName = (colonIdx >= 0 ? rawLocal.slice(colonIdx + 1) : rawLocal).toLowerCase();
       const val = attr.value.trim();
-      if (name.startsWith("on")) {
+      if (name.startsWith("on") || localName.startsWith("on")) {
         el.removeAttribute(attr.name);
         continue;
       }
-      if (name === "href" || name === "xlink:href" || name === "src") {
+      if (
+        localName === "href" ||
+        localName === "src" ||
+        localName === "action" ||
+        localName === "formaction"
+      ) {
         if (!val.startsWith("#") && !SAFE_DATA_RASTER_HREF.test(val)) {
           el.removeAttribute(attr.name);
         }
         continue;
       }
-      if (name === "style") {
+      if (localName === "style") {
         el.setAttribute(attr.name, sanitizeSvgStyleText(val));
       }
     }

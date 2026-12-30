@@ -1,6 +1,6 @@
 import { isHeaderReferenceOnly } from "./header-references";
 import projectConstants from "./project-constants.json";
-import type { GeoLibreProject, LayerConnection } from "./types";
+import type { GeoLibreProject, LayerConnection, LayerStyle } from "./types";
 
 /**
  * Project fields whose values are credentials. Keep this registry as the
@@ -398,6 +398,463 @@ export function redactUrlCredentials(value: string): string {
   return redactSingleUrlCredentials(value);
 }
 
+function decodeXmlTextEntities(raw: string): string {
+  return raw.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (match, ref: string) => {
+    if (ref.startsWith("#x") || ref.startsWith("#X")) {
+      const code = parseInt(ref.slice(2), 16);
+      if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
+      return String.fromCodePoint(code);
+    }
+    if (ref.startsWith("#")) {
+      const code = Number(ref.slice(1));
+      if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
+      return String.fromCodePoint(code);
+    }
+    switch (ref.toLowerCase()) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      case "apos":
+        return "'";
+      default:
+        return match;
+    }
+  });
+}
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+const SVG_DATA_URL_RE = /^(data:image\/svg\+xml[^,]*),(.*)$/is;
+const MAX_SVG_DATA_URL_DEPTH = 8;
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isSchemeChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 || // +
+    code === 45 || // -
+    code === 46 // .
+  );
+}
+
+/**
+ * Redact URLs inside an already XML-decoded text string (attribute value,
+ * text node, CDATA, or `<style>` body), stopping at an unmatched `)` only when
+ * directly preceded by CSS `url(`. Uses forward `indexOf("://")` scanning so
+ * attacker-controlled runs like `a.a.a...` stay strictly O(n).
+ */
+function redactUrlsInDecodedSvgText(text: string): string {
+  if (!text.includes("://")) return text;
+  let out = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const sep = text.indexOf("://", searchFrom);
+    if (sep === -1) break;
+    let start = sep;
+    while (start > cursor && isSchemeChar(text.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    if (start === sep || !isAsciiAlpha(text.charCodeAt(start))) {
+      searchFrom = sep + 3;
+      continue;
+    }
+    // Bounded lookbehind window avoids quadratic prefix slicing on large SVGs.
+    const prefixWindow = text.slice(Math.max(0, start - 64), start);
+    const inCssUrl = /url\(\s*$/i.test(prefixWindow);
+    let end = sep + 3;
+    let parenDepth = 0;
+    while (end < text.length) {
+      const ch = text[end];
+      if (/\s/.test(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">") break;
+      if (inCssUrl) {
+        if (ch === "(") {
+          parenDepth += 1;
+        } else if (ch === ")") {
+          if (parenDepth === 0) break;
+          parenDepth -= 1;
+        }
+      }
+      end += 1;
+    }
+    const rawUrl = text.slice(start, end);
+    const redacted = redactSingleUrlCredentials(rawUrl);
+    out += text.slice(cursor, start);
+    out += redacted;
+    cursor = end;
+    searchFrom = end;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
+function escapeXmlTextNode(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\]\]>/g, "]]&gt;");
+}
+
+function redactDecodedSvgAttributeValue(decoded: string): string {
+  if (!decoded.includes("://")) return decoded;
+  const firstScheme = decoded.indexOf("://");
+  const hasMultipleUrls = decoded.indexOf("://", firstScheme + 3) !== -1;
+  const isStandaloneUrl =
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(decoded) && !/\s/.test(decoded) && !hasMultipleUrls;
+  if (isStandaloneUrl) {
+    return redactSingleUrlCredentials(decoded);
+  }
+  return redactUrlsInDecodedSvgText(decoded);
+}
+
+function isXmlTagStartChar(code: number): boolean {
+  return isAsciiAlpha(code) || code === 95 || code === 58; // A-Z, a-z, _, :
+}
+
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+/**
+ * Linear, forward-only XML/SVG redactor. Scans comments, CDATA sections,
+ * element start-tag attributes, and text nodes in one O(n) pass so stray
+ * quotes in comments or text cannot mask attributes, mixed CDATA + entity
+ * text is handled segment by segment, and large SVGs never backtrack.
+ */
+function redactSvgMarkup(svg: string, depth = 0): string {
+  const n = svg.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    if (svg.charCodeAt(i) !== 60) {
+      // Ordinary text node (covers `<metadata>`, `<text>`, and non-CDATA `<style>` segments).
+      const nextLt = svg.indexOf("<", i);
+      const end = nextLt === -1 ? n : nextLt;
+      const slice = svg.slice(i, end);
+      if (slice.includes("://") || slice.includes("&")) {
+        const decoded = slice.includes("&") ? decodeXmlTextEntities(slice) : slice;
+        const redacted = redactUrlsInDecodedSvgText(decoded);
+        out += redacted !== decoded ? escapeXmlTextNode(redacted) : slice;
+      } else {
+        out += slice;
+      }
+      i = end;
+      continue;
+    }
+
+    // Comment: `<!-- ... -->`
+    if (svg.startsWith("<!--", i)) {
+      const close = svg.indexOf("-->", i + 4);
+      const end = close === -1 ? n : close + 3;
+      const bodyEnd = close === -1 ? n : close;
+      const body = svg.slice(i + 4, bodyEnd);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out += redacted !== body ? `<!--${redacted}${close === -1 ? "" : "-->"}` : svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // CDATA section: `<![CDATA[ ... ]]>`
+    if (svg.startsWith("<![CDATA[", i)) {
+      const close = svg.indexOf("]]>", i + 9);
+      const end = close === -1 ? n : close + 3;
+      const bodyEnd = close === -1 ? n : close;
+      const body = svg.slice(i + 9, bodyEnd);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out +=
+        redacted !== body ? `<![CDATA[${redacted}${close === -1 ? "" : "]]>"}` : svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Processing instruction: `<? ... ?>`
+    if (svg.startsWith("<?", i)) {
+      const close = svg.indexOf("?>", i + 2);
+      const end = close === -1 ? n : close + 2;
+      const bodyEnd = close === -1 ? n : close;
+      const body = svg.slice(i + 2, bodyEnd);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out += redacted !== body ? `<?${redacted}${close === -1 ? "" : "?>"}` : svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Declaration (`<!DOCTYPE ...>` including optional `[ ... ]` internal subset)
+    if (i + 1 < n && svg.charCodeAt(i + 1) === 33) {
+      let cursor = i + 2;
+      let bracketDepth = 0;
+      let inQuote = 0;
+      while (cursor < n) {
+        const c = svg.charCodeAt(cursor);
+        if (inQuote !== 0) {
+          if (c === inQuote) inQuote = 0;
+        } else if (c === 34 || c === 39) {
+          inQuote = c;
+        } else if (c === 91) {
+          bracketDepth += 1;
+        } else if (c === 93 && bracketDepth > 0) {
+          bracketDepth -= 1;
+        } else if (c === 62 && bracketDepth === 0) {
+          break;
+        }
+        cursor += 1;
+      }
+      const closed = cursor < n && svg.charCodeAt(cursor) === 62;
+      const end = closed ? cursor + 1 : n;
+      const body = svg.slice(i + 2, cursor);
+      const redacted = redactUrlsInDecodedSvgText(body);
+      out += redacted !== body ? `<!${redacted}${closed ? ">" : ""}` : svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Closing tag (`</...>`)
+    if (i + 1 < n && svg.charCodeAt(i + 1) === 47) {
+      const close = svg.indexOf(">", i + 2);
+      const end = close === -1 ? n : close + 1;
+      out += svg.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Element start tag: `<tagName attr="val" ...>`
+    if (i + 1 < n && isXmlTagStartChar(svg.charCodeAt(i + 1))) {
+      const tagStart = i;
+      i += 2;
+      while (i < n) {
+        const c = svg.charCodeAt(i);
+        if (isXmlWhitespace(c) || c === 62 || c === 47) break;
+        i += 1;
+      }
+      out += svg.slice(tagStart, i);
+
+      while (i < n) {
+        // Whitespace before next attribute or tag close
+        const wsStart = i;
+        while (i < n && isXmlWhitespace(svg.charCodeAt(i))) i += 1;
+        if (i > wsStart) out += svg.slice(wsStart, i);
+        if (i >= n) break;
+
+        const ch = svg.charCodeAt(i);
+        if (ch === 62) {
+          out += ">";
+          i += 1;
+          break;
+        }
+        if (ch === 47 && i + 1 < n && svg.charCodeAt(i + 1) === 62) {
+          out += "/>";
+          i += 2;
+          break;
+        }
+
+        // Attribute name
+        const nameStart = i;
+        while (i < n) {
+          const c = svg.charCodeAt(i);
+          if (isXmlWhitespace(c) || c === 61 || c === 62 || c === 47 || c === 34 || c === 39) {
+            break;
+          }
+          i += 1;
+        }
+        if (i === nameStart) {
+          // Unexpected character inside start tag; consume one char to guarantee progress.
+          out += svg[i];
+          i += 1;
+          continue;
+        }
+        out += svg.slice(nameStart, i);
+
+        // Optional whitespace before `=`
+        const preEqStart = i;
+        while (i < n && isXmlWhitespace(svg.charCodeAt(i))) i += 1;
+        if (i > preEqStart) out += svg.slice(preEqStart, i);
+
+        if (i >= n || svg.charCodeAt(i) !== 61) continue;
+        out += "=";
+        i += 1;
+
+        // Optional whitespace after `=`
+        const postEqStart = i;
+        while (i < n && isXmlWhitespace(svg.charCodeAt(i))) i += 1;
+        if (i > postEqStart) out += svg.slice(postEqStart, i);
+        if (i >= n) break;
+
+        const quoteCode = svg.charCodeAt(i);
+        if (quoteCode === 34 || quoteCode === 39) {
+          const quote = svg[i];
+          const valStart = i + 1;
+          const closeIdx = svg.indexOf(quote, valStart);
+          if (closeIdx === -1) {
+            out += svg.slice(i);
+            i = n;
+            break;
+          }
+          const rawVal = svg.slice(valStart, closeIdx);
+          const decoded = rawVal.includes("&") ? decodeXmlTextEntities(rawVal) : rawVal;
+          let redacted = decoded;
+          if (SVG_DATA_URL_RE.test(decoded.trim())) {
+            // Fail closed when recursion depth is exceeded so deeply nested
+            // SVG data URLs cannot smuggle unchecked credentials.
+            redacted =
+              depth < MAX_SVG_DATA_URL_DEPTH ? redactSvgCredentials(decoded, depth + 1) : "";
+          } else if (decoded.includes("://")) {
+            redacted = redactDecodedSvgAttributeValue(decoded);
+          }
+          out +=
+            redacted !== decoded
+              ? `${quote}${escapeXmlText(redacted)}${quote}`
+              : `${quote}${rawVal}${quote}`;
+          i = closeIdx + 1;
+        } else {
+          const unqStart = i;
+          while (i < n) {
+            const c = svg.charCodeAt(i);
+            if (isXmlWhitespace(c) || c === 62) break;
+            if (c === 47 && i + 1 < n && svg.charCodeAt(i + 1) === 62) break;
+            i += 1;
+          }
+          out += svg.slice(unqStart, i);
+        }
+      }
+      continue;
+    }
+
+    // Stray `<` in text content: emit literally and advance by 1.
+    out += "<";
+    i += 1;
+  }
+
+  return out;
+}
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+/**
+ * Tolerant byte-wise percent decoder: decodes valid `%XX` hex octets into
+ * UTF-8 while preserving stray `%` characters (such as `width="100%"`).
+ */
+function tolerantPercentDecodeUtf8(raw: string): string {
+  if (!raw.includes("%")) return raw;
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) === 37 && i + 2 < raw.length) {
+      const hi = hexNibble(raw.charCodeAt(i + 1));
+      const lo = hexNibble(raw.charCodeAt(i + 2));
+      if (hi !== -1 && lo !== -1) {
+        bytes.push((hi << 4) | lo);
+        i += 2;
+        continue;
+      }
+    }
+    const cp = raw.codePointAt(i)!;
+    if (cp < 0x80) {
+      bytes.push(cp);
+    } else {
+      for (const b of encoder.encode(String.fromCodePoint(cp))) bytes.push(b);
+      if (cp > 0xffff) i += 1;
+    }
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes));
+}
+
+function base64ToUtf8(b64: string): string | null {
+  try {
+    const normalized = b64.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const binary = atob(normalized + "=".repeat(padLen));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Remove credentials from URLs embedded in SVG style values (`markerSvg`,
+ * `fillPatternSvg`), supporting standalone HTTP(S) URLs, `data:image/svg+xml`
+ * data URLs (percent-encoded and base64, including nested data URLs), XML
+ * attributes, text nodes, CDATA, and inline `<style>` blocks.
+ */
+function redactSvgCredentials(svg: string, depth = 0): string {
+  const trimmed = svg.trim();
+  if (!trimmed) return svg;
+  // 1. Inline SVG data URLs (`data:image/svg+xml,...` or `;base64,...`).
+  const dataMatch = SVG_DATA_URL_RE.exec(trimmed);
+  if (dataMatch) {
+    const [, header, payload] = dataMatch;
+    // Tolerantly percent-decode the data-URL body before selecting the base64
+    // or XML path so percent-encoded base64 (`%2F`, `%3D`) and payloads with
+    // stray percent signs (`width="100%"`) both decode cleanly.
+    const percentDecoded = tolerantPercentDecodeUtf8(payload);
+    if (/;base64\b/i.test(header)) {
+      const decoded = base64ToUtf8(percentDecoded);
+      // Fail closed when a base64 SVG data URL cannot be decoded so
+      // uninspectable payloads never pass credentials through unchanged.
+      if (decoded === null) return "";
+      const redacted = redactSvgMarkup(decoded, depth);
+      if (redacted === decoded) return svg;
+      return `${header},${utf8ToBase64(redacted)}`;
+    }
+    const redacted = redactSvgMarkup(percentDecoded, depth);
+    if (redacted === percentDecoded) return svg;
+    return `${header},${encodeURIComponent(redacted)}`;
+  }
+  // 2. Standalone image URLs (plain HTTP(S), without SVG XML markup).
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/[\s<>]/.test(trimmed)) {
+    return redactUrlCredentials(svg);
+  }
+  // 3. Raw SVG XML markup.
+  return redactSvgMarkup(svg, depth);
+}
+
+function redactStyleSvgFields<T extends { markerSvg?: string; fillPatternSvg?: string }>(
+  style: T,
+  basePath: string,
+  accumulator: RedactionAccumulator,
+): T {
+  let nextStyle: T | null = null;
+  for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
+    const rawSvg = style[svgField];
+    if (typeof rawSvg !== "string" || !rawSvg) continue;
+    const redactedSvg = redactSvgCredentials(rawSvg);
+    if (redactedSvg !== rawSvg) {
+      recordRedaction(accumulator, `${basePath}.${svgField}`, rawSvg);
+      nextStyle = { ...(nextStyle ?? style), [svgField]: redactedSvg };
+    }
+  }
+  return nextStyle ?? style;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -668,6 +1125,14 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
   if (basemapStyleUrl !== project.basemapStyleUrl) {
     recordRedaction(accumulator, "basemapStyleUrl", project.basemapStyleUrl);
   }
+  let overviewMap = project.overviewMap;
+  if (overviewMap && typeof overviewMap.basemapStyleUrl === "string") {
+    const redactedOverviewBasemap = redactUrlCredentials(overviewMap.basemapStyleUrl);
+    if (redactedOverviewBasemap !== overviewMap.basemapStyleUrl) {
+      recordRedaction(accumulator, "overviewMap.basemapStyleUrl", overviewMap.basemapStyleUrl);
+      overviewMap = { ...overviewMap, basemapStyleUrl: redactedOverviewBasemap };
+    }
+  }
   const geocoding = project.preferences?.geocoding
     ? { ...project.preferences.geocoding, apiKeys: {} }
     : project.preferences?.geocoding;
@@ -788,9 +1253,13 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             : {}),
         }
       : undefined;
+    const cleanStyle = layer.style
+      ? redactStyleSvgFields(layer.style, `layers[${index}].style`, accumulator)
+      : layer.style;
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
+      ...(cleanStyle !== layer.style ? { style: cleanStyle } : {}),
       source: redactLayerConfigField(
         "source",
         layer.source,
@@ -893,6 +1362,40 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     };
   }
 
+  let styles = project.styles;
+  if (isPlainObject(styles)) {
+    let changed = false;
+    const nextStyles: Record<string, LayerStyle> = {};
+    for (const [styleId, entry] of Object.entries(styles)) {
+      if (styleId === "__proto__") continue;
+      if (isPlainObject(entry)) {
+        const cleanEntry = redactStyleSvgFields(entry, `styles.${styleId}`, accumulator);
+        if (cleanEntry !== entry) changed = true;
+        nextStyles[styleId] = cleanEntry as LayerStyle;
+      } else {
+        nextStyles[styleId] = entry as LayerStyle;
+      }
+    }
+    if (changed) styles = nextStyles;
+  }
+
+  let styleLibrary = project.styleLibrary;
+  if (Array.isArray(styleLibrary)) {
+    let changed = false;
+    const nextLibrary = styleLibrary.map((entry, entryIndex) => {
+      if (!entry?.style) return entry;
+      const cleanStyle = redactStyleSvgFields(
+        entry.style,
+        `styleLibrary[${entryIndex}].style`,
+        accumulator,
+      );
+      if (cleanStyle === entry.style) return entry;
+      changed = true;
+      return { ...entry, style: cleanStyle };
+    });
+    if (changed) styleLibrary = nextLibrary;
+  }
+
   return {
     project: {
       // Remaining project-level fields are structural/user content with no
@@ -900,6 +1403,9 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
       // future field (for example a processing parameter) accepts credentials.
       ...project,
       basemapStyleUrl,
+      ...(overviewMap ? { overviewMap } : {}),
+      ...(styles ? { styles } : {}),
+      ...(styleLibrary ? { styleLibrary } : {}),
       ...(preferences ? { preferences } : {}),
       layers,
       ...(plugins ? { plugins } : {}),

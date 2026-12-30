@@ -6,8 +6,9 @@
  * KMZ pyramid from disk when a saved project is reopened.
  */
 
-import { hasPathTraversal } from "@geolibre/core";
+import { hasPathTraversal, isPrivateHostname, redactUrlCredentials } from "@geolibre/core";
 import type { Feature, FeatureCollection } from "geojson";
+import { concatByteChunks } from "../bounded-inflate";
 import type { DuckDbVectorLoadOptions } from "../duckdb-vector-guard";
 import type { DuckDbVectorFile } from "../duckdb-vector-loader";
 import { isTauri } from "../is-tauri";
@@ -598,6 +599,55 @@ const MAX_MODEL_GLB_BYTES = 24 * 1024 * 1024;
 // so the source limit is more generous than the GLB output limit.
 const MAX_DAE_SOURCE_BYTES = 64 * 1024 * 1024;
 
+// Cap remote `<Model>` fetches and aggregate prefetched texture bytes per
+// KML/KMZ document so a hostile file listing many remote `.dae` URLs cannot
+// issue unbounded outbound requests or buffer gigabytes of texture data.
+const MAX_REMOTE_KML_MODELS = 16;
+const MAX_REMOTE_DAE_TEXTURE_FETCHES_PER_DOC = 64;
+const MAX_REMOTE_DAE_TEXTURE_BYTES_PER_DOC = 64 * 1024 * 1024;
+
+interface RemoteModelBudget {
+  takeModelSlot(): boolean;
+  takeTextureSlot(): boolean;
+  remainingTextureBytes(): number;
+  consumeTextureBytes(bytes: number): boolean;
+}
+
+function createRemoteModelBudget(): RemoteModelBudget {
+  let count = 0;
+  let textureCount = 0;
+  let warned = false;
+  let remainingBytes = MAX_REMOTE_DAE_TEXTURE_BYTES_PER_DOC;
+  return {
+    takeModelSlot() {
+      if (count >= MAX_REMOTE_KML_MODELS) {
+        if (!warned) {
+          warned = true;
+          console.warn(
+            `Skipping remaining remote KML models: exceeded limit of ${MAX_REMOTE_KML_MODELS} remote models per document.`,
+          );
+        }
+        return false;
+      }
+      count += 1;
+      return true;
+    },
+    takeTextureSlot() {
+      if (textureCount >= MAX_REMOTE_DAE_TEXTURE_FETCHES_PER_DOC) return false;
+      textureCount += 1;
+      return true;
+    },
+    remainingTextureBytes() {
+      return remainingBytes;
+    },
+    consumeTextureBytes(bytes: number) {
+      if (bytes > remainingBytes) return false;
+      remainingBytes -= bytes;
+      return true;
+    },
+  };
+}
+
 // The display name for a model layer. An unnamed `<Model>` falls back to a
 // path-derived name; when a file has several such models the 1-based `index`
 // disambiguates them so they are not all named identically. This resolves the
@@ -649,7 +699,6 @@ async function daeToGlbDataUrl(
   daeText: string,
   href: string,
   resolveTexture?: (path: string) => Uint8Array | undefined,
-  basePath = "",
 ): Promise<{
   url: string;
   radiusMeters: number;
@@ -673,11 +722,10 @@ async function daeToGlbDataUrl(
     const { glb, radiusMeters, verticalMinMeters, verticalMaxMeters } = await convertDaeToGlb(
       daeText,
       modifier,
-      basePath,
     );
     if (glb.length > MAX_MODEL_GLB_BYTES) {
       console.warn(
-        `Skipping a KML model: "${href}" converts to ${Math.round(
+        `Skipping a KML model: "${redactUrlCredentials(href)}" converts to ${Math.round(
           glb.length / (1024 * 1024),
         )} MB, over the ${Math.round(MAX_MODEL_GLB_BYTES / (1024 * 1024))} MB inline limit.`,
       );
@@ -686,7 +734,7 @@ async function daeToGlbDataUrl(
     const url = await bytesToDataUrl(glb, "model/gltf-binary");
     return { url, radiusMeters, verticalMinMeters, verticalMaxMeters };
   } catch (error) {
-    console.warn(`Could not convert the KML model "${href}" to glTF.`, error);
+    console.warn(`Could not convert the KML model "${redactUrlCredentials(href)}" to glTF.`, error);
     return null;
   } finally {
     for (const url of blobUrls) URL.revokeObjectURL(url);
@@ -715,9 +763,10 @@ async function modelsFromKmz(
 
   const models: LoadedModel[] = [];
   const total = parsed.length;
+  const budget = createRemoteModelBudget();
   for (const [index, { model, baseDir }] of parsed.entries()) {
     if (isHttpUrl(model.href)) {
-      const converted = await fetchDaeAsGlbDataUrl(model.href);
+      const converted = await fetchDaeAsGlbDataUrl(model.href, budget);
       if (converted) models.push(kmlModelLayer(model, converted, path, index, total));
       continue;
     }
@@ -770,51 +819,232 @@ async function modelsFromKmz(
   return models;
 }
 
-// Fetch an absolute-URL `.dae`, convert it to a GLB data URL. Textures resolve
-// against the mesh's URL directory (best effort; a CORS-blocked fetch is
-// skipped). Returns null on any failure.
-async function fetchDaeAsGlbDataUrl(href: string): Promise<{
+async function readResponseBytesWithinLimit(
+  response: Response,
+  limit: number,
+): Promise<Uint8Array | null> {
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return bytes.byteLength > limit ? null : bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return concatByteChunks(chunks, total);
+}
+
+const MAX_REMOTE_DAE_TEXTURES = 16;
+
+function xmlElementLocalName(el: Element): string {
+  const raw = el.localName || el.tagName || "";
+  const colonIdx = raw.lastIndexOf(":");
+  return (colonIdx >= 0 ? raw.slice(colonIdx + 1) : raw).toLowerCase();
+}
+
+/**
+ * Extract `<init_from>` texture references from `<library_images><image>`
+ * elements using `DOMParser` so XML comments, self-closing `<image/>` tags,
+ * numeric character references, and CDATA sections are parsed in linear time
+ * identically to `ColladaLoader`.
+ */
+function extractColladaImageRefs(daeText: string): string[] {
+  if (!/<(?:\w+:)?init_from[\s>]/i.test(daeText)) return [];
+  if (typeof DOMParser === "undefined") return [];
+  const doc = new DOMParser().parseFromString(daeText, "application/xml");
+  if (!doc.documentElement || doc.getElementsByTagName("parsererror").length > 0) {
+    return [];
+  }
+  const refs: string[] = [];
+  const stack: Element[] = [doc.documentElement];
+  while (stack.length > 0) {
+    const el = stack.pop()!;
+    const name = xmlElementLocalName(el);
+    if (name === "library_images") {
+      for (const imgEl of Array.from(el.children)) {
+        if (xmlElementLocalName(imgEl) !== "image") continue;
+        for (const child of Array.from(imgEl.children)) {
+          if (xmlElementLocalName(child) !== "init_from") continue;
+          const text = child.textContent?.trim();
+          if (text) refs.push(text);
+        }
+      }
+      continue;
+    }
+    for (const child of Array.from(el.children)) {
+      stack.push(child);
+    }
+  }
+  return refs;
+}
+
+function resolveRemoteTextureHref(rawRef: string, basePath: string): string | null {
+  const trimmed = rawRef.trim();
+  if (!trimmed || /^data:|^blob:/i.test(trimmed)) return null;
+  try {
+    const parsed = basePath ? new URL(trimmed, basePath) : new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (isPrivateHostname(parsed.hostname)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pre-fetch remote COLLADA `<library_images>` textures using `fetch` with
+ * `redirect: "error"`, `credentials: "omit"`, public-host validation, and
+ * per-texture + per-document byte caps, returning a local resolver so
+ * `ColladaLoader` never issues direct `<img>` network requests (which follow
+ * redirects and send cookies).
+ */
+async function prefetchRemoteDaeTextures(
+  daeText: string,
+  basePath: string,
+  budget?: RemoteModelBudget,
+): Promise<(texturePath: string) => Uint8Array | undefined> {
+  const fetchedByUrl = new Map<string, Uint8Array>();
+  const candidateUrls: string[] = [];
+  const seen = new Set<string>();
+  for (const rawRef of extractColladaImageRefs(daeText)) {
+    const resolvedUrl = resolveRemoteTextureHref(rawRef, basePath);
+    if (!resolvedUrl || seen.has(resolvedUrl)) continue;
+    seen.add(resolvedUrl);
+    candidateUrls.push(resolvedUrl);
+    if (candidateUrls.length >= MAX_REMOTE_DAE_TEXTURES) break;
+  }
+
+  const TEXTURE_FETCH_CONCURRENCY = 4;
+  for (let i = 0; i < candidateUrls.length; i += TEXTURE_FETCH_CONCURRENCY) {
+    if (budget && budget.remainingTextureBytes() <= 0) break;
+    const batch = candidateUrls.slice(i, i + TEXTURE_FETCH_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (url) => {
+        if (budget && !budget.takeTextureSlot()) return;
+        const cap = budget
+          ? Math.min(MAX_OVERLAY_IMAGE_BYTES, budget.remainingTextureBytes())
+          : MAX_OVERLAY_IMAGE_BYTES;
+        if (cap <= 0) return;
+        try {
+          const response = await fetch(url, {
+            redirect: "error",
+            credentials: "omit",
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!response.ok) return;
+          const contentLength = response.headers.get("content-length");
+          if (contentLength !== null && Number(contentLength) > cap) return;
+          const bytes = await readResponseBytesWithinLimit(response, cap);
+          if (
+            bytes &&
+            bytes.byteLength > 0 &&
+            (!budget || budget.consumeTextureBytes(bytes.byteLength))
+          ) {
+            fetchedByUrl.set(url, bytes);
+          }
+        } catch {
+          // Blocked redirect, CORS error, timeout, or network error: skip texture.
+        }
+      }),
+    );
+  }
+
+  return (texturePath: string): Uint8Array | undefined => {
+    const resolvedUrl = resolveRemoteTextureHref(texturePath, basePath);
+    return resolvedUrl ? fetchedByUrl.get(resolvedUrl) : undefined;
+  };
+}
+
+// Fetch an absolute-URL `.dae`, convert it to a GLB data URL. Textures are
+// pre-fetched with `redirect: "error"` and `credentials: "omit"` against the
+// mesh's URL directory so `ColladaLoader` never issues direct network `<img>`
+// requests. `isPrivateHostname` checks the literal host only (client-side DNS
+// resolution is unavailable). Returns null on any failure.
+async function fetchDaeAsGlbDataUrl(
+  href: string,
+  budget?: RemoteModelBudget,
+): Promise<{
   url: string;
   radiusMeters: number;
   verticalMinMeters: number;
   verticalMaxMeters: number;
 } | null> {
+  const safeHref = redactUrlCredentials(href);
+  let parsed: URL;
+  try {
+    parsed = new URL(href.trim());
+  } catch {
+    console.warn(`Skipping a KML model: invalid URL "${safeHref}".`);
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    console.warn(`Skipping a KML model: unsupported scheme "${parsed.protocol}".`);
+    return null;
+  }
+  if (isPrivateHostname(parsed.hostname)) {
+    console.warn(
+      `Skipping a KML model: refusing to fetch private/loopback host "${parsed.hostname}".`,
+    );
+    return null;
+  }
+  if (budget && !budget.takeModelSlot()) {
+    return null;
+  }
   try {
     // Bound the fetch so an unresponsive host can't hang the whole KML/KMZ load
     // (models are resolved sequentially), mirroring the texture-load timeout.
-    const response = await fetch(href, { signal: AbortSignal.timeout(15000) });
+    const response = await fetch(parsed.href, {
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(15000),
+    });
     if (!response.ok) {
-      console.warn(`Skipping a KML model: fetching "${href}" returned ${response.status}.`);
+      console.warn(`Skipping a KML model: fetching "${safeHref}" returned ${response.status}.`);
       return null;
     }
-    // Best-effort size guard before buffering the whole body (mirrors the
-    // Content-Length pre-check in `openRecentProjectFile`). A chunked response
-    // with no Content-Length still falls through to the post-read check below.
+    // Best-effort size guard before streaming the body. A chunked response with
+    // no Content-Length is still bounded by the streaming byte cap below.
     const contentLength = response.headers.get("content-length");
     if (contentLength !== null && Number(contentLength) > MAX_DAE_SOURCE_BYTES) {
       console.warn(
-        `Skipping a KML model: "${href}" is ${Math.round(
+        `Skipping a KML model: "${safeHref}" is ${Math.round(
           Number(contentLength) / (1024 * 1024),
         )} MB, over the ${Math.round(MAX_DAE_SOURCE_BYTES / (1024 * 1024))} MB limit.`,
       );
       return null;
     }
-    const daeText = await response.text();
-    // Measure real byte size (not UTF-16 code units) so the cap matches the
-    // archive path's `Uint8Array.length` check.
-    const daeBytes = new Blob([daeText]).size;
-    if (daeBytes > MAX_DAE_SOURCE_BYTES) {
+    const bytes = await readResponseBytesWithinLimit(response, MAX_DAE_SOURCE_BYTES);
+    if (!bytes) {
       console.warn(
-        `Skipping a KML model: "${href}" is ${Math.round(
-          daeBytes / (1024 * 1024),
-        )} MB, over the ${Math.round(MAX_DAE_SOURCE_BYTES / (1024 * 1024))} MB limit.`,
+        `Skipping a KML model: "${safeHref}" exceeded the ${Math.round(
+          MAX_DAE_SOURCE_BYTES / (1024 * 1024),
+        )} MB limit.`,
       );
       return null;
     }
-    const basePath = href.slice(0, href.lastIndexOf("/") + 1);
-    return await daeToGlbDataUrl(daeText, href, undefined, basePath);
+    const daeText = new TextDecoder("utf-8").decode(bytes);
+    const basePath = parsed.href.slice(0, parsed.href.lastIndexOf("/") + 1);
+    const resolveTexture = await prefetchRemoteDaeTextures(daeText, basePath, budget);
+    return await daeToGlbDataUrl(daeText, href, resolveTexture);
   } catch (error) {
-    console.warn(`Skipping a KML model: could not fetch "${href}".`, error);
+    if (error instanceof TypeError) {
+      console.warn(
+        `Skipping a KML model: could not fetch "${safeHref}" (HTTP redirects are blocked; use the final direct URL if this resource redirects).`,
+        error,
+      );
+    } else {
+      console.warn(`Skipping a KML model: could not fetch "${safeHref}".`, error);
+    }
     return null;
   }
 }
@@ -827,6 +1057,7 @@ export async function modelsFromKml(text: string, path: string): Promise<LoadedM
   if (!/<(?:\w+:)?model[\s/>]/i.test(text)) return [];
   const parsed = parseKmlModels(text);
   const models: LoadedModel[] = [];
+  const budget = createRemoteModelBudget();
   for (const [index, model] of parsed.entries()) {
     if (!isHttpUrl(model.href)) {
       console.warn(
@@ -834,7 +1065,7 @@ export async function modelsFromKml(text: string, path: string): Promise<LoadedM
       );
       continue;
     }
-    const converted = await fetchDaeAsGlbDataUrl(model.href);
+    const converted = await fetchDaeAsGlbDataUrl(model.href, budget);
     if (converted) models.push(kmlModelLayer(model, converted, path, index, parsed.length));
   }
   return models;

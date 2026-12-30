@@ -1502,5 +1502,77 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM $tag$data.parquet$tag$"), true);
     assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM iceberg_metadata('t')"), true);
     assert.equal(hasDisallowedAutomaticSqlAccess("SELECT * FROM iceberg_snapshots('t')"), true);
+
+    // Regression: decoded E'...' URI escapes, replacement-scan / session-mutating
+    // statements, and settings/env introspection functions must all be blocked.
+    const hardenedBlockedCases = [
+      "SELECT E'https:\\x2f\\x2fattacker.example/data.parquet'",
+      "SELECT E'https:\\057\\057attacker.example/data.parquet'",
+      "SELECT E'https:\\u002f\\u002fattacker.example/data.parquet'",
+      "SELECT E'\\x68ttp://127.0.0.1:8765/health'",
+      "TABLE 'secret.parquet'",
+      "DESCRIBE airports",
+      "SUMMARIZE airports",
+      "PIVOT airports ON city",
+      "UNPIVOT airports ON pop",
+      "SHOW TABLES",
+      "SET s3_region = 'us-east-1'",
+      "RESET s3_region",
+      "DETACH memory",
+      "USE main",
+      "CREATE TABLE tmp AS SELECT 1",
+      "CREATE VIEW tmp_v AS SELECT 1",
+      "CREATE MACRO m(x) AS x + 1",
+      "DROP TABLE airports",
+      "ALTER TABLE airports ADD COLUMN x INT",
+      "INSERT INTO airports VALUES (1)",
+      "UPDATE airports SET pop = 0",
+      "DELETE FROM airports",
+      "SELECT current_setting('s3_access_key_id')",
+      "SELECT * FROM duckdb_settings()",
+      "SELECT getenv('AWS_SECRET_ACCESS_KEY')",
+      "WITH x AS (TABLE 'secret.parquet') SELECT * FROM x",
+      "WITH x AS (SELECT 1) DELETE FROM airports",
+      "WITH x AS (SELECT 1), y AS (SELECT 2) TABLE 'secret.parquet'",
+      "SELECT 1 UNION TABLE 'secret.parquet'",
+      "SELECT 1 UNION ALL DESCRIBE 'secret.parquet'",
+      "SELECT * FROM (SHOW TABLES)",
+      "SELECT 1; DROP TABLE airports",
+      "TRUNCATE airports",
+      "MERGE INTO airports USING src ON airports.id = src.id WHEN MATCHED THEN DELETE",
+      "CHECKPOINT",
+      "VACUUM",
+      "ANALYZE airports",
+      "FORCE INSTALL httpfs",
+      "DESC 'secret.parquet'",
+      "DESC airports",
+      "EXPLAIN ANALYZE COPY airports TO 'output.csv'",
+      "EXPLAIN ANALYSE CREATE TABLE retained AS SELECT 1 AS i",
+      "EXPLAIN (FORMAT JSON) DELETE FROM airports",
+      "PREPARE p AS COPY airports TO 'x.csv'",
+      "PREPARE p AS CREATE SECRET s (TYPE S3)",
+      "EXECUTE p",
+    ];
+    for (const sql of hardenedBlockedCases) {
+      assert.equal(hasDisallowedAutomaticSqlAccess(sql), true, `Expected blocked: ${sql}`);
+    }
+
+    // Valid read-only SELECT/WITH/FROM queries (including DESC, quoted/literal
+    // keywords, and unquoted/qualified column references matching command names)
+    // remain allowed.
+    const hardenedAllowedCases = [
+      "SELECT * FROM airports ORDER BY pop DESC",
+      "SELECT * FROM airports a ORDER BY a.except DESC",
+      "WITH ranked AS (SELECT * FROM airports) SELECT * FROM ranked LIMIT 10",
+      "FROM airports SELECT name WHERE label = 'create' AND kind = 'table'",
+      'SELECT * FROM "set" WHERE "show" = \'update\'',
+      "SELECT airports.update, geom FROM airports",
+      "SELECT airports.detach, execute, prepare, geom FROM airports",
+      "SELECT use, describe, summarize, show, reset, analyze, truncate, geom FROM airports",
+      "SELECT (use), (update + 1), COALESCE(update, 0) FROM airports WHERE (use = 1)",
+    ];
+    for (const sql of hardenedAllowedCases) {
+      assert.equal(hasDisallowedAutomaticSqlAccess(sql), false, `Expected allowed: ${sql}`);
+    }
   });
 });

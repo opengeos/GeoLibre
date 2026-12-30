@@ -23,9 +23,12 @@ describe("parseS3Url", () => {
     });
     assert.deepEqual(parseS3Url("s3a://bucket"), { bucket: "bucket", key: "" });
     assert.equal(parseS3Url("s3://"), null);
-    // A bucket that could rewrite a virtual-hosted URL's authority.
+    // A bucket that could rewrite a virtual-hosted URL's authority or traverse paths.
     assert.equal(parseS3Url("s3://evil.com\\x/key"), null);
     assert.equal(parseS3Url("s3://user@evil.com/key"), null);
+    for (const badBucket of [".", "..", ".leading", "trailing.", "a..b"]) {
+      assert.equal(parseS3Url(`s3://${badBucket}/key`), null, badBucket);
+    }
   });
 
   it("parses virtual-hosted and path-style AWS URLs, dropping the query", () => {
@@ -115,11 +118,14 @@ describe("s3ObjectHttpsUrl", () => {
     );
   });
 
-  it("refuses bucket names that could change the URL's host", () => {
+  it("refuses bucket names that could change the URL's host or use dot-traversal segments", () => {
     assert.throws(() =>
       s3ObjectHttpsUrl({ bucket: "a\\b", key: "k" }, { endpoint: "https://x.test" }),
     );
     assert.throws(() => s3ObjectHttpsUrl({ bucket: "a@b", key: "k" }));
+    for (const badBucket of [".", "..", ".leading", "trailing.", "a..b"]) {
+      assert.throws(() => s3ObjectHttpsUrl({ bucket: badBucket, key: "k" }), badBucket);
+    }
   });
 
   it("encodes reserved characters SigV4 treats as unreserved-only", () => {
@@ -281,6 +287,19 @@ describe("ListObjectsV2 parsing", () => {
       { code: "AuthorizationHeaderMalformed", message: "wrong region", region: "us-west-2" },
     );
     assert.equal(parseS3Error("<ListBucketResult/>"), null);
+  });
+
+  it("handles out-of-range XML numeric character references without throwing RangeError", () => {
+    const page = parseS3ListObjects(
+      "<ListBucketResult><Contents><Key>&#65;-&#1114112;-&#x110000;-&#9999999999;-&#x26;</Key><Size>1</Size></Contents></ListBucketResult>",
+    );
+    assert.equal(page.objects.length, 1);
+    assert.equal(page.objects[0].key, "A-&#1114112;-&#x110000;-&#9999999999;-&");
+
+    const err = parseS3Error(
+      "<Error><Code>BadXml</Code><Message>&#xFFFFFFFF; failed</Message></Error>",
+    );
+    assert.deepEqual(err, { code: "BadXml", message: "&#xFFFFFFFF; failed" });
   });
 });
 

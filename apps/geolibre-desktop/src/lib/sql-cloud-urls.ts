@@ -142,11 +142,77 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // External-source guard for automatic/reactive SQL queries
 // ---------------------------------------------------------------------------
 
-const REMOTE_URI_SCHEME_RE =
-  /(?:https?|s3[an]?|gs|gcs|az|azure|abfss?|r2|hf|geolibre-s3):\/\/|\/vsicurl\//i;
+const GDAL_VSI_PREFIX_RE = /^(?:[a-z]:)?(?:\/+vsi[a-z0-9_]*\/+)+/i;
+const REMOTE_URI_SCHEME_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\//i;
+
+/** True when `value` starts with a GDAL virtual-filesystem prefix such as `/vsicurl/` or `/vsizip//vsicurl/`. */
+export function isGdalVsiPath(value: string): boolean {
+  return GDAL_VSI_PREFIX_RE.test(value.trim());
+}
+
+function isRemoteOrVsiSource(value: string): boolean {
+  return REMOTE_URI_SCHEME_RE.test(value) || isGdalVsiPath(value);
+}
+
+/**
+ * Known non-source DuckDB/spatial reader formatting and schema options skipped
+ * during source-URL extraction. Unknown named parameters fail closed and are
+ * still inspected as potential source paths.
+ */
+const NON_SOURCE_NAMED_READER_OPTIONS = new Set([
+  "all_varchar",
+  "auto_detect",
+  "columns",
+  "comment",
+  "compression",
+  "dateformat",
+  "decimal_separator",
+  "delim",
+  "dtypes",
+  "encoding",
+  "escape",
+  "filename",
+  "format",
+  "header",
+  "hive_partitioning",
+  "ignore_errors",
+  "layer",
+  "max_line_size",
+  "maximum_object_size",
+  "names",
+  "new_line",
+  "null_padding",
+  "nullstr",
+  "quote",
+  "range",
+  "records",
+  "sample_size",
+  "sep",
+  "sheet",
+  "skip",
+  "stop_at_empty",
+  "strict_mode",
+  "timestampformat",
+  "types",
+  "union_by_name",
+]);
+
+function namedReaderOptionName(argTokens: readonly SqlScanToken[]): string | null {
+  const first = argTokens[0];
+  if (!first || first.kind !== "word") return null;
+  if (/:?=$/.test(first.value)) {
+    const name = first.value.replace(/:?=$/, "");
+    return name ? name.toLowerCase() : null;
+  }
+  const second = argTokens[1];
+  if (second && second.kind === "word" && /^:?=/.test(second.value)) {
+    return first.value.toLowerCase();
+  }
+  return null;
+}
 
 type SqlScanToken =
-  | { kind: "word"; value: string }
+  | { kind: "word"; value: string; quoted?: boolean }
   | { kind: "string"; value: string }
   | { kind: "lparen" }
   | { kind: "rparen" }
@@ -161,7 +227,7 @@ function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
       continue;
     }
     if (span.kind === "double-quoted") {
-      tokens.push({ kind: "word", value: unquoteSqlSpan(span) });
+      tokens.push({ kind: "word", value: unquoteSqlSpan(span), quoted: true });
       continue;
     }
     const text = span.text;
@@ -227,10 +293,12 @@ const FROM_LIST_END_KEYWORDS = new Set([
 ]);
 
 /**
- * Return true when `sql` passes a remote URI to an external reader function or
- * references a remote URI directly in a `FROM`/`JOIN` relation position.
+ * Extract every remote URI or GDAL `/vsicurl/` path passed to an external
+ * reader function (including `ST_Read`, `read_parquet`, `read_csv`, etc.) or
+ * referenced directly in a `FROM`/`JOIN` relation position.
  */
-export function statementHasExternalSource(sql: string): boolean {
+export function extractExternalSourceUrls(sql: string): string[] {
+  const urls: string[] = [];
   const tokens = tokenizeSqlForExternalCheck(sql);
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -238,12 +306,15 @@ export function statementHasExternalSource(sql: string): boolean {
     const lower = tok.value.toLowerCase();
     if (lower === "from" || lower === "join") {
       // Inspect every relation in the FROM/JOIN list (including comma-joined
-      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      // relations like `FROM local_table, 'https://example.org/data.csv'`),
+      // while skipping table aliases such as `AS "Data from https://..."`.
       let depth = 0;
+      let expectRelation = true;
       for (let j = i + 1; j < tokens.length; j += 1) {
         const next = tokens[j];
         if (next.kind === "lparen") {
           depth += 1;
+          expectRelation = false;
           continue;
         }
         if (next.kind === "rparen") {
@@ -253,32 +324,94 @@ export function statementHasExternalSource(sql: string): boolean {
         }
         if (depth > 0) continue;
         if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "other" && next.value === ",") {
+          expectRelation = true;
+          continue;
+        }
         if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
-        if (
-          (next.kind === "string" || next.kind === "word") &&
-          REMOTE_URI_SCHEME_RE.test(next.value)
-        ) {
-          return true;
+        if (expectRelation) {
+          if (next.kind === "word" && !next.quoted && next.value.toLowerCase() === "only") {
+            continue;
+          }
+          if ((next.kind === "string" || next.kind === "word") && isRemoteOrVsiSource(next.value)) {
+            urls.push(next.value.trim());
+          }
+          expectRelation = false;
         }
       }
     }
     // Check the unqualified function name so schema-qualified calls like
-    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    // `main.read_csv(...)` or `system.main.ST_Read(...)` are also caught.
     const fnName = tok.value.split(".").pop() ?? tok.value;
     if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
-      let depth = 1;
-      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+      // Split top-level comma-separated arguments (tracking parens, brackets,
+      // and braces so list/map-valued options such as `nullstr=['NA', '...']`
+      // stay grouped under their option name).
+      const args: SqlScanToken[][] = [];
+      let currentArg: SqlScanToken[] = [];
+      let parenDepth = 1;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      for (let j = i + 2; j < tokens.length && parenDepth > 0; j += 1) {
         const inner = tokens[j];
-        if (inner.kind === "lparen") depth += 1;
-        else if (inner.kind === "rparen") depth -= 1;
-        else if (
-          (inner.kind === "string" || inner.kind === "word") &&
-          REMOTE_URI_SCHEME_RE.test(inner.value)
+        if (inner.kind === "lparen") {
+          parenDepth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "rparen") {
+          parenDepth -= 1;
+          if (parenDepth === 0) {
+            if (currentArg.length > 0) args.push(currentArg);
+          } else {
+            currentArg.push(inner);
+          }
+        } else if (inner.kind === "other" && inner.value === "[") {
+          bracketDepth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "]") {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "{") {
+          braceDepth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "other" && inner.value === "}") {
+          braceDepth = Math.max(0, braceDepth - 1);
+          currentArg.push(inner);
+        } else if (
+          parenDepth === 1 &&
+          bracketDepth === 0 &&
+          braceDepth === 0 &&
+          inner.kind === "other" &&
+          inner.value === ","
         ) {
-          return true;
+          args.push(currentArg);
+          currentArg = [];
+        } else {
+          currentArg.push(inner);
+        }
+      }
+      for (const arg of args) {
+        const optName = namedReaderOptionName(arg);
+        if (optName !== null && NON_SOURCE_NAMED_READER_OPTIONS.has(optName)) {
+          continue;
+        }
+        for (const inner of arg) {
+          if (
+            (inner.kind === "string" || inner.kind === "word") &&
+            isRemoteOrVsiSource(inner.value)
+          ) {
+            urls.push(inner.value.trim());
+          }
         }
       }
     }
   }
-  return false;
+  return urls;
+}
+
+/**
+ * Return true when `sql` passes a remote URI to an external reader function or
+ * references a remote URI directly in a `FROM`/`JOIN` relation position.
+ */
+export function statementHasExternalSource(sql: string): boolean {
+  return extractExternalSourceUrls(sql).length > 0;
 }

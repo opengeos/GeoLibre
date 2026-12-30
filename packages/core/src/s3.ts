@@ -137,7 +137,10 @@ export function parseS3Url(url: string): S3ObjectLocation | null {
 const SAFE_BUCKET_NAME = /^[A-Za-z0-9._-]{1,255}$/;
 
 function isSafeBucketName(bucket: string): boolean {
-  return SAFE_BUCKET_NAME.test(bucket);
+  if (!SAFE_BUCKET_NAME.test(bucket)) return false;
+  if (bucket === "." || bucket === "..") return false;
+  if (bucket.startsWith(".") || bucket.endsWith(".") || bucket.includes("..")) return false;
+  return true;
 }
 
 /** Whether `url` is an `s3://` URI (as opposed to an HTTPS object URL). */
@@ -578,8 +581,18 @@ function decodeXmlText(value: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (match, raw: string) => {
+      const code = Number(raw);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (match, raw: string) => {
+      const code = parseInt(raw, 16);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
     .replace(/&amp;/g, "&");
 }
 

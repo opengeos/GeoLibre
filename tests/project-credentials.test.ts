@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
+  DEFAULT_OVERVIEW_MAP_CONFIG,
   PROJECT_CREDENTIAL_FIELDS,
   createEmptyProject,
   redactConfigurationCredentials,
@@ -663,6 +664,396 @@ describe("registry-declared publishable plugin settings", () => {
     assert.match(serialized, /layer=a/);
     assert.ok(redactedPaths.some((p) => p.startsWith("appParameters")));
     assert.ok(redactedCount >= 3);
+  });
+
+  it("redacts credentials in overviewMap.basemapStyleUrl, layer SVG styles, project.styles, and styleLibrary SVG entries", () => {
+    const project = createEmptyProject("Overview and SVG styles");
+    project.overviewMap = {
+      ...DEFAULT_OVERVIEW_MAP_CONFIG,
+      visible: true,
+      basemapStyleUrl: "https://user:ov-pass@styles.example.com/minimap.json?api_key=ov-secret&v=1",
+    };
+    project.layers = [
+      {
+        id: "svg-layer",
+        name: "Styled Points",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:mk-pass@cdn.example.com/pin.png?v=1&#38;token=mk-secret&#x26;w=2"/></svg>',
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://cdn.example.com/pat.png?access_token=fp-secret);stroke:red;"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    project.styles = {
+      "svg-layer": {
+        ...DEFAULT_LAYER_STYLE,
+        markerSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/pin.png?token=styles-copy-secret"/></svg>',
+      },
+      "orphan-style": {
+        ...DEFAULT_LAYER_STYLE,
+        fillPatternSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/orphan.png?v=1&#x26;api_key=orphan-secret"/></svg>',
+      },
+    };
+    project.styleLibrary = [
+      {
+        id: "sl-1",
+        name: "Custom SVG",
+        kind: "symbol",
+        tags: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        style: {
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/lib.png?api_key=lib-mk-secret"/></svg>',
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:lib-fp-pass@cdn.example.com/p.png?sig=lib-fp-secret&amp;keep=yes"/></svg>',
+        },
+      },
+    ];
+
+    const { project: safe, redactedPaths } = redactProjectCredentials(project);
+    const serialized = serializeProject(safe);
+    for (const secret of [
+      "ov-pass",
+      "ov-secret",
+      "mk-pass",
+      "mk-secret",
+      "fp-secret",
+      "styles-copy-secret",
+      "orphan-secret",
+      "lib-mk-secret",
+      "lib-fp-pass",
+      "lib-fp-secret",
+    ]) {
+      assert.ok(!serialized.includes(secret), `redacted ${secret}`);
+    }
+    assert.equal(safe.overviewMap?.basemapStyleUrl, "https://styles.example.com/minimap.json?v=1");
+    assert.ok(
+      safe.layers[0].style.markerSvg.includes("https://cdn.example.com/pin.png?v=1&amp;w=2"),
+      safe.layers[0].style.markerSvg,
+    );
+    assert.ok(
+      safe.layers[0].style.fillPatternSvg.includes(
+        "fill:url(https://cdn.example.com/pat.png);stroke:red;",
+      ),
+      safe.layers[0].style.fillPatternSvg,
+    );
+    assert.ok(
+      safe.styles?.["orphan-style"]?.fillPatternSvg.includes(
+        "https://cdn.example.com/orphan.png?v=1",
+      ),
+    );
+    assert.ok(
+      safe.styleLibrary?.[0].style.fillPatternSvg?.includes(
+        "https://cdn.example.com/p.png?keep=yes",
+      ),
+    );
+    for (const expectedPath of [
+      "overviewMap.basemapStyleUrl",
+      "layers[0].style.markerSvg",
+      "layers[0].style.fillPatternSvg",
+      "styles.svg-layer.markerSvg",
+      "styles.orphan-style.fillPatternSvg",
+      "styleLibrary[0].style.markerSvg",
+      "styleLibrary[0].style.fillPatternSvg",
+    ]) {
+      assert.ok(
+        redactedPaths.includes(expectedPath),
+        `expected redactedPaths to include ${expectedPath}, got ${JSON.stringify(redactedPaths)}`,
+      );
+    }
+
+    // Re-escape XML-special characters (quotes, angle brackets) after decoding
+    // numeric entities so redaction cannot break out of an SVG attribute.
+    const entityProject = createEmptyProject("SVG entity breakout");
+    entityProject.layers = [
+      {
+        id: "entity-layer",
+        name: "Entity",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:p@cdn.example.com/a.png&#34;&#60;x&#62;?token=sec"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEntity } = redactProjectCredentials(entityProject);
+    const outSvg = safeEntity.layers[0].style.markerSvg;
+    assert.ok(!outSvg.includes("u:p"), outSvg);
+    assert.ok(!outSvg.includes("sec"), outSvg);
+    assert.ok(
+      outSvg.includes('href="https://cdn.example.com/a.png&quot;&lt;x&gt;"'),
+      `expected XML-special chars to stay escaped, got: ${outSvg}`,
+    );
+
+    // Standalone image URLs in markerSvg must not XML-escape surviving `&`,
+    // and XML attribute URLs containing an unencoded `)` must still be redacted.
+    const edgeProject = createEmptyProject("SVG URL edges");
+    edgeProject.layers = [
+      {
+        id: "standalone-url",
+        name: "Standalone",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: "https://cdn.example/pin.png?token=TEST&width=32&height=32",
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/pin).png?token=TEST"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEdge, redactedPaths: edgePaths } = redactProjectCredentials(edgeProject);
+    assert.equal(
+      safeEdge.layers[0].style.markerSvg,
+      "https://cdn.example/pin.png?width=32&height=32",
+    );
+    assert.equal(
+      safeEdge.layers[0].style.fillPatternSvg,
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/pin).png"/></svg>',
+    );
+    assert.ok(edgePaths.includes("layers[0].style.markerSvg"));
+    assert.ok(edgePaths.includes("layers[0].style.fillPatternSvg"));
+
+    // Entity-encoded CSS quotes, entity-encoded URL schemes, and data:image/svg+xml
+    // (both percent-encoded and base64) in markerSvg/fillPatternSvg must be redacted.
+    const rawInnerSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/a?token=DATA_SECRET"/></svg>';
+    const encodedProject = createEmptyProject("SVG data URLs and XML entities");
+    encodedProject.layers = [
+      {
+        id: "enc-1",
+        name: "Entities",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg">' +
+            '<rect style="fill:url(&quot;https://cdn.example/a?v=1&quot;);stroke:url(&quot;https://cdn.example/b?token=QUOTE_SECRET&quot;);"/>' +
+            '<image href="https:&#47;&#47;cdn.example/c?api_key=SCHEME_SECRET"/>' +
+            "</svg>",
+          fillPatternSvg: `data:image/svg+xml,${encodeURIComponent(rawInnerSvg)}`,
+        },
+        metadata: {},
+      },
+      {
+        id: "enc-2",
+        name: "Base64 SVG",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `data:image/svg+xml;base64,${Buffer.from(rawInnerSvg, "utf8").toString("base64")}`,
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEnc, redactedPaths: encPaths } = redactProjectCredentials(encodedProject);
+    const encSerialized = serializeProject(safeEnc);
+    assert.ok(!encSerialized.includes("QUOTE_SECRET"));
+    assert.ok(!encSerialized.includes("SCHEME_SECRET"));
+    assert.ok(!encSerialized.includes("DATA_SECRET"));
+    assert.ok(
+      safeEnc.layers[0].style.markerSvg.includes(
+        "fill:url(&quot;https://cdn.example/a?v=1&quot;);stroke:url(&quot;https://cdn.example/b&quot;);",
+      ),
+      safeEnc.layers[0].style.markerSvg,
+    );
+    const pctPayload = decodeURIComponent(
+      safeEnc.layers[0].style.fillPatternSvg.slice("data:image/svg+xml,".length),
+    );
+    assert.ok(!pctPayload.includes("DATA_SECRET"), pctPayload);
+    const b64Payload = Buffer.from(
+      safeEnc.layers[1].style.markerSvg.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf8");
+    assert.ok(!b64Payload.includes("DATA_SECRET"), b64Payload);
+    assert.ok(encPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(encPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.ok(encPaths.includes("layers[1].style.markerSvg"));
+
+    // Text nodes, stray quotes in comments/text, nested SVG data URLs, mixed
+    // CDATA + entity text, percent-encoded base64, and stray `%` in data URLs.
+    const nestedRawSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:p@cdn.example/nested.png?token=NESTED_SECRET"/></svg>';
+    const nestedB64 = Buffer.from(nestedRawSvg, "utf8").toString("base64");
+    const percentEncodedB64 = encodeURIComponent(nestedB64);
+    const complexProject = createEmptyProject("Complex SVG");
+    complexProject.layers = [
+      {
+        id: "text-and-comments",
+        name: "TextAndComments",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg">' +
+            "<metadata>https://cdn.example/a?token=META_SECRET</metadata>" +
+            '<!-- href=" -->' +
+            '<text>href="</text>' +
+            '<image href="https://cdn.example/b?token=ATTR_SECRET"/>' +
+            "<style><![CDATA[.a{fill:none}]]>.b{fill:url(https:&#47;&#47;cdn.example/c?token=MIXED_SECRET)}</style>" +
+            "</svg>",
+          fillPatternSvg: `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,${nestedB64}"/><image href="data:image/svg+xml,${encodeURIComponent(nestedRawSvg)}"/></svg>`,
+        },
+        metadata: {},
+      },
+      {
+        id: "encoded-data-urls",
+        name: "EncodedDataUrls",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `data:image/svg+xml;base64,${percentEncodedB64}`,
+          fillPatternSvg:
+            'data:image/svg+xml,<svg width="100%" fill="%23fff"><image href="https%3A%2F%2Fcdn.example%2Fa%3Ftoken%3DPCT_SECRET"/></svg>',
+        },
+        metadata: {},
+      },
+      {
+        id: "large-clean-svg",
+        name: "LargeCleanSvg",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `<svg><text>${"A".repeat(32_000)}</text><desc>${"a.".repeat(10_000)}</desc></svg>`,
+        },
+        metadata: {},
+      },
+    ];
+    const t0 = performance.now();
+    const { project: safeComplex, redactedPaths: complexPaths } =
+      redactProjectCredentials(complexProject);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 500, `expected linear-time SVG scan, took ${elapsedMs.toFixed(1)}ms`);
+
+    const textOut = safeComplex.layers[0].style.markerSvg;
+    assert.ok(!textOut.includes("META_SECRET"), textOut);
+    assert.ok(!textOut.includes("ATTR_SECRET"), textOut);
+    assert.ok(!textOut.includes("MIXED_SECRET"), textOut);
+    assert.ok(textOut.includes("<metadata>https://cdn.example/a</metadata>"), textOut);
+    assert.ok(textOut.includes('href="https://cdn.example/b"'), textOut);
+    assert.ok(textOut.includes("fill:url(https://cdn.example/c)"), textOut);
+
+    const nestedOut = safeComplex.layers[0].style.fillPatternSvg;
+    assert.ok(!nestedOut.includes(nestedB64), nestedOut);
+    assert.ok(!nestedOut.includes("NESTED_SECRET"), nestedOut);
+    const nestedB64Match = /data:image\/svg\+xml;base64,([^"]+)/.exec(nestedOut);
+    assert.ok(nestedB64Match, nestedOut);
+    const decodedNestedB64 = Buffer.from(nestedB64Match[1], "base64").toString("utf8");
+    assert.ok(!decodedNestedB64.includes("NESTED_SECRET"), decodedNestedB64);
+    assert.ok(decodedNestedB64.includes("https://cdn.example/nested.png"), decodedNestedB64);
+
+    const pctB64Out = safeComplex.layers[1].style.markerSvg;
+    assert.ok(pctB64Out.startsWith("data:image/svg+xml;base64,"), pctB64Out);
+    const decodedPctB64 = Buffer.from(
+      pctB64Out.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf8");
+    assert.ok(!decodedPctB64.includes("NESTED_SECRET"), decodedPctB64);
+
+    const strayPctOut = safeComplex.layers[1].style.fillPatternSvg;
+    assert.ok(!strayPctOut.includes("PCT_SECRET"), strayPctOut);
+    const decodedStrayPct = decodeURIComponent(strayPctOut.slice("data:image/svg+xml,".length));
+    assert.ok(decodedStrayPct.includes('fill="#fff"'), decodedStrayPct);
+    assert.ok(decodedStrayPct.includes('width="100%"'), decodedStrayPct);
+    assert.ok(decodedStrayPct.includes('href="https://cdn.example/a"'), decodedStrayPct);
+    assert.ok(complexPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(complexPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.ok(complexPaths.includes("layers[1].style.markerSvg"));
+    assert.ok(complexPaths.includes("layers[1].style.fillPatternSvg"));
+    assert.ok(!complexPaths.includes("layers[2].style.markerSvg"));
+
+    // Processing instructions, DOCTYPE declarations, depth-exceeding nested
+    // SVG data URLs, invalid base64 SVG data URLs, and single-pass entity decoding.
+    let deepNested =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/deep.png?token=DEEP_SECRET"/></svg>';
+    for (let depth = 0; depth < 9; depth += 1) {
+      deepNested = `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,${Buffer.from(deepNested, "utf8").toString("base64")}"/></svg>`;
+    }
+    const prologProject = createEmptyProject("SVG Prolog & Fail-Closed");
+    prologProject.layers = [
+      {
+        id: "prolog",
+        name: "Prolog",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<?xml-stylesheet type="text/css" href="https://cdn.example/a.css?token=PI_SECRET"?>' +
+            '<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd?token=DTD_SECRET">' +
+            '<svg xmlns="http://www.w3.org/2000/svg"><text>&amp;quot; https://cdn.example/x?token=TXT_SECRET</text></svg>',
+          fillPatternSvg: deepNested,
+        },
+        metadata: {},
+      },
+      {
+        id: "corrupt-b64",
+        name: "CorruptBase64",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: "data:image/svg+xml;base64,!!!not-valid-base64!!!",
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeProlog, redactedPaths: prologPaths } =
+      redactProjectCredentials(prologProject);
+    const prologOut = safeProlog.layers[0].style.markerSvg;
+    assert.ok(!prologOut.includes("PI_SECRET"), prologOut);
+    assert.ok(!prologOut.includes("DTD_SECRET"), prologOut);
+    assert.ok(!prologOut.includes("TXT_SECRET"), prologOut);
+    assert.ok(
+      prologOut.includes('<?xml-stylesheet type="text/css" href="https://cdn.example/a.css"?>'),
+      prologOut,
+    );
+    assert.ok(prologOut.includes('<!DOCTYPE svg SYSTEM "https://cdn.example/svg.dtd">'), prologOut);
+    assert.ok(
+      prologOut.includes("<text>&amp;quot; https://cdn.example/x</text>"),
+      `single-pass XML decoding must not double-decode &amp;quot;: ${prologOut}`,
+    );
+    assert.notEqual(safeProlog.layers[0].style.fillPatternSvg, deepNested);
+    assert.ok(prologPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(prologPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.equal(safeProlog.layers[1].style.markerSvg, "");
+    assert.ok(prologPaths.includes("layers[1].style.markerSvg"));
   });
 });
 

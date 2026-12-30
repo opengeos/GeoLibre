@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { gzipSync, strToU8 } from "fflate";
 import { createEmptyProject } from "@geolibre/core";
 import {
   consumeInlineProjectFragment,
@@ -59,5 +60,53 @@ describe("inline project URL fragment", () => {
       ),
     );
     assert.equal(calls.length, 1);
+  });
+
+  it("rejects gzip-compressed fragments whose decompressed payload exceeds the 64 MiB cap", () => {
+    const baseJson = JSON.stringify(createEmptyProject("Oversized"));
+    const padded = `${" ".repeat(65 * 1024 * 1024)}${baseJson}`;
+    const compressed = gzipSync(strToU8(padded), { level: 1 });
+    const base64Url = Buffer.from(compressed)
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+    assert.throws(
+      () => parseInlineProjectFragment(`#${INLINE_PROJECT_FRAGMENT_KEY}=${base64Url}`),
+      /exceeds/i,
+    );
+  });
+
+  it("rejects gzip fragments with oversized FNAME headers immediately", () => {
+    const base = gzipSync(strToU8(JSON.stringify(createEmptyProject("Small"))));
+    const fname = new Uint8Array(128 * 1024).fill(0x61);
+    const crafted = new Uint8Array(10 + fname.length + 1 + (base.length - 10));
+    crafted.set([0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3], 0);
+    crafted.set(fname, 10);
+    crafted[10 + fname.length] = 0;
+    crafted.set(base.subarray(10), 10 + fname.length + 1);
+    const base64Url = Buffer.from(crafted)
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+    assert.throws(
+      () => parseInlineProjectFragment(`#${INLINE_PROJECT_FRAGMENT_KEY}=${base64Url}`),
+      /header exceeds/i,
+    );
+  });
+
+  it("rejects gzip fragments missing their 8-byte trailer", () => {
+    const valid = gzipSync(strToU8(JSON.stringify(createEmptyProject("Truncated"))));
+    const truncated = valid.subarray(0, valid.length - 8);
+    const base64Url = Buffer.from(truncated)
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+    assert.throws(
+      () => parseInlineProjectFragment(`#${INLINE_PROJECT_FRAGMENT_KEY}=${base64Url}`),
+      /invalid gzip data/i,
+    );
   });
 });
