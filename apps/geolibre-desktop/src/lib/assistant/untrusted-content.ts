@@ -1,8 +1,7 @@
 /**
  * Untrusted-content framing for the assistant.
  *
- * Everything the model reads that did not come from the user's own typed
- * request or from GeoLibre's bundled catalogs is data someone else wrote: layer
+ * Every tool result and the layer list carry text someone else wrote: layer
  * and field names from imported files, attribute values in SQL rows, web search
  * snippets, STAC item metadata, the output of model-authored code, and whatever
  * a plugin's tool returns. A prompt-injection author puts instructions there.
@@ -21,7 +20,10 @@
  *
  * The agent wraps every tool with {@link frameAssistantTool} and sends the
  * layer context through {@link layerContextMessage}, so no tool author has to
- * remember the frame.
+ * remember the frame. Deliberately outside it: GeoLibre's bundled catalogs
+ * ({@link TRUSTED_RESULT_TOOLS}) and what an installed plugin registers about
+ * itself (its guidance text and tool descriptions), which the user chose to
+ * install and which the prompt already labels per plugin.
  */
 import {
   JsonBlock,
