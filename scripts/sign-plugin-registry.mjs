@@ -26,6 +26,9 @@ import { dirname } from "node:path";
 import { mkdirSync } from "node:fs";
 
 const PUBLISHER_PREFIX = "geolibre-plugin-bundle\n";
+// The same shapes deployment.json accepts (schema/deployment.schema.json).
+const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const RAW_PUBLIC_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
 
 function usage(message) {
   if (message) console.error(`error: ${message}\n`);
@@ -75,8 +78,16 @@ function publicKeyFromRaw(base64) {
 }
 
 function readPublicKey(value) {
-  const text = existsSync(value) ? readFileSync(value, "utf8") : value;
+  const text = (existsSync(value) ? readFileSync(value, "utf8") : value).trim();
+  if (!RAW_PUBLIC_KEY.test(text))
+    usage("--pub must be a .pub file or a raw 32-byte Ed25519 public key in base64");
   return publicKeyFromRaw(text);
+}
+
+function checkKeyId(keyId, what) {
+  if (!KEY_ID.test(keyId))
+    usage(`${what} must be 1-64 letters, digits, '.', '_' or '-' (got ${JSON.stringify(keyId)})`);
+  return keyId;
 }
 
 function readPrivateKey(path) {
@@ -86,6 +97,10 @@ function readPrivateKey(path) {
 function keygen(flags) {
   const out = flags.out;
   if (!out) usage("keygen needs --out");
+  // The last path segment becomes the key id the signatures name.
+  const last = out.split(/[\\/]/).pop();
+  if (!last) usage("--out must end in the key id, not a path separator");
+  const keyId = checkKeyId(last, "the last segment of --out");
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   mkdirSync(dirname(out) || ".", { recursive: true });
   const keyPath = `${out}.key`;
@@ -96,7 +111,6 @@ function keygen(flags) {
   chmodSync(keyPath, 0o600);
   const raw = rawPublicKeyBase64(publicKey);
   writeFileSync(pubPath, `${raw}\n`);
-  const keyId = out.split("/").pop();
   console.log(`private key: ${keyPath} (keep offline, never commit)`);
   console.log(`public key:  ${pubPath}`);
   console.log("deployment.json snippet:");
@@ -120,7 +134,7 @@ function signRegistry(flags, positional) {
   if (!file || !flags.key || !flags["key-id"])
     usage("sign needs --key, --key-id and the registry file");
   const bytes = readFileSync(file);
-  const entry = signBytes(flags.key, flags["key-id"], bytes);
+  const entry = signBytes(flags.key, checkKeyId(flags["key-id"], "--key-id"), bytes);
   const sigPath = `${file}.sig`;
   let signatures = [];
   if (flags.append && existsSync(sigPath)) {
@@ -144,12 +158,23 @@ function verifyRegistry(flags, positional) {
   const doc = JSON.parse(readFileSync(`${file}.sig`, "utf8"));
   const signatures = Array.isArray(doc.signatures) ? doc.signatures : [doc];
   const publicKey = readPublicKey(flags.pub);
-  const match = signatures.find((s) => s.keyId === flags["key-id"]);
+  const match = signatures.find(
+    (s) => s && typeof s === "object" && s.keyId === flags["key-id"],
+  );
   if (!match) {
     console.error(`no signature for key id ${flags["key-id"]} in ${file}.sig`);
     process.exit(1);
   }
-  const ok = verify(null, bytes, publicKey, Buffer.from(match.sig, "base64"));
+  if (match.alg !== undefined && match.alg !== "ed25519") {
+    console.error(`FAIL: the signature for ${flags["key-id"]} is not ed25519`);
+    process.exit(1);
+  }
+  const sig = typeof match.sig === "string" ? Buffer.from(match.sig, "base64") : Buffer.alloc(0);
+  if (sig.length !== 64) {
+    console.error(`FAIL: the signature for ${flags["key-id"]} is not 64 bytes of base64`);
+    process.exit(1);
+  }
+  const ok = verify(null, bytes, publicKey, sig);
   console.log(
     ok ? `OK: ${file} verifies with ${flags["key-id"]}` : `FAIL: ${file} does not verify`,
   );
@@ -161,6 +186,7 @@ function signEntry(flags) {
   const keyId = flags["key-id"];
   if (!key || !keyId || !id || !version || !hash)
     usage("sign-entry needs --key, --key-id, --id, --version and --hash");
+  checkKeyId(keyId, "--key-id");
   if (!/^(?:v2:)?[0-9a-f]{64}$/.test(hash))
     usage("--hash must be a bundleSha256 (64 lowercase hex, optional v2: prefix)");
   const message = Buffer.from(`${PUBLISHER_PREFIX}${id}\n${version}\n${hash}\n`, "utf8");
