@@ -54,12 +54,14 @@ export interface PluginRegistryEntry {
    */
   bundleSha256?: string;
   /**
-   * Publisher signature over id, version and `bundleSha256` as the registry
-   * carries it; kept so the entry can be re-verified against another key set.
+   * Publisher signatures over id, version and `bundleSha256` as the registry
+   * carries them (`signature` may be one object or a list, so a bundle can be
+   * co-signed or a key rotated); kept so the entry can be re-verified against
+   * another key set.
    */
-  signature?: DetachedSignature;
+  signatures?: DetachedSignature[];
   /**
-   * Result of checking `signature` against the deployment's `publisherKeys`:
+   * Result of checking `signatures` against the deployment's `publisherKeys`:
    * `none` when the entry has no signature or no hash to sign, `unknown-key`
    * when no trusted key matches the signature's key id.
    */
@@ -272,17 +274,22 @@ async function verifyPublisherSignatures(
 ): Promise<void> {
   await Promise.all(
     entries.map(async (entry) => {
-      if (!entry.signature || !entry.bundleSha256) {
+      if (!entry.signatures?.length || !entry.bundleSha256) {
         entry.publisherSignature = "none";
         return;
       }
-      if (!keys.some((key) => key.keyId === entry.signature!.keyId)) {
+      // One valid signature from a trusted key is enough; signatures by keys
+      // the deployment does not list are ignored, not counted against it.
+      const trusted = entry.signatures.filter((signature) =>
+        keys.some((key) => key.keyId === signature.keyId),
+      );
+      if (trusted.length === 0) {
         entry.publisherSignature = "unknown-key";
         return;
       }
       const result = await verifyDetachedSignature(
         publisherSignedMessage(entry.id, entry.version, entry.bundleSha256),
-        [entry.signature],
+        trusted,
         keys,
       );
       entry.publisherSignature = result.status;
@@ -399,7 +406,7 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
     pluginApiVersion: normalizePluginApiVersion(record.pluginApiVersion),
     publishableSettings: normalizePublishableSettings(record.publishableSettings),
     bundleSha256: bundleHashOrUndefined(record.bundleSha256, id),
-    signature: parseDetachedSignatures(record.signature)[0],
+    signatures: signaturesOrUndefined(record.signature),
     publisherSignature: "none",
     ...(record.trustedHost === true ? { trustedHost: true as const } : {}),
   };
@@ -445,6 +452,11 @@ export function pinRegistryEntryBundle(
     pinPluginBundle(entry.manifestUrl, entry.bundleSha256, entry.version, entry.id, true);
     if (firstLoad) acceptPluginInstall(entry.manifestUrl, entry.bundleSha256);
   }
+}
+
+function signaturesOrUndefined(value: unknown): DetachedSignature[] | undefined {
+  const parsed = parseDetachedSignatures(value);
+  return parsed.length > 0 ? parsed : undefined;
 }
 
 // Trim and, when a cap is given, bound the length so untrusted registry data

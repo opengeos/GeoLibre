@@ -225,6 +225,10 @@ describe("fetchPluginRegistry under a signing policy", () => {
 
   it("verifies publisher signatures per entry and enforces them only when policy asks", async () => {
     const signed = await signWith(publisherKey, publisherSignedMessage("pinned", "1.0.0", HASH));
+    const cosigned = await signWith(
+      publisherKey,
+      publisherSignedMessage("cosigned", "1.0.0", HASH),
+    );
     const movedToOtherVersion = { ...signed };
     const doc = {
       plugins: [
@@ -241,6 +245,13 @@ describe("fetchPluginRegistry under a signing policy", () => {
           manifestUrl: "https://registry.example.com/plugins/stranger/plugin.json",
           signature: { ...signed, keyId: "nobody" },
         },
+        {
+          // Co-signed: a key the deployment does not know first, then a trusted one.
+          ...entries[0],
+          id: "cosigned",
+          manifestUrl: "https://registry.example.com/plugins/cosigned/plugin.json",
+          signature: [{ ...cosigned, keyId: "nobody" }, cosigned],
+        },
         entries[1],
       ],
     };
@@ -255,6 +266,7 @@ describe("fetchPluginRegistry under a signing policy", () => {
     assert.equal(byId.get("pinned")?.publisherSignature, "verified");
     assert.equal(byId.get("moved")?.publisherSignature, "invalid");
     assert.equal(byId.get("stranger")?.publisherSignature, "unknown-key");
+    assert.equal(byId.get("cosigned")?.publisherSignature, "verified");
     assert.equal(byId.get("unpinned")?.publisherSignature, "none");
     // Not required: nothing blocks an entry the hash gate is not asked about.
     assert.equal(registryEntryBlocker(byId.get("moved")!), null);
@@ -268,7 +280,15 @@ describe("fetchPluginRegistry under a signing policy", () => {
     assert.equal(registryEntryBlocker(byId.get("moved")!, strict), "unsigned");
     assert.equal(registryEntryBlocker(byId.get("stranger")!, strict), "unsigned");
     assert.equal(registryEntryBlocker(byId.get("unpinned")!, strict), "unpinned");
+    assert.equal(registryEntryBlocker(byId.get("cosigned")!, strict), null);
     const entry: PluginRegistryEntry = byId.get("pinned")!;
-    assert.equal(entry.signature?.keyId, "acme");
+    assert.deepEqual(
+      entry.signatures?.map((signature) => signature.keyId),
+      ["acme"],
+    );
+    assert.deepEqual(
+      byId.get("cosigned")?.signatures?.map((signature) => signature.keyId),
+      ["nobody", "acme"],
+    );
   });
 });
