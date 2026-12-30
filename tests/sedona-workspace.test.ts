@@ -137,6 +137,26 @@ describe("runSedonaQuery", () => {
     assert.deepEqual(labels, ["north", "south"]);
   });
 
+  it("rejects oversized GeoArrow-backed layers before materializing GeoJSON", async () => {
+    const fc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [pointFeature({ id: 1 }, [0, 0])],
+    };
+    const batch = featureCollectionToGeoArrow(fc);
+    assert.ok(batch);
+    // Report > MAX_CEREUS_FEATURES on the batch without allocating 50k+ features;
+    // if materializeLayerGeoJson ran first, converting a mismatched batch would
+    // either fail differently or convert all features unnecessarily.
+    const oversizedBatch = { ...batch, featureCount: 50_001 };
+    const datasetId = registerVectorDataset(oversizedBatch);
+    const layer = makeLayer("l-huge", "huge_sites", { datasetId });
+
+    await assert.rejects(
+      runSedonaQuery("SELECT * FROM huge_sites", [layer]),
+      /exceeding the 50000-feature limit/,
+    );
+  });
+
   it("handles JOIN queries with duplicate column names in CereusDB", async () => {
     const layerA = makeLayer("l-a", "left_pts", {
       geojson: {

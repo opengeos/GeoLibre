@@ -1,4 +1,4 @@
-import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
+import { getLayerFeatureCount, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import { fetchSqlStatus, runSedonaSql } from "@geolibre/processing";
 import { tableFromIPC } from "apache-arrow";
 import { IS_MAS_BUILD } from "./build-flags";
@@ -117,9 +117,7 @@ async function registerLayerTables(
 
   const registered: SqlWorkspaceTable[] = [];
   for (const { layer, tableName } of assignTableNames(layers)) {
-    const geojson = materializeLayerGeoJson(layer);
-    if (!geojson) continue;
-    const featureCount = geojson.features?.length ?? 0;
+    const featureCount = getLayerFeatureCount(layer);
     if (featureCount > MAX_CEREUS_FEATURES) {
       throw new Error(
         `Layer "${layer.name}" has ${featureCount} features, exceeding the ` +
@@ -127,6 +125,8 @@ async function registerLayerTables(
           `engine. Run the SedonaDB sidecar for larger layers.`,
       );
     }
+    const geojson = materializeLayerGeoJson(layer);
+    if (!geojson) continue;
     const sourceName = `${tableName}${VIEW_SOURCE_SUFFIX}`;
     db.registerGeoJSON(sourceName, geojson);
     const geom = quoteIdentifier(RAW_GEOMETRY_COLUMN);
