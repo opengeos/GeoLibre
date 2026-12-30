@@ -6,7 +6,7 @@ allow. It complements the [Privacy Policy](privacy.md), which explains what is
 sent, and [Self-Hosting](self-hosting.md), which explains how to keep a
 deployment internal.
 
-The list reflects the source as of GeoLibre **v3.6.1** (November 2026). It is
+The list reflects the source as of GeoLibre **v3.17.0** (December 2026). It is
 maintained by hand; see [Keeping this page current](#keeping-this-page-current).
 
 ## How to read this page
@@ -53,11 +53,15 @@ GeoLibre has no telemetry and no crash reporting in any build; the only analytic
 | `www.googletagmanager.com` | Google Analytics. Loaded only by a web build that sets `VITE_GEOLIBRE_GA_MEASUREMENT_ID`, which the OpenGeos hosted deploys (geolibre.app, geolibre.app/demo, web.geolibre.app) do. The tag then sends page-view hits to Google's collection hosts (`*.google-analytics.com`, for example `www.google-analytics.com` and `region1.google-analytics.com`). | Web, when the ID is set | Direct | Never present in the desktop app or the Jupyter widget, and absent from any web build that leaves the ID unset (the default). The Docker image cannot enable it. See [Privacy Policy](privacy.md#website-analytics). |
 
 Three hosted builds go further than this because the OpenGeos project configures them:
-the hosted web builds (geolibre.app/demo, web.geolibre.app, studio.geolibre.app)
+the hosted web builds (`geolibre.app/demo`, `web.geolibre.app`, `studio.geolibre.app`)
 bake in `wss://collab.geolibre.app` so the Collaborate menu works, and
-studio.geolibre.app also bakes in `https://ai.geolibre.app` for the AI
-assistant. Neither connects until the user starts a session or sends a prompt.
-The desktop release, the Jupyter wheel, and the Docker image configure neither.
+`studio.geolibre.app` enables the Clerk sign-in gate. Collaboration does not
+connect until the user starts or joins a session. None of the public browser
+builds bake in `https://ai.geolibre.app`, because that proxy requires a
+server-only instance token (`X-GeoLibre-Instance-Token`); AI proxy routing is
+only used behind a server-side same-origin `/ai` proxy (for example in Docker).
+The desktop release, the Jupyter wheel, and the Docker image configure neither
+`wss://collab.geolibre.app` nor `https://ai.geolibre.app` by default.
 
 Three built-in plugins are active in a fresh project (Layer Control, Deck.gl
 Layer, and Atmospheric Effects). None of them makes a request until the user
@@ -72,14 +76,15 @@ plugin registry and blocklist above.
 | Host | Purpose | Source | Configure or replace |
 | --- | --- | --- | --- |
 | `tiles.geolibre.app` | Tile and service relay for upstreams that send no CORS headers, need server-side reprojection, or need a fixed, cached query. Routes are listed [below](#the-tilesgeolibreapp-relay). | `workers/tiles` | Not configurable per route today. Features that need it fail when it is blocked. |
-| `share.geolibre.app` | Project → Share uploads, the public Gallery, and opening shared links. | `workers/viewer`, [Server API](server-api.md) | `sharing.shareUrl` in `deployment.json` (`off` removes Share and the Gallery), or `GEOLIBRE_SHARE_URL`. |
+| `share.geolibre.app` | Project → Share uploads, the public Gallery, and opening shared links. | [Server API](server-api.md) contract (hosted deployment is outside this repository; `backend/geolibre_server_api` is the reference implementation) | `sharing.shareUrl` in `deployment.json` (`off` removes Share and the Gallery), or `GEOLIBRE_SHARE_URL`. |
 | `collab.geolibre.app` | Live collaboration relay (WebSocket). See [Collaboration](collaboration.md). | `workers/collab` | `sharing.collabUrl`, or run `workers/collab-node` yourself. |
-| `ai.geolibre.app` | AI proxy used by studio.geolibre.app. Forwards chat to Cloudflare AI Gateway (`api.cloudflare.com`), web search to Tavily (`api.tavily.com`), and the System One fast path to `api.typesafe.ai`. | `workers/ai-proxy` | Docker: `ai.enabled` plus `GEOLIBRE_AI_URL=/ai` and `GEOLIBRE_AI_PROXY_URL`, so the browser only talks to the same-origin `/ai` route. |
+| `ai.geolibre.app` | Authenticated AI proxy used behind a server-side same-origin `/ai` proxy (not called directly from public browser builds). Forwards `/v1/chat/completions` to Cloudflare AI Gateway (`api.cloudflare.com`), `/tavily` to Tavily (`api.tavily.com`), `/parallel` to Parallel anonymous MCP web search (`https://mcp.parallel.ai/mcp`), `/search` to the configured Anthropic-messages-compatible upstream (`SEARCH_MESSAGES_URL`), and `/systemone` (the System One fast path) to `api.typesafe.ai`. | `workers/ai-proxy` | Docker: `ai.enabled` plus `GEOLIBRE_AI_URL=/ai`, `GEOLIBRE_AI_PROXY_URL`, and `GEOLIBRE_AI_PROXY_TOKEN`, so the browser only talks to the same-origin `/ai` route. |
 | `plugins.geolibre.app` | Plugin registry, blocklist, and registry plugin files. | geolibre-plugins repository | `plugins.registryUrl`. |
 | `languages.geolibre.app` | Optional Whitebox tool translation packs, downloaded on request from Settings. | `apps/geolibre-desktop/src/lib/language-pack.ts` | `VITE_LANGUAGE_PACK_BASE_URL`; removed by `GEOLIBRE_NO_EXTERNAL_CDN=1`. |
 | `assets.geolibre.app` | Starter project thumbnails and files shown in the New Project dialog, and the sample workflows (and their vector sample data) in Model Builder's **Samples** menu. | `apps/geolibre-desktop/src/lib/starter-projects.json`, `apps/geolibre-desktop/src/lib/sample-models.json` | Fetched only when that dialog is opened or a sample is picked. |
 | `datasets.geolibre.app` | A public GeoLens catalog offered as a sample server in the GeoLens plugin. | `packages/plugins/src/plugins/maplibre-geolens.ts` | `geolens.url` in `deployment.json`. |
 | `web.geolibre.app` | The app URL that a standalone HTML export from the Python package (`render_project_html`) loads by default. | `python/src/geolibre/_html_export.py` | Pass `app_url=` to load the app from your own host. |
+| `viewer.geolibre.app` | Legacy web viewer alias that proxies to `geolibre.app/demo`. | `workers/viewer` | Use `web.geolibre.app` or your own web deployment. |
 
 ### The `tiles.geolibre.app` relay
 
@@ -232,10 +237,11 @@ native transport exposes the upstream 3xx status. Both refuse to resend it.
   Separately, the Tauri HTTP plugin that page code can call is scoped to the
   sidecar, the geocoders, `share.geolibre.app`, `datasets.geolibre.app`, and
   `api.typesafe.ai` (`src-tauri/capabilities/default.json`).
-- **Web** hosted by the OpenGeos project adds Google Analytics and the baked-in
-  collaboration (and, on studio.geolibre.app, AI) URLs. A Docker deployment
-  adds neither; a self-built web deployment adds them only if it sets the same
-  build variables.
+- **Web** hosted by the OpenGeos project adds Google Analytics (on `geolibre.app`,
+  `geolibre.app/demo`, and `web.geolibre.app`), the baked-in collaboration URL
+  (`wss://collab.geolibre.app`), and on `studio.geolibre.app` the Clerk sign-in
+  gate. A Docker deployment adds none of these; a self-built web deployment adds
+  them only if it sets the same build variables.
 - **Jupyter** serves the bundled web build from the Jupyter server, so the app
   assets and `deployment.json` are local; map and data requests are the same as
   the web build. The Python package itself makes network requests only for

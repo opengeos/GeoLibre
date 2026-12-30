@@ -163,11 +163,13 @@ generated final policy; build-only grants do not configure its guards.
 | `GEOLIBRE_AUTH0_DOMAIN` / `GEOLIBRE_AUTH0_CLIENT_ID` | unset, or both, if you use Auth0 instead of Clerk | The same sign-in gate backed by Auth0 Universal Login. Both are required together, and the container refuses to start if Clerk is configured as well — pick one provider. |
 | `GEOLIBRE_CONVERSION_ROOTS` | `/data` (the image default) | Confines every sidecar read and write to the mounted directory. The sidecar runs as the unprivileged `geolibre` user (uid/gid `1000`), so host directories bind-mounted at `/data` for conversion outputs must be writable by uid/gid `1000` (for example `chown -R 1000:1000` on an existing root-owned directory). |
 | `GEOLIBRE_SIDECAR_USER` | unset (`geolibre`, uid/gid `1000`) | Unprivileged container account used to run the bundled Python sidecar when the container starts as root. Must exist in the image and have a non-zero UID; unset defaults to `geolibre`. |
+| `GEOLIBRE_SIDECAR_TOKEN` | unset (random per boot) | Shared secret sent by nginx as `X-GeoLibre-Token` and verified by uvicorn on every `/sidecar/` request (never exposed to the browser). Unset auto-generates a fresh 32-character hex token (`secrets.token_hex(16)`) on every boot. An operator override must be non-empty and contain only `[A-Za-z0-9._-]`, or container startup fails. |
 | `GEOLIBRE_POSTGIS_HOSTS` | unset unless needed | The sidecar's PostGIS endpoints refuse every destination until this names the allowed databases, so a caller cannot aim them at hosts only the container can reach. |
 | `GEOLIBRE_SAVED_VIEWS_FILE` / `GEOLIBRE_SAVED_VIEWS` | unset unless needed | Path to a server-side JSON file (or inline JSON) defining named PostGIS and SQL Server saved views with parameterized attribute predicates, WGS84 spatial filters, field allowlists, capability limits, caller authorization (`allowed_roles` / `allowed_users`), and own-features-only rules (set one, never both). |
 | `GEOLIBRE_POSTGIS_REQUIRE_VIEW` / `GEOLIBRE_MSSQL_REQUIRE_VIEW` | unset (`0`), or `1` | When `1`, blocks direct unfiltered `/postgis/read` + `/postgis/write` (or `/mssql/read` + `/mssql/write`) requests with HTTP 403 unless a server-configured saved view is referenced. Per-table enforcement can also be set via `require_view_for_tables` inside the saved views JSON. |
 | `GEOLIBRE_IDENTITY_JWT_SECRET` | unset unless needed | Enables HS256 JWT verification on `X-GeoLibre-Identity-Token` for caller identity and roles on saved views (optional `GEOLIBRE_IDENTITY_JWT_ISSUER` and `GEOLIBRE_IDENTITY_JWT_AUDIENCE`). When set, unsigned `X-GeoLibre-User` / `X-GeoLibre-Roles` headers are ignored. |
 | `GEOLIBRE_TRUSTED_USER_HEADER` / `GEOLIBRE_TRUSTED_ROLES_HEADER` | unset (headers stripped) | In Docker behind an authenticating gateway (when JWT mode is not used), names hyphenated proxy headers (no underscores; nginx ignores underscored headers by default) to forward as `X-GeoLibre-User` and `X-GeoLibre-Roles`, and enables `GEOLIBRE_TRUST_IDENTITY_HEADERS=1` on the sidecar. Unset by default so nginx strips untrusted client-supplied values and the sidecar ignores unsigned identity headers (fail closed). **Security requirements:** clients must not be able to reach nginx directly without passing through the authenticating gateway, header mode is only safe when the sidecar is reachable solely through that stripping proxy, and when `GEOLIBRE_TRUSTED_ROLES_HEADER` is set the gateway must unconditionally overwrite that header on every request (sending an empty value when the user has no roles) so clients cannot smuggle roles. |
+| `GEOLIBRE_TRUSTED_TENANT_HEADER` | unset (header stripped) | In Docker behind an authenticating reverse proxy or gateway, names the request header (matching `[A-Za-z][A-Za-z0-9_-]{0,63}`, for example `X-Auth-Request-User`; prefer hyphenated names because nginx ignores underscored headers by default) whose value nginx forwards to the sidecar as `X-GeoLibre-Tenant`. Unset by default so nginx strips untrusted client-supplied `X-GeoLibre-Tenant` values (and unconditionally clears `X-GeoLibre-Session`). Invalid header names fail container startup. Forwarded tenant values must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` (1 to 64 ASCII letters, digits, hyphens, or underscores, starting with a letter or digit); other values such as email addresses are rejected with HTTP 400, so map gateway identities to valid tenant IDs before forwarding. **Security requirements:** clients must not be able to reach nginx directly without passing through the authenticating proxy, which must strip or overwrite client-supplied values and set an authenticated, non-empty tenant value on every request. In multi-user deployments, also set `GEOLIBRE_MULTI_TENANT=1` so the sidecar rejects requests missing `X-GeoLibre-Tenant` with HTTP 400 instead of falling back to the shared default scope. |
 | `GEOLIBRE_ROW_HASH_SECRET` | unset (uses ephemeral process key) | HMAC key used to sign optimistic-concurrency row tokens on saved views that define a `fields` allowlist, preventing offline guessing of hidden low-entropy columns. **Required** (set to the same stable value on every process) for multi-worker or multi-replica deployments and whenever optimistic-concurrency or offline-outbox saves must survive sidecar restarts. |
 | `GEOLIBRE_MSSQL_HOSTS` | unset unless needed | Enables SQL Server endpoints only for the listed hosts/IPs and optional ports. Requires a derived image with the `mssql` extra and separately installed ODBC Driver 18; named instances require a host-only entry. |
 | `GEOLIBRE_DB_MAX_FEATURES` | unset (1,000,000) | The most features an editable PostGIS or SQL Server layer may load and save back. Each such layer travels whole as one GeoJSON response and is diffed whole on save, so raise it only as far as the sidecar's and the browser's memory allow (reading a 1.2M-point table produces about 190 MB of GeoJSON and peaks near 2 GB of sidecar memory). On a shared deployment, where several people can read at once, consider lowering it. |
@@ -201,6 +203,7 @@ least one listed capability must be granted.
 | `/sidecar/raster` | `processing:run` |
 | `/sidecar/vector` | `processing:run` |
 | `/sidecar/pointcloud` | `processing:run` |
+| `/sidecar/obia` | `processing:run` |
 | `/sidecar/ml` | `processing:run` |
 | `/sidecar/sql` | `processing:run` |
 | `/sidecar/postgis` | `data:add` |
@@ -213,10 +216,12 @@ capabilities. If the final grant contains neither `processing:run` nor
 `data:add`, uvicorn is not started and all `/sidecar/` requests return that JSON
 403 response. `GEOLIBRE_DISABLE_SIDECAR=1` does the same regardless of the grant.
 
-When uvicorn runs, `/health`, `/token-check`, `/shutdown`, `/docs`,
-`/redoc`, and `/openapi.json` remain unguarded by capability grants. This is a
-route-family policy, not per-method authorization. Guards use nginx's normalized
-URI, including duplicate-slash merging and percent-decoded prefixes.
+When uvicorn runs, `/health`, `/token-check`, `/docs`, `/redoc`, and
+`/openapi.json` remain unguarded by capability grants. `/sidecar/shutdown` is
+unconditionally blocked with HTTP 403 in nginx (`docker/nginx.conf`), and the
+image sets `GEOLIBRE_DISABLE_SHUTDOWN=1` (`Dockerfile`). This is a route-family
+policy, not per-method authorization. Guards use nginx's normalized URI,
+including duplicate-slash merging and percent-decoded prefixes.
 
 The final policy also controls `/ai`: `ai.enabled: false`, or an absent
 `ai.enabled`, disables the proxy. Enabling it requires all three values:
