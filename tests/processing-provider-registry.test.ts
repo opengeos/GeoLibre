@@ -167,7 +167,7 @@ describe("PluginManager processing-provider ownership", () => {
     dispose();
   });
 
-  it("hands fetchSidecar to plugins bundled with the host only", () => {
+  it("hands fetchSidecar to plugins bundled with the host only", async () => {
     const manager = new PluginManager();
     const hostWithSidecar = {
       ...host,
@@ -197,7 +197,7 @@ describe("PluginManager processing-provider ownership", () => {
       load: async () => bundled,
       peek: () => bundled,
     });
-    assert.equal(manager.activate("bundled", hostWithSidecar), true);
+    assert.equal(await manager.activate("bundled", hostWithSidecar), true);
     assert.equal(typeof bundledApi?.fetchSidecar, "function", "a bundled plugin keeps it");
   });
 
