@@ -2396,7 +2396,13 @@ export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
     if (!panelVisible && isDefaultSettings(settings)) return undefined;
     return { open: panelVisible, ...settings, playing: false };
   },
-  applyProjectState: (app: GeoLibreAppAPI, state: unknown) => restoreRouteAnimation(app, state),
+  applyProjectState: (app, state, options) => {
+    if (!options?.styleReloaded) return restoreRouteAnimation(app, state);
+    // The engine adds its layers to a new style by itself. The state is a copy of
+    // the live settings that always says paused, so they are used instead.
+    engine?.applySettings(settings);
+    return false;
+  },
 };
 
 routeAnimationPanelStore.runtime.reattach = reattachRouteAnimation;

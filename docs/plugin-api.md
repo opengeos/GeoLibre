@@ -64,7 +64,11 @@ export interface GeoLibrePlugin {
     position: GeoLibreMapControlPosition
   ) => boolean | void;
   getProjectState?: () => unknown;
-  applyProjectState?: (app: GeoLibreAppAPI, state: unknown) => boolean | void;
+  applyProjectState?: (
+    app: GeoLibreAppAPI,
+    state: unknown,
+    options?: { styleReloaded?: boolean },
+  ) => boolean | void;
   /**
    * The plugin saves its own panel open/collapsed state through
    * getProjectState/applyProjectState, so the project-restore pass must not
@@ -739,7 +743,7 @@ Map control plugins can optionally expose `getMapControlPosition()` and `setMapC
 
 Plugins with serializable runtime settings can expose `getProjectState()` and `applyProjectState()` so GeoLibre can save and restore those settings in the project file. A wrapper should use these hooks to adapt upstream control APIs such as `getState()` without requiring every upstream package to implement a GeoLibre-specific interface.
 
-`applyProjectState()` is also called when only the map style was reloaded, such as after a basemap change. An active plugin then gets back what its own `getProjectState()` returns, not what the project last stored, so it can redraw the sources and layers the new style dropped. It is not called when `getProjectState()` returns `undefined`. Applying the state a plugin already has should therefore be safe to repeat.
+`applyProjectState()` is also called when only the map style was reloaded, such as after a basemap change. An active plugin then gets back what its own `getProjectState()` returns, not what the project last stored, so it can redraw the sources and layers the new style dropped. It is not called when `getProjectState()` returns `undefined`. Applying the state a plugin already has should therefore be safe to repeat. The third argument is then `{ styleReloaded: true }`, so a plugin can redraw without resetting what its state does not carry, such as a running playback. GeoLibre 3.17.0 and earlier do not pass it.
 
 Plugins that render with deck.gl should call `app.getDeckGL()` (returns a promise) to obtain GeoLibre's own deck.gl modules — `core`, `layers`, `aggregationLayers`, `geoLayers`, `meshLayers`, and `mapbox` (a `mapbox.MapboxOverlay` you create yourself must use `interleaved: false`; for interleaved rendering use `app.setDeckLayers`, below). Render on the host's single deck.gl instance rather than bundling a second copy: deck.gl and luma.gl throw on a version mismatch and share global singletons, so a bundled copy fails to render. Call it with optional chaining (`app.getDeckGL?.()`) since a host variant may not ship deck.gl.
 

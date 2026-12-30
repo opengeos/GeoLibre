@@ -1,5 +1,10 @@
 import type { BuiltInPluginMetadata } from "./builtin-plugin-metadata";
-import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "./types";
+import type {
+  GeoLibreAppAPI,
+  GeoLibreApplyStateOptions,
+  GeoLibreMapControlPosition,
+  GeoLibrePlugin,
+} from "./types";
 
 /** Expected cancellation when a newer project, renderer, or registration replaces an operation. */
 export class PluginOperationSupersededError extends Error {
@@ -41,7 +46,11 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     return loadedImplementation;
   };
 
-  const applyPending = (implementation: GeoLibrePlugin, app: GeoLibreAppAPI): boolean | void => {
+  const applyPending = (
+    implementation: GeoLibrePlugin,
+    app: GeoLibreAppAPI,
+    options?: GeoLibreApplyStateOptions,
+  ): boolean | void => {
     if (position) {
       const target = position;
       if (!implementation.setMapControlPosition)
@@ -53,7 +62,7 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     if (!implementation.applyProjectState)
       throw new Error(`Plugin '${metadata.id}' cannot restore its saved settings.`);
     const ticket = restoreTicket;
-    const updated = implementation.applyProjectState(app, state);
+    const updated = implementation.applyProjectState(app, state, options);
     if (ticket === restoreTicket) statePending = false;
     return updated;
   };
@@ -201,13 +210,15 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     plugin.getProjectState = () =>
       statePending ? state : currentImplementation()?.getProjectState?.();
   if (hooks.has("applyProjectState"))
-    plugin.applyProjectState = (app, value) => {
+    plugin.applyProjectState = (app, value, options) => {
+      // A state that never reached the implementation is not its live one.
+      const live = !statePending;
       state = value;
       statePending = true;
       const implementation = currentImplementation();
       if (implementation) {
         restoreTicket++;
-        return applyPending(implementation, app);
+        return applyPending(implementation, app, live ? options : undefined);
       }
       queueRestore(app);
       return true;

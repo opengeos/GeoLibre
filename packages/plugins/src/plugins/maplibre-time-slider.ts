@@ -286,7 +286,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       ? (JSON.parse(JSON.stringify(serializable)) as TimeSliderConfig)
       : undefined;
   },
-  applyProjectState: (app: GeoLibreAppAPI, state: unknown) => {
+  applyProjectState: (app, state, options) => {
     const nextConfig = normalizeConfig(state);
     if (!nextConfig) {
       // A reset/new project (or an invalid value) clears the cached config so
@@ -318,9 +318,18 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // A control its map already removed reports the snapshot instead of its
     // (now empty) live state; keep that snapshot in step with what was applied.
     if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, nextConfig);
-    activeTimeWindow = null;
-    resetTimelineRangeOverride();
-    control.setConfig(nextConfig);
+    if (options?.styleReloaded) {
+      // Only the sources have to be added again. The timeline keeps its live
+      // range, which a plugin may have overridden, and the selected window.
+      const playing = control.getState().isPlaying;
+      control.setConfig({ ...control.getConfig(), sources: nextConfig.sources });
+      // setConfig pauses, and a listener it calls may have closed the slider.
+      if (playing && timeSliderControl === control) control.play();
+    } else {
+      activeTimeWindow = null;
+      resetTimelineRangeOverride();
+      control.setConfig(nextConfig);
+    }
     refreshHistogramOverlay(control);
     setTimeout(() => syncStoreLayers(control), 0);
     return true;
