@@ -7,12 +7,13 @@ import { waitForMap } from "./helpers";
 // install flows run nightly.
 
 const REGISTRY_PLUGIN_ID = "e2e-registry-plugin";
+const OTHER_PLUGIN_ID = "e2e-other-plugin";
 const REGISTRY_ORIGIN = "https://plugins.geolibre.app";
 
 /**
- * Serves a one-plugin registry, its manifest, and its entry module in place of
- * plugins.geolibre.app. Activating the plugin sets a data attribute on `<body>`,
- * and so does its own link parameter, `e2eQuery`.
+ * Serves a two-plugin registry, the manifests, and the entry modules in place of
+ * plugins.geolibre.app. Activating a plugin sets a data attribute on `<body>`,
+ * and so does the first one's own link parameter, `e2eQuery`.
  */
 async function mockRegistryPlugin(page: Page): Promise<void> {
   const cors = { "access-control-allow-origin": "*" };
@@ -31,8 +32,38 @@ async function mockRegistryPlugin(page: Page): Promise<void> {
               description: "A plugin served by the registry mock.",
               manifestUrl: `${REGISTRY_ORIGIN}/plugins/${REGISTRY_PLUGIN_ID}/plugin.json`,
             },
+            {
+              id: OTHER_PLUGIN_ID,
+              name: "E2E Other Plugin",
+              version: "1.0.0",
+              manifestUrl: `${REGISTRY_ORIGIN}/plugins/${OTHER_PLUGIN_ID}/plugin.json`,
+            },
           ],
         },
+      });
+    }
+    if (path === `/plugins/${OTHER_PLUGIN_ID}/plugin.json`) {
+      return route.fulfill({
+        headers: cors,
+        json: {
+          id: OTHER_PLUGIN_ID,
+          name: "E2E Other Plugin",
+          version: "1.0.0",
+          entry: "plugin.js",
+        },
+      });
+    }
+    if (path === `/plugins/${OTHER_PLUGIN_ID}/plugin.js`) {
+      return route.fulfill({
+        headers: cors,
+        contentType: "text/javascript",
+        body: `export default {
+          id: ${JSON.stringify(OTHER_PLUGIN_ID)},
+          name: "E2E Other Plugin",
+          version: "1.0.0",
+          activate() { document.body.dataset.e2eOtherPlugin = "active"; },
+          deactivate() { delete document.body.dataset.e2eOtherPlugin; },
+        };`,
       });
     }
     if (path.endsWith("/plugin.json")) {
@@ -178,6 +209,23 @@ test("?plugin= offers the update of a held-back plugin, then activates it", asyn
     timeout: 60_000,
   });
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("?plugin= asks once for a plugin to update and one to install", async ({ page }) => {
+  await mockRegistryPlugin(page);
+  await installWithPin(page, "0.9.0");
+  await waitForMap(page, `/?plugin=${REGISTRY_PLUGIN_ID},${OTHER_PLUGIN_ID}`);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Install and update these plugins?")).toBeVisible({
+    timeout: 60_000,
+  });
+  await dialog.getByRole("button", { name: "Trust and load" }).click();
+  await expect(page.locator("body[data-e2e-registry-plugin='active']")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+  await expect(page.locator("body[data-e2e-other-plugin='active']")).toHaveCount(1, {
+    timeout: 30_000,
+  });
 });
 
 test("?plugin= offers the update of a plugin installed under another spelling of its URL", async ({

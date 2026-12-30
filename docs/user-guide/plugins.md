@@ -190,8 +190,8 @@ a new version in the registry, the prompt shows both versions and offers
 not bypass policy; a denied plugin will not load or activate. In read-only
 `layout=viewer`, an installed registry plugin still opens, but the prompt is
 skipped, so nothing is installed or updated. This is distinct from project
-manifest URL trust, which is suppressed by `sideload: false`. Permitted registry entries remain eligible
-with sideload disabled. See [Plugin policy](../deployment-policy.md#plugin-precedence).
+manifest URL trust, which is suppressed by `sideload: false`. Permitted registry
+entries remain eligible with sideload disabled. See [Plugin policy](../deployment-policy.md#plugin-precedence).
 
 ## Manage Plugins
 

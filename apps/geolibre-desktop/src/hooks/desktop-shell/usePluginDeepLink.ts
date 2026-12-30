@@ -128,7 +128,7 @@ function reportActivationFailure(id: string, error: unknown): void {
  *
  * @param entry - The registry entry of the plugin.
  * @param installedUrl - Its manifest URL as the settings spell it.
- * @param search - The link's query, read before any plugin could rewrite it.
+ * @param search - The query the page opened with.
  * @param mapControllerRef - The map engine.
  */
 async function updateAndActivate(
@@ -224,12 +224,14 @@ export function usePluginDeepLink({
   mapReadyGeneration,
   projectUrlSettled,
 }: PluginDeepLinkOptions): RegistryPluginDeepLinkState {
-  const targets = useMemo(
-    () =>
-      typeof window === "undefined"
-        ? null
-        : pluginDeepLinkFromSearch(window.location.search, DEEP_LINKABLE_PLUGIN_IDS),
+  // The query the page opened with: plugins rewrite the address once they run.
+  const linkSearch = useMemo(
+    () => (typeof window === "undefined" ? "" : window.location.search),
     [],
+  );
+  const targets = useMemo(
+    () => pluginDeepLinkFromSearch(linkSearch, DEEP_LINKABLE_PLUGIN_IDS),
+    [linkSearch],
   );
   const handled = useRef(false);
   const projectSettled = useRef(false);
@@ -443,14 +445,12 @@ export function usePluginDeepLink({
     if (pending.length === 0) return;
     setPending([]);
     setActivating((count) => count + 1);
-    // Before any plugin starts: one can publish its own parameters as it does.
-    const { search } = window.location;
     void (async () => {
       // Updates first: installing changes the settings, and the plugin scan that
       // follows would fetch the held-back bundles again while they are replaced.
       for (const { entry, heldBack } of pending) {
         if (heldBack) {
-          await updateAndActivate(entry, heldBack.installedUrl, search, mapControllerRef);
+          await updateAndActivate(entry, heldBack.installedUrl, linkSearch, mapControllerRef);
         }
       }
       const installs = pending.filter(({ heldBack }) => !heldBack).map(({ entry }) => entry);
@@ -467,7 +467,7 @@ export function usePluginDeepLink({
       });
       setAwaiting((entries) => [...entries, ...installs]);
     })().finally(() => setActivating((count) => count - 1));
-  }, [pending, mapControllerRef]);
+  }, [pending, linkSearch, mapControllerRef]);
 
   const dismiss = useCallback(() => setPending([]), []);
 
