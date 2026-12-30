@@ -15,11 +15,11 @@
       "commercial": true,
       "cachePolicy": "no-cache",
       "redistribution": "attribution-required",
-      "status": "deprecated",
+      "status": "unreviewed",
       "confidentialAllowed": false,
       "validationMethod": "vendor-doc",
       "lastValidated": null,
-      "notes": "OSMF Tile Usage Policy: attribution required, no bulk download, heavy use prohibited. Prefer OpenFreeMap/Protomaps vector tiles; kept for low-volume manual use only."
+      "notes": "OSMF Tile Usage Policy: attribution required, no bulk download, heavy use prohibited."
     },
     "google": {
       "termsUrl": "https://cloud.google.com/maps-platform/terms",

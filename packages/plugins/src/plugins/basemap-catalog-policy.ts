@@ -176,17 +176,25 @@ function annotate(
   return { ...basemap, description };
 }
 
+/** Whether any input departs from the defaults, i.e. a deployment or the network mode set a basemap policy. */
+export function hasActiveBasemapPolicy(inputs: BasemapCatalogPolicyInputs): boolean {
+  return !inputs.keylessGoogle || !inputs.unreviewed || inputs.strictOffline || inputs.confidential;
+}
+
 /**
  * The upstream catalog after the policy: filtered by status and
  * mode, Google entries stripped of their keyless fallback when the deployment
- * says so, every entry's description extended with its policy line. Order is
- * preserved.
+ * says so. While a policy is active, every remaining entry's description is
+ * extended with its policy line (licence, terms, key, cache, status) so the
+ * user can see why the panel differs from the stock catalog; with the default
+ * inputs the catalog is the upstream one, untouched. Order is preserved.
  */
 export function applyBasemapCatalogPolicy(
   basemaps: readonly BasemapDefinition[],
   inputs: BasemapCatalogPolicyInputs = currentInputs,
   overlay: BasemapPolicyOverlay = BASEMAP_POLICY_OVERLAY,
 ): BasemapDefinition[] {
+  const active = hasActiveBasemapPolicy(inputs);
   const out: BasemapDefinition[] = [];
   for (const basemap of basemaps) {
     const record = resolveBasemapPolicy(basemap, overlay);
@@ -197,7 +205,7 @@ export function applyBasemapCatalogPolicy(
       !inputs.keylessGoogle && basemap.provider === "google"
         ? withoutKeylessGoogleTiles(basemap)
         : basemap;
-    out.push(annotate(entry, record));
+    out.push(active ? annotate(entry, record) : entry);
   }
   return out;
 }

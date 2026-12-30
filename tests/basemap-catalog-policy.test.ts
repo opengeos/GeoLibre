@@ -12,6 +12,7 @@ import {
   describeBasemapPolicy,
   requiresApiKey,
   getBasemapCatalogPolicyInputs,
+  hasActiveBasemapPolicy,
   resetBasemapCatalogPolicyInputs,
   resolveBasemapPolicy,
   setBasemapCatalogPolicyInputs,
@@ -69,10 +70,10 @@ describe("basemap policy overlay", () => {
     }
   });
 
-  it("marks the OSMF tile servers deprecated and Google key-only, as the policy says", () => {
+  it("leaves the OSMF tile servers unreviewed and marks Google key-only, as the policy says", () => {
     assert.equal(
       resolveBasemapPolicy(DEFAULT_BASEMAPS.find((b) => b.id === "osm-standard")!)!.status,
-      "deprecated",
+      "unreviewed",
     );
     for (const basemap of google) {
       const record = resolveBasemapPolicy(basemap)!;
@@ -96,7 +97,7 @@ describe("basemap policy overlay", () => {
     assert.match(line, /Redistribution: forbidden/);
     const osm = describeBasemapPolicy(resolveBasemapPolicy(DEFAULT_BASEMAPS[0])!);
     assert.match(osm, /^License: ODbL-1\.0/);
-    assert.match(osm, /Status: deprecated$/);
+    assert.match(osm, /Status: unreviewed$/);
   });
 });
 
@@ -136,21 +137,32 @@ describe("keyless Google removal", () => {
 describe("applyBasemapCatalogPolicy", () => {
   afterEach(() => resetBasemapCatalogPolicyInputs());
 
-  it("by default keeps every entry in order, annotated, with the upstream Google behaviour", () => {
+  it("by default returns the upstream catalog untouched", () => {
     const out = applyBasemapCatalogPolicy(DEFAULT_BASEMAPS);
+    assert.deepEqual(out, [...DEFAULT_BASEMAPS]);
+    assert.equal(hasActiveBasemapPolicy(DEFAULT_BASEMAP_CATALOG_POLICY_INPUTS), false);
+    assert.ok(out.some(usesKeylessGoogleTiles), "upstream Google behaviour kept");
+  });
+
+  it("annotates every remaining entry while a policy input is active", () => {
+    const inputs = { ...DEFAULT_BASEMAP_CATALOG_POLICY_INPUTS, keylessGoogle: false };
+    assert.equal(hasActiveBasemapPolicy(inputs), true);
+    const out = applyBasemapCatalogPolicy(DEFAULT_BASEMAPS, inputs);
     assert.deepEqual(
       out.map((b) => b.id),
       DEFAULT_BASEMAPS.map((b) => b.id),
     );
     for (const [index, basemap] of out.entries()) {
       assert.match(basemap.description ?? "", /Terms: https:\/\//, basemap.id);
-      assert.equal(
-        basemap.source,
-        DEFAULT_BASEMAPS[index].source,
-        `${basemap.id} source untouched`,
-      );
+      if (basemap.provider !== "google") {
+        assert.equal(
+          basemap.source,
+          DEFAULT_BASEMAPS[index].source,
+          `${basemap.id} source untouched`,
+        );
+      }
     }
-    assert.ok(out.some(usesKeylessGoogleTiles));
+    assert.equal(out.some(usesKeylessGoogleTiles), false);
   });
 
   it("keylessGoogle=false removes the keyless host from the whole catalog and nothing else", () => {
@@ -231,7 +243,12 @@ describe("applyBasemapCatalogPolicy", () => {
       false,
     );
     const foreign: BasemapDefinition = { ...DEFAULT_BASEMAPS[0], id: "x", provider: "nobody" };
-    const [annotated] = applyBasemapCatalogPolicy([foreign]);
+    assert.deepEqual(applyBasemapCatalogPolicy([foreign]), [foreign]);
+    const [annotated] = applyBasemapCatalogPolicy([foreign], {
+      ...DEFAULT_BASEMAP_CATALOG_POLICY_INPUTS,
+      confidential: false,
+      keylessGoogle: false,
+    });
     assert.match(annotated.description ?? "", /Status: unreviewed \(no policy record\)/);
     assert.deepEqual(
       applyBasemapCatalogPolicy([foreign], {
