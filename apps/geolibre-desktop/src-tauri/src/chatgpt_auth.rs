@@ -1034,8 +1034,12 @@ async fn fresh_access_token(session: &mut Session, force: bool) -> Result<String
             let _ = tauri::async_runtime::spawn_blocking(keychain_delete).await;
         }
     }
-    if let Some(dir) = &session.dir {
-        let _ = write_registration(dir, Some(&reg));
+    if let Some(dir) = session.dir.clone() {
+        let write_reg = reg.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            write_registration(&dir, Some(&write_reg))
+        })
+        .await;
     }
     let access = next.access_token.clone();
     session.reg = Some(reg);

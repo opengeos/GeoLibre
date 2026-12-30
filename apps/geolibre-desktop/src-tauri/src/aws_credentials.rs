@@ -345,8 +345,11 @@ impl ReadJson for reqwest::blocking::Response {
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
-    crate::http_client::blocking_client(Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .map_err(String::from)
+    crate::http_client::blocking_client_builder(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .map_err(String::from)?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1835,5 +1838,70 @@ aws_session_token=token-scratch
         let val: serde_json::Value = read_json(ok_resp).unwrap();
         assert_eq!(val["ok"], serde_json::json!(true));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn sso_http_client_refuses_redirects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target.local_addr().unwrap();
+        target.set_nonblocking(true).unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_bg = Arc::clone(&target_hits);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let target_server = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match target.accept() {
+                    Ok((mut stream, _)) => {
+                        target_hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let redirector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirector_addr = redirector.local_addr().unwrap();
+        let redirect_server = std::thread::spawn(move || {
+            let (mut stream, _) = redirector.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let resp = http_client()
+            .unwrap()
+            .get(format!("http://{redirector_addr}/token"))
+            .header("x-amz-sso_bearer_token", "secret-sso-token")
+            .send()
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
+
+        redirect_server.join().unwrap();
+        stop.store(true, Ordering::SeqCst);
+        target_server.join().unwrap();
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "AWS SSO client must not follow redirects"
+        );
     }
 }

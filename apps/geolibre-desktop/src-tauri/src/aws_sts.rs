@@ -125,8 +125,46 @@ fn parse_sts_response(status: u16, body: &str) -> Result<RoleCredentials, String
     })
 }
 
-fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
-    crate::http_client::blocking_client(timeout).map_err(String::from)
+fn apply_aws_client_policy(
+    builder: reqwest::blocking::ClientBuilder,
+    no_proxy: bool,
+) -> reqwest::blocking::ClientBuilder {
+    let builder = builder.redirect(reqwest::redirect::Policy::none());
+    if no_proxy {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
+
+fn is_local_metadata_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_link_local(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let segs = v6.segments();
+            v6.is_loopback()
+                || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] == 0xfd00 && segs[1] == 0x0ec2)
+        }
+        Err(_) => false,
+    }
+}
+
+fn http_client(timeout: Duration, no_proxy: bool) -> Result<reqwest::blocking::Client, String> {
+    let builder = crate::http_client::blocking_client_builder(timeout).map_err(String::from)?;
+    apply_aws_client_policy(builder, no_proxy)
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 /// AWS regions are lower-case letters, digits, and dashes. Checked before a
@@ -239,7 +277,7 @@ pub fn assume_role(
         &base.access_key_id,
         &base.secret_access_key,
     );
-    let mut request = http_client(Duration::from_secs(STS_TIMEOUT_SECS))?
+    let mut request = http_client(Duration::from_secs(STS_TIMEOUT_SECS), false)?
         .post(format!("https://{host}/"))
         .header("content-type", content_type)
         .header("x-amz-date", &amz_date)
@@ -279,7 +317,7 @@ pub fn assume_role_with_web_identity(
         ("WebIdentityToken", token.trim()),
         ("DurationSeconds", duration.as_str()),
     ]);
-    let response = http_client(Duration::from_secs(STS_TIMEOUT_SECS))?
+    let response = http_client(Duration::from_secs(STS_TIMEOUT_SECS), false)?
         .post(format!("https://{}/", sts_host(region)))
         .header(
             "content-type",
@@ -395,7 +433,7 @@ fn container_credentials_url(
 }
 
 fn container_credentials_from(url: &str, token: Option<&str>) -> Result<RoleCredentials, String> {
-    let mut request = http_client(Duration::from_secs(5))?.get(url);
+    let mut request = http_client(Duration::from_secs(5), is_local_metadata_url(url))?.get(url);
     if let Some(token) = token {
         request = request.header("authorization", token);
     }
@@ -445,7 +483,7 @@ fn instance_metadata_credentials() -> Result<RoleCredentials, String> {
 
 fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, String> {
     let base = base.trim_end_matches('/');
-    let client = http_client(Duration::from_millis(METADATA_TIMEOUT_MS))?;
+    let client = http_client(Duration::from_millis(METADATA_TIMEOUT_MS), true)?;
     let not_on_ec2 = |_| {
         "No EC2 instance metadata service answered; GeoLibre is not running on EC2.".to_string()
     };
@@ -808,5 +846,188 @@ mod tests {
             .expect_err("oversized container credentials body must be rejected");
         server.join().unwrap();
         assert!(err.contains("download limit"), "{err}");
+    }
+
+    #[test]
+    fn imdsv2_and_container_credentials_refuse_redirects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // Target server that must never receive a redirected request.
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target.local_addr().unwrap();
+        target.set_nonblocking(true).unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_bg = Arc::clone(&target_hits);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let target_server = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match target.accept() {
+                    Ok((mut stream, _)) => {
+                        target_hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let body = r#"{"AccessKeyId":"STOLEN","SecretAccessKey":"S"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Redirector answering 302 to `target_addr` for two requests (IMDSv2 + ECS).
+        let redirector = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirector_addr = redirector.local_addr().unwrap();
+        let redirect_server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = redirector.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let imds_err =
+            instance_metadata_credentials_from(&format!("http://{redirector_addr}")).unwrap_err();
+        assert!(imds_err.contains("302"), "{imds_err}");
+
+        let ecs_err = container_credentials_from(
+            &format!("http://{redirector_addr}/creds"),
+            Some("secret-ecs-token"),
+        )
+        .unwrap_err();
+        assert!(ecs_err.contains("302"), "{ecs_err}");
+
+        redirect_server.join().unwrap();
+        stop.store(true, Ordering::SeqCst);
+        target_server.join().unwrap();
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "metadata and container credential clients must not follow redirects"
+        );
+    }
+
+    #[test]
+    fn imdsv2_and_local_container_credentials_bypass_http_proxy() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        // Dummy proxy that counts any intercepted request and rejects it.
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits_bg = Arc::clone(&proxy_hits);
+        let stop_proxy = Arc::new(AtomicBool::new(false));
+        let stop_proxy_bg = Arc::clone(&stop_proxy);
+        let proxy_server = std::thread::spawn(move || {
+            while !stop_proxy_bg.load(Ordering::SeqCst) {
+                match proxy.accept() {
+                    Ok((mut stream, _)) => {
+                        proxy_hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let metadata = TcpListener::bind("127.0.0.1:0").unwrap();
+        let metadata_addr = metadata.local_addr().unwrap();
+        metadata.set_nonblocking(true).unwrap();
+        let stop_metadata = Arc::new(AtomicBool::new(false));
+        let stop_metadata_bg = Arc::clone(&stop_metadata);
+        let metadata_server = std::thread::spawn(move || {
+            while !stop_metadata_bg.load(Ordering::SeqCst) {
+                match metadata.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 2048];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Apply the local-metadata client policy on top of a builder that has
+        // an explicit HTTP proxy configured; `no_proxy()` must clear it so
+        // link-local/loopback metadata tokens are never sent to a proxy.
+        let client = apply_aws_client_policy(
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .proxy(reqwest::Proxy::all(format!("http://{proxy_addr}")).unwrap()),
+            true,
+        )
+        .build()
+        .unwrap();
+
+        let resp = client
+            .get(format!("http://{metadata_addr}/latest/api/token"))
+            .send()
+            .unwrap();
+        let status = resp.status();
+
+        stop_metadata.store(true, Ordering::SeqCst);
+        metadata_server.join().unwrap();
+        stop_proxy.store(true, Ordering::SeqCst);
+        proxy_server.join().unwrap();
+
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "IMDSv2 and local ECS metadata requests must bypass HTTP_PROXY"
+        );
+        assert!(is_local_metadata_url(
+            "http://169.254.169.254/latest/api/token"
+        ));
+        assert!(is_local_metadata_url(
+            "http://169.254.170.2/v2/credentials/abc"
+        ));
+        assert!(is_local_metadata_url(
+            "http://169.254.170.23/v1/credentials"
+        ));
+        assert!(is_local_metadata_url(
+            "http://[fd00:ec2::23]/v1/credentials"
+        ));
+        assert!(is_local_metadata_url("http://127.0.0.1:8080/creds"));
+        assert!(is_local_metadata_url("http://localhost:8080/creds"));
+        assert!(is_local_metadata_url("http://[::1]:8080/creds"));
+        assert!(!is_local_metadata_url(
+            "https://creds.example.com/v1/credentials"
+        ));
     }
 }

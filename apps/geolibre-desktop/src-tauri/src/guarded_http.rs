@@ -39,7 +39,7 @@ pub(crate) fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             v4.is_link_local() // 169.254.0.0/16 (incl. cloud metadata)
-                || v4.is_unspecified() // 0.0.0.0
+                || v4.octets()[0] == 0 // 0.0.0.0/8 ("this network", incl. 0.0.0.0)
                 || v4.is_broadcast()
                 || v4.is_multicast()
         }
@@ -75,6 +75,11 @@ pub(crate) fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
                     (segments[7] & 0xff) as u8,
                 );
                 return is_disallowed_ip(IpAddr::V4(embedded));
+            }
+            // RFC 8215 local-use NAT64 prefix `64:ff9b:1::/48` can embed IPv4
+            // addresses at variable RFC 6052 prefix lengths; reject it outright.
+            if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001 {
+                return true;
             }
             // Not handled: 6to4 (2002::/16) and Teredo (2001::/32) also embed an
             // IPv4 address, so e.g. 2002:a9fe:a9fe:: could reach 169.254.169.254.
@@ -293,6 +298,7 @@ pub(crate) fn guarded_async_client_builder(
         .connect_timeout(Duration::from_secs(REMOTE_TILE_CONNECT_TIMEOUT_SECS))
         .dns_resolver(std::sync::Arc::new(GuardedDnsResolver))
         .user_agent("GeoLibre Desktop")
+        .referer(false)
         .redirect(redirects);
     crate::http_client::apply_tls_config_async(builder)
 }
@@ -1029,5 +1035,101 @@ mod tests {
         assert!(!super::is_disallowed_ip(
             "64:ff9b::93.184.216.34".parse().unwrap()
         ));
+    }
+
+    #[test]
+    fn is_disallowed_ip_blocks_zero_network_and_rfc8215_nat64() {
+        for ip in [
+            "0.0.0.1",
+            "0.123.45.67",
+            "::ffff:0.0.0.1",
+            "64:ff9b::0.0.0.1",
+            "64:ff9b:1::169.254.169.254",
+            "64:ff9b:1::93.184.216.34",
+            "64:ff9b:1:a9fe:a9fe::1",
+        ] {
+            assert!(
+                is_disallowed_ip(ip.parse::<IpAddr>().unwrap()),
+                "expected {ip} to be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn guarded_client_suppresses_referer_header_on_redirect() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let server = std::thread::spawn(move || {
+            for expected_path in ["/start?token=secret", "/final"] {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "request did not arrive");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first_line = String::new();
+                assert!(reader.read_line(&mut first_line).unwrap() > 0);
+                assert!(
+                    first_line.starts_with(&format!("GET {expected_path} HTTP/1.1")),
+                    "unexpected request line: {first_line}"
+                );
+                let mut saw_referer = false;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("referer:") {
+                        saw_referer = true;
+                    }
+                }
+                if expected_path.starts_with("/start") {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                } else {
+                    assert!(
+                        !saw_referer,
+                        "guarded client must not send Referer header across redirects"
+                    );
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .unwrap();
+                }
+            }
+        });
+
+        let response = tauri::async_runtime::block_on(super::fetch_url_response(
+            format!("http://{address}/start?token=secret"),
+            Some(10),
+            Some(1024),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"ok");
+        server.join().unwrap();
     }
 }

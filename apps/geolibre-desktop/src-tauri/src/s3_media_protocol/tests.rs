@@ -1813,3 +1813,48 @@ fn checked_ambient_allowlist_loader_propagates_persisted_read_errors() {
     let io_err = load_effective_ambient_allowlist_in_dir_checked(io_dir.path()).unwrap_err();
     assert!(io_err.contains("read"), "{io_err}");
 }
+
+#[test]
+fn rejects_dot_traversal_bucket_names_and_preserves_custom_endpoint_prefix() {
+    for bad in [".", "..", ".leading", "trailing.", "a..b", "..."] {
+        assert!(
+            validate_bucket_name(bad).is_err(),
+            "expected bucket {bad:?} to be rejected"
+        );
+        assert!(
+            build_s3_target_url(
+                bad,
+                "secret.tif",
+                "us-east-1",
+                Some("http://127.0.0.1:9000/s3"),
+                true,
+            )
+            .is_err(),
+            "expected build_s3_target_url to reject bucket {bad:?}"
+        );
+        assert!(
+            build_s3_xml_target_url(
+                bad,
+                "",
+                "us-east-1",
+                Some("http://127.0.0.1:9000/s3"),
+                true,
+                &[],
+            )
+            .is_err(),
+            "expected build_s3_xml_target_url to reject bucket {bad:?}"
+        );
+    }
+
+    // Valid dotted bucket names remain accepted and preserve the custom prefix.
+    assert!(validate_bucket_name("my.geo.bucket").is_ok());
+    let target = build_s3_target_url(
+        "my.geo.bucket",
+        "tiles/dem.tif",
+        "us-east-1",
+        Some("http://127.0.0.1:9000/s3"),
+        true,
+    )
+    .unwrap();
+    assert!(target.url.path().starts_with("/s3/my.geo.bucket/"));
+}
