@@ -228,16 +228,16 @@ pub(crate) fn apply_extra_ca_blocking(
     Ok(builder.use_rustls_tls())
 }
 
-/// Build a blocking `reqwest` client with GeoLibre's standard User-Agent,
-/// timeout, and enterprise CA configuration (without client mTLS identity).
-pub(crate) fn blocking_client(timeout: Duration) -> Result<reqwest::blocking::Client, AppError> {
+/// Build a blocking `reqwest` client builder with GeoLibre's standard
+/// User-Agent, timeout, and enterprise CA configuration (without client mTLS
+/// identity).
+pub(crate) fn blocking_client_builder(
+    timeout: Duration,
+) -> Result<reqwest::blocking::ClientBuilder, AppError> {
     let builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .user_agent(DEFAULT_USER_AGENT);
-    apply_extra_ca_blocking(builder)
-        .map_err(AppError::Http)?
-        .build()
-        .map_err(|error| AppError::Http(error.to_string()))
+    apply_extra_ca_blocking(builder).map_err(AppError::Http)
 }
 
 #[cfg(test)]

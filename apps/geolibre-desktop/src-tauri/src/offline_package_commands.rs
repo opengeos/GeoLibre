@@ -148,7 +148,9 @@ pub(crate) async fn update_native_offline_package(
         let _guard = lock
             .lock()
             .map_err(|_| "Offline package storage is unavailable")?;
-        open_store(&app)?.update(&id, name, flavor)
+        let mut entry = open_store(&app)?.update(&id, name, flavor)?;
+        authorize(&app, &mut entry)?;
+        Ok(entry)
     })
     .await
     .map_err(|e| e.to_string())?
