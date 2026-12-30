@@ -727,7 +727,9 @@ describe("registry-declared publishable plugin settings", () => {
       safe.layers[0].style.fillPatternSvg.includes("url(https://cdn.example.com/pat.png);"),
     );
     assert.ok(
-      safe.styleLibrary?.[0].style.fillPatternSvg?.includes("https://cdn.example.com/p.png?keep=yes"),
+      safe.styleLibrary?.[0].style.fillPatternSvg?.includes(
+        "https://cdn.example.com/p.png?keep=yes",
+      ),
     );
     for (const expectedPath of [
       "overviewMap.basemapStyleUrl",

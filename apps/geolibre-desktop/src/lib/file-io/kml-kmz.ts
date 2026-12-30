@@ -839,7 +839,9 @@ async function fetchDaeAsGlbDataUrl(href: string): Promise<{
     return null;
   }
   if (isPrivateHostname(parsed.hostname)) {
-    console.warn(`Skipping a KML model: refusing to fetch private/loopback host "${parsed.hostname}".`);
+    console.warn(
+      `Skipping a KML model: refusing to fetch private/loopback host "${parsed.hostname}".`,
+    );
     return null;
   }
   try {

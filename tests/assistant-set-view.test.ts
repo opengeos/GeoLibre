@@ -253,9 +253,7 @@ describe("set_view tool", () => {
     );
     assert.throws(
       () =>
-        assertPublicSqlRemoteUrls(
-          "SELECT * FROM read_parquet(E'file:\\x2f\\x2f\\x2fetc/passwd')",
-        ),
+        assertPublicSqlRemoteUrls("SELECT * FROM read_parquet(E'file:\\x2f\\x2f\\x2fetc/passwd')"),
       /http/i,
     );
     assert.throws(
@@ -302,18 +300,13 @@ describe("set_view tool", () => {
       const validated: string[] = [];
       await assert.rejects(
         () =>
-          runSqlQuery(
-            "SELECT * FROM ST_Read('s3://private-bkt/secret.geojson')",
-            [],
-            undefined,
-            {
-              allowCredentialedCloudUrls: false,
-              validateRemoteUrl: (url) => {
-                validated.push(url);
-                throw new Error("STOP_AFTER_VALIDATE");
-              },
+          runSqlQuery("SELECT * FROM ST_Read('s3://private-bkt/secret.geojson')", [], undefined, {
+            allowCredentialedCloudUrls: false,
+            validateRemoteUrl: (url) => {
+              validated.push(url);
+              throw new Error("STOP_AFTER_VALIDATE");
             },
-          ),
+          }),
         /STOP_AFTER_VALIDATE/,
       );
       assert.equal(presignCalled, false, "assistant SQL must not mint SigV4 presigned URLs");
@@ -349,10 +342,10 @@ describe("set_view tool", () => {
     let capturedInit: RequestInit | undefined;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedInit = init;
-      return new Response(
-        JSON.stringify({ type: "FeatureCollection", features: [] }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+      return new Response(JSON.stringify({ type: "FeatureCollection", features: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }) as typeof fetch;
     try {
       const addUrlTool = createHostAssistantTools({
