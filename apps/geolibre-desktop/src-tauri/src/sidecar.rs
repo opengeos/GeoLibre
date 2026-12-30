@@ -143,10 +143,11 @@ pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), 
 /// read and write, as the value of `GEOLIBRE_CONVERSION_ROOTS`.
 ///
 /// A non-blank value already in the environment wins, so an operator can
-/// narrow the roots from a managed launch environment. Otherwise the roots are the `always` directories (the user's home,
-/// the app runtime directory and the OS temporary directory, whether or not
-/// they exist yet) plus whichever `if_present` mount points (removable media,
-/// other drives) exist right now. A path the platform separator cannot carry
+/// narrow the roots from a managed launch environment. Otherwise the roots are
+/// the `always` directories (the user's home, the app runtime directory, the OS
+/// temporary directory and, on Windows, the non-system drive letters, whether
+/// or not they exist) plus whichever `if_present` mount points (removable
+/// media, other drives) exist right now. A path the platform separator cannot carry
 /// is dropped. An empty result is an error, never a fallback: an empty variable
 /// would mean no confinement at all.
 #[cfg_attr(feature = "mas", allow(dead_code))]
