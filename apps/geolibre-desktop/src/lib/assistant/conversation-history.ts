@@ -4,6 +4,7 @@ import type {
   MessageData,
   ToolResultBlockData,
 } from "@strands-agents/sdk";
+import { UNTRUSTED_TAG } from "./untrusted-content";
 
 /**
  * Longest single tool result part, in characters, carried into a rebuilt
@@ -23,14 +24,19 @@ export const MAX_CARRIED_TOOL_RESULTS_TOTAL_CHARS = 40000;
 const TRUNCATION_NOTE = "\n[truncated when the conversation moved to another model]";
 const OMITTED_NOTE = "[older tool output omitted when the conversation moved to another model]";
 
-/** Cap one tool result's text and JSON parts at {@link MAX_CARRIED_TOOL_RESULT_CHARS}. */
+/**
+ * Cap one tool result's text and JSON parts at {@link MAX_CARRIED_TOOL_RESULT_CHARS}.
+ * A part framed as untrusted data keeps its closing delimiter, so the cut
+ * cannot leave the frame open across the user's next message.
+ */
 function capToolResult(result: ToolResultBlockData): ToolResultBlockData {
   const content = result.content.map((part) => {
     let text: string | null = null;
     if ("text" in part) text = part.text;
     else if ("json" in part) text = JSON.stringify(part.json) ?? "";
     if (text === null || text.length <= MAX_CARRIED_TOOL_RESULT_CHARS) return part;
-    return { text: text.slice(0, MAX_CARRIED_TOOL_RESULT_CHARS) + TRUNCATION_NOTE };
+    const framed = text.startsWith(`<${UNTRUSTED_TAG}`) ? `\n</${UNTRUSTED_TAG}>` : "";
+    return { text: text.slice(0, MAX_CARRIED_TOOL_RESULT_CHARS) + TRUNCATION_NOTE + framed };
   });
   return { ...result, content };
 }

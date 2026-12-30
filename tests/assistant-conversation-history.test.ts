@@ -26,6 +26,8 @@ function toolResult(toolUseId: string, text: string): ToolResultBlock {
 const { MAX_CARRIED_TOOL_RESULT_CHARS, MAX_CARRIED_TOOL_RESULTS_TOTAL_CHARS, portableHistory } =
   await import("../apps/geolibre-desktop/src/lib/assistant/conversation-history");
 const { AssistantSession } = await import("../apps/geolibre-desktop/src/lib/assistant/agent");
+const { frameUntrusted } =
+  await import("../apps/geolibre-desktop/src/lib/assistant/untrusted-content");
 
 describe("portableHistory", () => {
   it("cuts an oversized tool result so a smaller model can take the history", () => {
@@ -129,6 +131,32 @@ describe("portableHistory", () => {
     ]);
     assert.equal(history.length, 2);
     assert.deepEqual(history[1].content, [{ text: "Zooming." }]);
+  });
+
+  it("closes an untrusted-data frame it had to cut", () => {
+    const framed = frameUntrusted("sql-rows", "r".repeat(MAX_CARRIED_TOOL_RESULT_CHARS * 2));
+    const history = portableHistory([
+      new Message({
+        role: "user",
+        content: [
+          new ToolResultBlock({
+            toolUseId: "t1",
+            status: "success",
+            content: [new TextBlock(framed)],
+          }),
+        ],
+      }),
+    ]);
+    const block = history[0].content[0];
+    assert.ok("toolResult" in block);
+    const [part] = block.toolResult.content;
+    assert.ok("text" in part);
+    assert.ok(part.text.length < MAX_CARRIED_TOOL_RESULT_CHARS + 100);
+    assert.match(
+      part.text,
+      /truncated when the conversation moved to another model\]\n<\/untrusted-data>$/,
+    );
+    assert.equal(part.text.match(/<\/untrusted-data>/g)?.length, 1);
   });
 
   it("omits the oldest tool output once the total budget is spent", () => {
