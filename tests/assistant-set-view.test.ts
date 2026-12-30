@@ -268,15 +268,30 @@ describe("set_view tool", () => {
         assertPublicSqlRemoteUrls(
           "SELECT * FROM ST_Read('/vsicurl/https://example.com/a.geojson')",
         ),
-      /vsicurl/i,
+      /vsi/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM ST_Read('/vsizip//vsicurl/https://example.com/a.zip/a.geojson')",
+        ),
+      /vsi/i,
     );
     assert.throws(
       () =>
         assertPublicSqlRemoteUrls(
           "SELECT * FROM ST_Read(E'\\x2fvsicurl\\x2fhttp:\\x2f\\x2f127.0.0.1:8765/a.geojson')",
         ),
-      /vsicurl/i,
+      /vsi/i,
     );
+    // Ordinary public URLs containing `/vsicurl/` in their path and non-reader
+    // string literals remain allowed.
+    assert.doesNotThrow(() =>
+      assertPublicSqlRemoteUrls(
+        "SELECT * FROM read_json_auto('https://example.com/vsicurl/data.geojson')",
+      ),
+    );
+    assert.doesNotThrow(() => assertPublicSqlRemoteUrls("SELECT '/vsicurl/' AS prefix"));
   });
 
   it("skips S3 presigning when allowCredentialedCloudUrls is false and validates resolved ST_Read URLs", async () => {
@@ -332,12 +347,33 @@ describe("set_view tool", () => {
       assert.deepEqual(resolvedUrls, [
         "http://127.0.0.1:9000/local-minio/data.geojson?X-Amz-Signature=minted",
       ]);
+
+      // Named formatting/parse options (like `nullstr`) must not be passed to
+      // `validateRemoteUrl` as if they were source URLs.
+      const optionValidated: string[] = [];
+      await assert.rejects(
+        () =>
+          runSqlQuery(
+            "SELECT * FROM read_csv('https://example.com/a.csv', nullstr='missing https://example.com/value')",
+            [],
+            undefined,
+            {
+              allowCredentialedCloudUrls: false,
+              validateRemoteUrl: (url) => {
+                optionValidated.push(url);
+                throw new Error("STOP_AFTER_OPTIONS_CHECK");
+              },
+            },
+          ),
+        /STOP_AFTER_OPTIONS_CHECK/,
+      );
+      assert.deepEqual(optionValidated, ["https://example.com/a.csv"]);
     } finally {
       registerS3UrlSigner(null);
     }
   });
 
-  it("passes redirect: error and credentials: omit in add_layer_from_url", async () => {
+  it("passes redirect: error and credentials: omit in add_layer_from_url and reports redirect errors clearly", async () => {
     const prevFetch = globalThis.fetch;
     let capturedInit: RequestInit | undefined;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -355,6 +391,17 @@ describe("set_view tool", () => {
       await addUrlTool.invoke({ url: "https://example.com/public.geojson", name: "Public" });
       assert.equal(capturedInit?.redirect, "error");
       assert.equal(capturedInit?.credentials, "omit");
+
+      // A blocked redirect surfaces an actionable message instead of a raw TypeError.
+      globalThis.fetch = (async () => {
+        const err = new TypeError("fetch failed");
+        (err as { cause?: unknown }).cause = new Error("unexpected redirect");
+        throw err;
+      }) as typeof fetch;
+      await assert.rejects(
+        () => addUrlTool.invoke({ url: "https://example.com/short-link.geojson" }),
+        /redirect.*final direct URL/i,
+      );
     } finally {
       globalThis.fetch = prevFetch;
     }

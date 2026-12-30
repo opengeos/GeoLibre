@@ -1,6 +1,6 @@
 import { isHeaderReferenceOnly } from "./header-references";
 import projectConstants from "./project-constants.json";
-import type { GeoLibreProject, LayerConnection } from "./types";
+import type { GeoLibreProject, LayerConnection, LayerStyle } from "./types";
 
 /**
  * Project fields whose values are credentials. Keep this registry as the
@@ -398,24 +398,91 @@ export function redactUrlCredentials(value: string): string {
   return redactSingleUrlCredentials(value);
 }
 
+function decodeXmlUrlEntities(raw: string): { decoded: string; hadXmlAmp: boolean } {
+  let hadXmlAmp = false;
+  const decoded = raw
+    .replace(/&amp;/gi, () => {
+      hadXmlAmp = true;
+      return "&";
+    })
+    .replace(/&#(\d+);/g, (match, num: string) => {
+      const code = Number(num);
+      if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
+      if (code === 0x26) hadXmlAmp = true;
+      return String.fromCodePoint(code);
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
+      const code = parseInt(hex, 16);
+      if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
+      if (code === 0x26) hadXmlAmp = true;
+      return String.fromCodePoint(code);
+    });
+  return { decoded, hadXmlAmp };
+}
+
+const SCHEME_START_RE = /\b[a-z][a-z0-9+.-]*:\/\//gi;
+
 /**
  * Remove credentials from URLs embedded in SVG markup (`markerSvg`,
- * `fillPatternSvg`), handling XML `&amp;` query separators and CSS `url(...);`
- * delimiters while leaving non-credentialed SVG text unchanged.
+ * `fillPatternSvg`), stopping before closing CSS `url(...)` parentheses and
+ * decoding XML character references (`&amp;`, `&#38;`, `&#x26;`, etc.) so
+ * subsequent CSS declarations are preserved and entity-encoded query
+ * credentials are stripped.
  */
 function redactSvgCredentials(svg: string): string {
   if (!svg.includes("://")) return svg;
-  return svg.replace(EMBEDDED_URL_RE, (match) => {
-    const trailingPunct = /[;,]+$/.exec(match)?.[0] ?? "";
-    const withoutPunct = trailingPunct ? match.slice(0, -trailingPunct.length) : match;
-    const [candidate, trailingParens] = splitUnbalancedTrailingParens(withoutPunct);
-    const usesXmlAmp = candidate.includes("&amp;");
-    const normalized = usesXmlAmp ? candidate.replace(/&amp;/gi, "&") : candidate;
-    const redacted = redactSingleUrlCredentials(normalized);
-    if (redacted === normalized) return match;
-    const restored = usesXmlAmp ? redacted.replace(/&/g, "&amp;") : redacted;
-    return restored + trailingParens + trailingPunct;
-  });
+  let out = "";
+  let cursor = 0;
+  SCHEME_START_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SCHEME_START_RE.exec(svg)) !== null) {
+    const start = match.index;
+    if (start < cursor) continue;
+    let end = start + match[0].length;
+    let parenDepth = 0;
+    while (end < svg.length) {
+      const ch = svg[end];
+      if (/\s/.test(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">") break;
+      if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+      }
+      end += 1;
+    }
+    const rawUrl = svg.slice(start, end);
+    const { decoded, hadXmlAmp } = decodeXmlUrlEntities(rawUrl);
+    const redacted = redactSingleUrlCredentials(decoded);
+    out += svg.slice(cursor, start);
+    if (redacted === decoded) {
+      out += rawUrl;
+    } else {
+      out += hadXmlAmp ? redacted.replace(/&/g, "&amp;") : redacted;
+    }
+    cursor = end;
+    SCHEME_START_RE.lastIndex = end;
+  }
+  out += svg.slice(cursor);
+  return out;
+}
+
+function redactStyleSvgFields<T extends { markerSvg?: string; fillPatternSvg?: string }>(
+  style: T,
+  basePath: string,
+  accumulator: RedactionAccumulator,
+): T {
+  let nextStyle: T | null = null;
+  for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
+    const rawSvg = style[svgField];
+    if (typeof rawSvg !== "string" || !rawSvg) continue;
+    const redactedSvg = redactSvgCredentials(rawSvg);
+    if (redactedSvg !== rawSvg) {
+      recordRedaction(accumulator, `${basePath}.${svgField}`, rawSvg);
+      nextStyle = { ...(nextStyle ?? style), [svgField]: redactedSvg };
+    }
+  }
+  return nextStyle ?? style;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -816,20 +883,9 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             : {}),
         }
       : undefined;
-    let cleanStyle = layer.style;
-    if (layer.style) {
-      let nextStyle: typeof layer.style | null = null;
-      for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
-        const rawSvg = layer.style[svgField];
-        if (typeof rawSvg !== "string" || !rawSvg) continue;
-        const redactedSvg = redactSvgCredentials(rawSvg);
-        if (redactedSvg !== rawSvg) {
-          recordRedaction(accumulator, `layers[${index}].style.${svgField}`, rawSvg);
-          nextStyle = { ...(nextStyle ?? layer.style), [svgField]: redactedSvg };
-        }
-      }
-      if (nextStyle) cleanStyle = nextStyle;
-    }
+    const cleanStyle = layer.style
+      ? redactStyleSvgFields(layer.style, `layers[${index}].style`, accumulator)
+      : layer.style;
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
@@ -936,24 +992,36 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     };
   }
 
+  let styles = project.styles;
+  if (isPlainObject(styles)) {
+    let changed = false;
+    const nextStyles: Record<string, LayerStyle> = {};
+    for (const [styleId, entry] of Object.entries(styles)) {
+      if (styleId === "__proto__") continue;
+      if (isPlainObject(entry)) {
+        const cleanEntry = redactStyleSvgFields(entry, `styles.${styleId}`, accumulator);
+        if (cleanEntry !== entry) changed = true;
+        nextStyles[styleId] = cleanEntry as LayerStyle;
+      } else {
+        nextStyles[styleId] = entry as LayerStyle;
+      }
+    }
+    if (changed) styles = nextStyles;
+  }
+
   let styleLibrary = project.styleLibrary;
   if (Array.isArray(styleLibrary)) {
     let changed = false;
     const nextLibrary = styleLibrary.map((entry, entryIndex) => {
       if (!entry?.style) return entry;
-      let nextStyle: typeof entry.style | null = null;
-      for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
-        const rawSvg = entry.style[svgField];
-        if (typeof rawSvg !== "string" || !rawSvg) continue;
-        const redactedSvg = redactSvgCredentials(rawSvg);
-        if (redactedSvg !== rawSvg) {
-          recordRedaction(accumulator, `styleLibrary[${entryIndex}].style.${svgField}`, rawSvg);
-          nextStyle = { ...(nextStyle ?? entry.style), [svgField]: redactedSvg };
-        }
-      }
-      if (!nextStyle) return entry;
+      const cleanStyle = redactStyleSvgFields(
+        entry.style,
+        `styleLibrary[${entryIndex}].style`,
+        accumulator,
+      );
+      if (cleanStyle === entry.style) return entry;
       changed = true;
-      return { ...entry, style: nextStyle };
+      return { ...entry, style: cleanStyle };
     });
     if (changed) styleLibrary = nextLibrary;
   }
@@ -966,6 +1034,7 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
       ...project,
       basemapStyleUrl,
       ...(overviewMap ? { overviewMap } : {}),
+      ...(styles ? { styles } : {}),
       ...(styleLibrary ? { styleLibrary } : {}),
       ...(preferences ? { preferences } : {}),
       layers,

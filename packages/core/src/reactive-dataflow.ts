@@ -1435,8 +1435,230 @@ export function planReactiveRecompute(
  */
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
   /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret|current_setting|duckdb_settings|getenv)"?\s*\(/i;
-const DISALLOWED_AUTO_SQL_STATEMENTS =
-  /\b(?:attach|detach|call|copy|export|import|load|install|pragma|table|describe|summarize|pivot|unpivot|show|set|reset|use|create|drop|alter|insert|update|delete)\b/i;
+/**
+ * Statement-initiating DuckDB commands blocked in automatic SQL. Checked in
+ * statement positions (statement start, after `;`, after CTE `WITH ... )`,
+ * after set operators, and inside subquery `(`) so ordinary unquoted or
+ * qualified column references such as `SELECT airports.update, use FROM ...`
+ * remain allowed.
+ */
+const DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS = new Set([
+  "attach",
+  "detach",
+  "call",
+  "copy",
+  "export",
+  "import",
+  "load",
+  "install",
+  "pragma",
+  "table",
+  "describe",
+  "summarize",
+  "pivot",
+  "unpivot",
+  "show",
+  "set",
+  "reset",
+  "use",
+  "create",
+  "drop",
+  "alter",
+  "insert",
+  "update",
+  "delete",
+]);
+const SUBQUERY_OPEN_PRECEDERS = new Set([
+  "as",
+  "materialized",
+  "from",
+  "join",
+  "select",
+  "where",
+  "and",
+  "or",
+  "not",
+  "in",
+  "exists",
+  "any",
+  "all",
+  "some",
+  "union",
+  "intersect",
+  "except",
+  "with",
+  "returning",
+  "then",
+  "else",
+  "when",
+  "case",
+]);
+const EXPR_FOLLOW_OPERATORS = new Set([
+  ")",
+  ",",
+  ".",
+  ";",
+  "=",
+  "!",
+  "<",
+  ">",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "|",
+  "&",
+  ":",
+  "is",
+  "in",
+  "like",
+  "ilike",
+  "between",
+  "and",
+  "or",
+  "as",
+  "then",
+  "else",
+  "end",
+  "from",
+  "where",
+]);
+
+type AutoSqlCodeToken = { kind: "word" | "literal" | "punct"; value: string };
+
+function tokenizeAutoSqlCode(normalizedCodeOnly: string): AutoSqlCodeToken[] {
+  const tokens: AutoSqlCodeToken[] = [];
+  let i = 0;
+  const n = normalizedCodeOnly.length;
+  while (i < n) {
+    const ch = normalizedCodeOnly[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if ((ch === "'" && normalizedCodeOnly[i + 1] === "'") || (ch === '"' && normalizedCodeOnly[i + 1] === '"')) {
+      tokens.push({ kind: "literal", value: normalizedCodeOnly.slice(i, i + 2) });
+      i += 2;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[a-zA-Z0-9_]/.test(normalizedCodeOnly[end])) end += 1;
+      tokens.push({ kind: "word", value: normalizedCodeOnly.slice(i, end).toLowerCase() });
+      i = end;
+      continue;
+    }
+    tokens.push({ kind: "punct", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
+  const tokens = tokenizeAutoSqlCode(normalizedCodeOnly);
+  let atStatementStart = true;
+  let afterSetOperator = false;
+  let depth = 0;
+  // Tracks WITH-clause state per paren depth so `WITH x AS (SELECT 1) DELETE ...`
+  // is recognized as a statement start immediately after the CTE body closes.
+  const withState = new Map<number, "expect-cte" | "expect-body" | "in-body" | "after-body">();
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : undefined;
+    const next = i + 1 < tokens.length ? tokens[i + 1] : undefined;
+
+    if (tok.kind === "punct" && tok.value === ";") {
+      atStatementStart = true;
+      afterSetOperator = false;
+      withState.clear();
+      continue;
+    }
+
+    if (withState.get(depth) === "after-body") {
+      if (tok.kind === "punct" && tok.value === ",") {
+        withState.set(depth, "expect-cte");
+        continue;
+      }
+      withState.delete(depth);
+      atStatementStart = true;
+    }
+
+    if (tok.kind === "punct" && tok.value === "(") {
+      if (withState.get(depth) === "expect-body") {
+        withState.set(depth, "in-body");
+      }
+      depth += 1;
+      atStatementStart = false;
+      afterSetOperator = false;
+      continue;
+    }
+
+    if (tok.kind === "punct" && tok.value === ")") {
+      depth = Math.max(0, depth - 1);
+      if (withState.get(depth) === "in-body") {
+        withState.set(depth, "after-body");
+      }
+      atStatementStart = false;
+      afterSetOperator = false;
+      continue;
+    }
+
+    if (atStatementStart || afterSetOperator) {
+      if (tok.kind === "word") {
+        if (afterSetOperator && (tok.value === "all" || tok.value === "distinct" || tok.value === "by" || tok.value === "name")) {
+          continue;
+        }
+        if (DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS.has(tok.value)) {
+          return true;
+        }
+        if (tok.value === "with") {
+          withState.set(depth, "expect-cte");
+        }
+      }
+      atStatementStart = false;
+      afterSetOperator = false;
+      continue;
+    }
+
+    if (tok.kind === "word") {
+      if (withState.get(depth) === "expect-cte" && tok.value === "as") {
+        withState.set(depth, "expect-body");
+        continue;
+      }
+
+      if (tok.value === "union" || tok.value === "intersect" || tok.value === "except") {
+        afterSetOperator = true;
+        continue;
+      }
+
+      // Check commands immediately inside a subquery/CTE `(` while ignoring
+      // function calls like `COALESCE(update, 0)` and parenthesized column
+      // expressions like `(use + 1)` or `WHERE (update = 1)`.
+      if (
+        prev?.kind === "punct" &&
+        prev.value === "(" &&
+        DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS.has(tok.value)
+      ) {
+        const beforeParen = i >= 2 ? tokens[i - 2] : undefined;
+        const isFunctionCall =
+          beforeParen?.kind === "word" && !SUBQUERY_OPEN_PRECEDERS.has(beforeParen.value);
+        if (!isFunctionCall && next !== undefined) {
+          const isDeleteFrom = tok.value === "delete" && next.kind === "word" && next.value === "from";
+          if (isDeleteFrom || !EXPR_FOLLOW_OPERATORS.has(next.value)) {
+            return true;
+          }
+        }
+      }
+
+      if (tok.value === "with" && prev?.kind === "punct" && prev.value === "(") {
+        withState.set(depth, "expect-cte");
+      }
+    }
+  }
+  return false;
+}
 const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
 const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*(?:'|\/|\.\.?\/|~\/|[a-z]:[\\/])/i;
 const DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM = /\b(?:from|join)\s*"[^"]*[./\\:*][^"]*"/i;
@@ -1547,7 +1769,7 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
   }
   return (
     DISALLOWED_AUTO_SQL_FUNCTIONS.test(normalizedWithQuotedIds) ||
-    DISALLOWED_AUTO_SQL_STATEMENTS.test(normalizedCodeOnly) ||
+    hasDisallowedAutoSqlStatement(normalizedCodeOnly) ||
     DISALLOWED_AUTO_SQL_FILE_FROM.test(normalizedCodeOnly) ||
     DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM.test(normalizedWithQuotedIds) ||
     hasFromListFileRelation(normalizedWithQuotedIds)

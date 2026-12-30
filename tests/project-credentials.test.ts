@@ -666,7 +666,7 @@ describe("registry-declared publishable plugin settings", () => {
     assert.ok(redactedCount >= 3);
   });
 
-  it("redacts credentials in overviewMap.basemapStyleUrl, layer SVG styles, and styleLibrary SVG entries", () => {
+  it("redacts credentials in overviewMap.basemapStyleUrl, layer SVG styles, project.styles, and styleLibrary SVG entries", () => {
     const project = createEmptyProject("Overview and SVG styles");
     project.overviewMap = {
       ...DEFAULT_OVERVIEW_MAP_CONFIG,
@@ -684,13 +684,25 @@ describe("registry-declared publishable plugin settings", () => {
         style: {
           ...DEFAULT_LAYER_STYLE,
           markerSvg:
-            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:mk-pass@cdn.example.com/pin.png?token=mk-secret&amp;v=1"/></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:mk-pass@cdn.example.com/pin.png?v=1&#38;token=mk-secret&#x26;w=2"/></svg>',
           fillPatternSvg:
-            '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://cdn.example.com/pat.png?access_token=fp-secret);"/></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://cdn.example.com/pat.png?access_token=fp-secret);stroke:red;"/></svg>',
         },
         metadata: {},
       },
     ];
+    project.styles = {
+      "svg-layer": {
+        ...DEFAULT_LAYER_STYLE,
+        markerSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/pin.png?token=styles-copy-secret"/></svg>',
+      },
+      "orphan-style": {
+        ...DEFAULT_LAYER_STYLE,
+        fillPatternSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/orphan.png?v=1&#x26;api_key=orphan-secret"/></svg>',
+      },
+    };
     project.styleLibrary = [
       {
         id: "sl-1",
@@ -715,6 +727,8 @@ describe("registry-declared publishable plugin settings", () => {
       "mk-pass",
       "mk-secret",
       "fp-secret",
+      "styles-copy-secret",
+      "orphan-secret",
       "lib-mk-secret",
       "lib-fp-pass",
       "lib-fp-secret",
@@ -722,9 +736,20 @@ describe("registry-declared publishable plugin settings", () => {
       assert.ok(!serialized.includes(secret), `redacted ${secret}`);
     }
     assert.equal(safe.overviewMap?.basemapStyleUrl, "https://styles.example.com/minimap.json?v=1");
-    assert.ok(safe.layers[0].style.markerSvg.includes("https://cdn.example.com/pin.png?v=1"));
     assert.ok(
-      safe.layers[0].style.fillPatternSvg.includes("url(https://cdn.example.com/pat.png);"),
+      safe.layers[0].style.markerSvg.includes("https://cdn.example.com/pin.png?v=1&amp;w=2"),
+      safe.layers[0].style.markerSvg,
+    );
+    assert.ok(
+      safe.layers[0].style.fillPatternSvg.includes(
+        "fill:url(https://cdn.example.com/pat.png);stroke:red;",
+      ),
+      safe.layers[0].style.fillPatternSvg,
+    );
+    assert.ok(
+      safe.styles?.["orphan-style"]?.fillPatternSvg.includes(
+        "https://cdn.example.com/orphan.png?v=1",
+      ),
     );
     assert.ok(
       safe.styleLibrary?.[0].style.fillPatternSvg?.includes(
@@ -735,6 +760,8 @@ describe("registry-declared publishable plugin settings", () => {
       "overviewMap.basemapStyleUrl",
       "layers[0].style.markerSvg",
       "layers[0].style.fillPatternSvg",
+      "styles.svg-layer.markerSvg",
+      "styles.orphan-style.fillPatternSvg",
       "styleLibrary[0].style.markerSvg",
       "styleLibrary[0].style.fillPatternSvg",
     ]) {

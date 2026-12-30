@@ -142,7 +142,50 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // External-source guard for automatic/reactive SQL queries
 // ---------------------------------------------------------------------------
 
-const REMOTE_URI_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\/|\/vsicurl(?:_streaming)?\//i;
+const GDAL_VSI_PREFIX_RE = /^(?:[a-z]:)?(?:\/+vsi[a-z0-9_]*\/+)+/i;
+const REMOTE_URI_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\//i;
+
+/** True when `value` starts with a GDAL virtual-filesystem prefix such as `/vsicurl/` or `/vsizip//vsicurl/`. */
+export function isGdalVsiPath(value: string): boolean {
+  return GDAL_VSI_PREFIX_RE.test(value.trim());
+}
+
+function isRemoteOrVsiSource(value: string): boolean {
+  return REMOTE_URI_SCHEME_RE.test(value) || isGdalVsiPath(value);
+}
+
+/** Named reader parameters that name an input source rather than a formatting/parse option. */
+const SOURCE_NAMED_READER_PARAMS = new Set([
+  "file",
+  "files",
+  "path",
+  "paths",
+  "url",
+  "urls",
+  "source",
+  "sources",
+  "uri",
+  "uris",
+  "dsn",
+  "connection",
+  "conn",
+  "database",
+  "db",
+]);
+
+function namedReaderOptionName(argTokens: readonly SqlScanToken[]): string | null {
+  const first = argTokens[0];
+  if (!first || first.kind !== "word") return null;
+  if (/:?=$/.test(first.value)) {
+    const name = first.value.replace(/:?=$/, "");
+    return name ? name.toLowerCase() : null;
+  }
+  const second = argTokens[1];
+  if (second && second.kind === "word" && /^:?=/.test(second.value)) {
+    return first.value.toLowerCase();
+  }
+  return null;
+}
 
 type SqlScanToken =
   | { kind: "word"; value: string }
@@ -257,7 +300,7 @@ export function extractExternalSourceUrls(sql: string): string[] {
         if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
         if (
           (next.kind === "string" || next.kind === "word") &&
-          REMOTE_URI_SCHEME_RE.test(next.value)
+          isRemoteOrVsiSource(next.value)
         ) {
           urls.push(next.value.trim());
         }
@@ -267,16 +310,42 @@ export function extractExternalSourceUrls(sql: string): string[] {
     // `main.read_csv(...)` or `system.main.ST_Read(...)` are also caught.
     const fnName = tok.value.split(".").pop() ?? tok.value;
     if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
+      // Split top-level comma-separated arguments so ordinary named options
+      // (such as `nullstr='missing https://...'`) are not treated as sources.
+      const args: SqlScanToken[][] = [];
+      let currentArg: SqlScanToken[] = [];
       let depth = 1;
       for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
         const inner = tokens[j];
-        if (inner.kind === "lparen") depth += 1;
-        else if (inner.kind === "rparen") depth -= 1;
-        else if (
-          (inner.kind === "string" || inner.kind === "word") &&
-          REMOTE_URI_SCHEME_RE.test(inner.value)
-        ) {
-          urls.push(inner.value.trim());
+        if (inner.kind === "lparen") {
+          depth += 1;
+          currentArg.push(inner);
+        } else if (inner.kind === "rparen") {
+          depth -= 1;
+          if (depth === 0) {
+            if (currentArg.length > 0) args.push(currentArg);
+          } else {
+            currentArg.push(inner);
+          }
+        } else if (depth === 1 && inner.kind === "other" && inner.value === ",") {
+          args.push(currentArg);
+          currentArg = [];
+        } else {
+          currentArg.push(inner);
+        }
+      }
+      for (const arg of args) {
+        const optName = namedReaderOptionName(arg);
+        if (optName !== null && !SOURCE_NAMED_READER_PARAMS.has(optName)) {
+          continue;
+        }
+        for (const inner of arg) {
+          if (
+            (inner.kind === "string" || inner.kind === "word") &&
+            isRemoteOrVsiSource(inner.value)
+          ) {
+            urls.push(inner.value.trim());
+          }
         }
       }
     }

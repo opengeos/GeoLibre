@@ -1,3 +1,4 @@
+import { isPrivateHostname } from "@geolibre/core";
 import { Box3, LoadingManager, Mesh, Object3D, Vector3 } from "three";
 import { ColladaLoader } from "three/addons/loaders/ColladaLoader.js";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
@@ -5,10 +6,12 @@ import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 const LARGE_MODEL_HORIZONTAL_SPAN_METERS = 1000;
 
 // 1x1 transparent PNG data URL used as a safe offline fallback when a KMZ
-// archive texture reference cannot be resolved locally, preventing Three.js
-// from issuing outbound network requests for unresolved texture URLs.
+// archive texture cannot be resolved locally or a remote COLLADA texture points
+// to a blocked private/non-HTTP(S) address.
 const UNRESOLVED_ARCHIVE_TEXTURE_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+const SAFE_INLINE_RASTER_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i;
 
 /** The result of converting a COLLADA `.dae` to a GLB. */
 export interface ConvertedModel {
@@ -108,7 +111,36 @@ export async function convertDaeToGlb(
 ): Promise<ConvertedModel> {
   const manager = new LoadingManager();
   if (resolveTexture) {
-    manager.setURLModifier((url) => resolveTexture(url) ?? UNRESOLVED_ARCHIVE_TEXTURE_URL);
+    manager.setURLModifier((url) => {
+      const resolved = resolveTexture(url);
+      if (resolved !== undefined) return resolved;
+      if (SAFE_INLINE_RASTER_DATA_URL.test(url.trim())) return url;
+      return UNRESOLVED_ARCHIVE_TEXTURE_URL;
+    });
+  } else {
+    // Remote `.dae` mode: resolve relative texture paths against `basePath`
+    // with standard URL resolution (rather than ColladaLoader's raw string
+    // concatenation), allow inline raster data URLs, blob URLs, and public
+    // HTTP(S) texture URLs, and block private/loopback hosts and non-HTTP
+    // schemes so a remote COLLADA mesh cannot probe local services.
+    manager.setURLModifier((url) => {
+      const trimmed = url.trim();
+      if (SAFE_INLINE_RASTER_DATA_URL.test(trimmed) || /^blob:/i.test(trimmed)) {
+        return trimmed;
+      }
+      try {
+        const parsed = basePath ? new URL(trimmed, basePath) : new URL(trimmed);
+        if (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          !isPrivateHostname(parsed.hostname)
+        ) {
+          return parsed.href;
+        }
+      } catch {
+        // Unparseable or unresolved relative path: fall back offline.
+      }
+      return UNRESOLVED_ARCHIVE_TEXTURE_URL;
+    });
   }
 
   // Wire the manager's start/done handlers BEFORE parsing: `ColladaLoader.parse`
@@ -128,8 +160,8 @@ export async function convertDaeToGlb(
 
   const loader = new ColladaLoader(manager);
   // Geometry is returned synchronously; textures load asynchronously through the
-  // manager wired above.
-  const collada = loader.parse(daeText, basePath);
+  // manager wired above (which resolves `basePath` safely in URL modifier).
+  const collada = loader.parse(daeText, "");
 
   // Some COLLADA meshes ship without vertex normals, which makes lit PBR
   // shading fall back to flat geometric normals (luma.gl warns); compute them

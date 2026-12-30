@@ -178,4 +178,88 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       document.createElementNS = origCreateElementNS;
     }
   });
+
+  it("preserves safe inline raster data URL textures in KMZ archive mode", async () => {
+    const inlinePng =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQzwAEjDAGACdaAwR4w5eNAAAAAElFTkSuQmCC";
+    const daeWithInline = TEXTURED_DAE.replace(
+      "https://attacker.example/beacon.png",
+      inlinePng,
+    );
+    const origCreateElementNS = document.createElementNS.bind(document);
+    const assignedSrcs: string[] = [];
+    document.createElementNS = ((namespace: string | null, qualifiedName: string) => {
+      const el = origCreateElementNS(namespace, qualifiedName);
+      if (qualifiedName === "img") {
+        let currentSrc = "";
+        Object.defineProperty(el, "src", {
+          get() {
+            return currentSrc;
+          },
+          set(value: string) {
+            currentSrc = value;
+            assignedSrcs.push(value);
+            queueMicrotask(() => el.dispatchEvent(new Event("error")));
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElementNS;
+    try {
+      await convertDaeToGlb(daeWithInline, () => undefined, "", 200).catch(() => {});
+      assert.deepEqual(assignedSrcs, [inlinePng]);
+    } finally {
+      document.createElementNS = origCreateElementNS;
+    }
+  });
+
+  it("blocks private/loopback texture URLs inside remote DAE models loaded via modelsFromKml", async () => {
+    const remoteDaeWithPrivateTex = TEXTURED_DAE.replace(
+      "https://attacker.example/beacon.png",
+      "http://127.0.0.1:8765/internal-texture.png",
+    );
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(remoteDaeWithPrivateTex, {
+        status: 200,
+        headers: { "content-type": "model/vnd.collada+xml" },
+      })) as typeof fetch;
+
+    const origCreateElementNS = document.createElementNS.bind(document);
+    const assignedSrcs: string[] = [];
+    document.createElementNS = ((namespace: string | null, qualifiedName: string) => {
+      const el = origCreateElementNS(namespace, qualifiedName);
+      if (qualifiedName === "img") {
+        let currentSrc = "";
+        Object.defineProperty(el, "src", {
+          get() {
+            return currentSrc;
+          },
+          set(value: string) {
+            currentSrc = value;
+            assignedSrcs.push(value);
+            queueMicrotask(() => el.dispatchEvent(new Event("error")));
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    }) as typeof document.createElementNS;
+    try {
+      await modelsFromKml(kmlWithModels(["https://example.com/models/building.dae"]), "remote.kml");
+      assert.ok(assignedSrcs.length > 0, "expected ColladaLoader to attempt loading the texture");
+      for (const src of assignedSrcs) {
+        assert.equal(
+          src.includes("127.0.0.1"),
+          false,
+          `private texture URL in remote DAE must be blocked: ${src}`,
+        );
+        assert.ok(src.startsWith("data:image/png;base64,"), `expected inline fallback, got ${src}`);
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      document.createElementNS = origCreateElementNS;
+    }
+  });
 });

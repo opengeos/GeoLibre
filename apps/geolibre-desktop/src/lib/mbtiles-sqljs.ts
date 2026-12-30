@@ -7,53 +7,11 @@
 // Kept free of Tauri / MapLibre imports so it can be unit-tested under Node.
 
 import type { GeoLibreLayer } from "@geolibre/core";
-import { Gunzip, Unzlib } from "fflate";
 import type { Database, SqlValue, Statement } from "sql.js";
+import { DecompressionLimitError, gunzipBounded, unzlibBounded } from "./bounded-inflate";
 
 /** Hard upper bound on a single decompressed MBTiles tile payload (32 MiB). */
 export const MAX_MBTILES_TILE_BYTES = 32 * 1024 * 1024;
-
-const DECOMPRESS_INPUT_CHUNK_BYTES = 4096;
-
-class TileDecompressionLimitError extends Error {
-  constructor(maxBytes: number) {
-    super(`MBTiles tile exceeds ${maxBytes} bytes when decompressed.`);
-    this.name = "TileDecompressionLimitError";
-  }
-}
-
-function inflateBounded(
-  StreamCtor: typeof Gunzip | typeof Unzlib,
-  data: Uint8Array,
-  maxBytes: number,
-): Uint8Array {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  const stream = new StreamCtor((chunk) => {
-    total += chunk.byteLength;
-    if (total > maxBytes) {
-      throw new TileDecompressionLimitError(maxBytes);
-    }
-    chunks.push(chunk.slice());
-  });
-  if (data.byteLength === 0) {
-    stream.push(data, true);
-  } else {
-    for (let offset = 0; offset < data.byteLength; offset += DECOMPRESS_INPUT_CHUNK_BYTES) {
-      const end = Math.min(offset + DECOMPRESS_INPUT_CHUNK_BYTES, data.byteLength);
-      stream.push(data.subarray(offset, end), end >= data.byteLength);
-    }
-  }
-  if (chunks.length === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
 
 /**
  * Largest `.mbtiles` the browser will open. The whole file is read into an
@@ -302,16 +260,16 @@ export function decompressTileData(
   maxBytes: number = MAX_MBTILES_TILE_BYTES,
 ): Uint8Array {
   if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
-    return inflateBounded(Gunzip, data, maxBytes);
+    return gunzipBounded(data, maxBytes, "MBTiles tile");
   }
   if (data.length > 2 && data[0] === 0x78) {
     try {
-      const inflated = inflateBounded(Unzlib, data, maxBytes);
+      const inflated = unzlibBounded(data, maxBytes, "MBTiles tile");
       // fflate yields an empty result (rather than throwing) for some bogus
       // streams; a real zlib tile never inflates to nothing.
       if (inflated.length > 0) return inflated;
     } catch (error) {
-      if (error instanceof TileDecompressionLimitError) throw error;
+      if (error instanceof DecompressionLimitError) throw error;
       // Not actually zlib (e.g. a raster payload that merely starts with 'x').
     }
   }

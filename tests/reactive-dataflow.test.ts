@@ -1531,18 +1531,29 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "SELECT current_setting('s3_access_key_id')",
       "SELECT * FROM duckdb_settings()",
       "SELECT getenv('AWS_SECRET_ACCESS_KEY')",
+      "WITH x AS (TABLE 'secret.parquet') SELECT * FROM x",
+      "WITH x AS (SELECT 1) DELETE FROM airports",
+      "WITH x AS (SELECT 1), y AS (SELECT 2) TABLE 'secret.parquet'",
+      "SELECT 1 UNION TABLE 'secret.parquet'",
+      "SELECT 1 UNION ALL DESCRIBE 'secret.parquet'",
+      "SELECT * FROM (SHOW TABLES)",
+      "SELECT 1; DROP TABLE airports",
     ];
     for (const sql of hardenedBlockedCases) {
       assert.equal(hasDisallowedAutomaticSqlAccess(sql), true, `Expected blocked: ${sql}`);
     }
 
-    // Valid read-only SELECT/WITH/FROM queries (including DESC and quoted/literal
-    // occurrences of statement keywords) remain allowed.
+    // Valid read-only SELECT/WITH/FROM queries (including DESC, quoted/literal
+    // keywords, and unquoted/qualified column references matching command names)
+    // remain allowed.
     const hardenedAllowedCases = [
       "SELECT * FROM airports ORDER BY pop DESC",
       "WITH ranked AS (SELECT * FROM airports) SELECT * FROM ranked LIMIT 10",
       "FROM airports SELECT name WHERE label = 'create' AND kind = 'table'",
       'SELECT * FROM "set" WHERE "show" = \'update\'',
+      "SELECT airports.update, geom FROM airports",
+      "SELECT use, describe, summarize, show, reset, geom FROM airports",
+      "SELECT (use), (update + 1), COALESCE(update, 0) FROM airports WHERE (use = 1)",
     ];
     for (const sql of hardenedAllowedCases) {
       assert.equal(hasDisallowedAutomaticSqlAccess(sql), false, `Expected allowed: ${sql}`);

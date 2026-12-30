@@ -214,6 +214,17 @@ describe("decompressTileData / sniffTileFormat", () => {
     assert.throws(() => decompressTileData(zlibSync(oversized, { level: 1 })), /exceeds/i);
   });
 
+  it("rejects gzip tiles with oversized headers without quadratic rescanning", () => {
+    const base = gzipSync(new Uint8Array([1, 2, 3, 4]));
+    const fname = new Uint8Array(256 * 1024).fill(0x61);
+    const crafted = new Uint8Array(10 + fname.length + 1 + (base.length - 10));
+    crafted.set([0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3], 0);
+    crafted.set(fname, 10);
+    crafted[10 + fname.length] = 0;
+    crafted.set(base.subarray(10), 10 + fname.length + 1);
+    assert.throws(() => decompressTileData(crafted), /header exceeds/i);
+  });
+
   it("detects common tile formats", () => {
     assert.equal(sniffTileFormat(PNG), "png");
     assert.equal(sniffTileFormat(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "jpg");
