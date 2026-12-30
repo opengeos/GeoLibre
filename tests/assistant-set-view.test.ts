@@ -375,10 +375,9 @@ describe("set_view tool", () => {
         extractExternalSourceUrls("SELECT * FROM ONLY 'https://example.com/a.csv'"),
         ["https://example.com/a.csv"],
       );
-      assert.deepEqual(
-        extractExternalSourceUrls("SELECT * FROM 'https://example.com/a.csv'"),
-        ["https://example.com/a.csv"],
-      );
+      assert.deepEqual(extractExternalSourceUrls("SELECT * FROM 'https://example.com/a.csv'"), [
+        "https://example.com/a.csv",
+      ]);
 
       // Unknown named parameters fail closed and are still inspected by validateRemoteUrl.
       const unknownNamedValidated: string[] = [];

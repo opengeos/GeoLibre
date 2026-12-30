@@ -553,10 +553,7 @@ function redactSvgMarkup(svg: string, depth = 0): string {
       const bodyEnd = close === -1 ? n : close;
       const body = svg.slice(i + 4, bodyEnd);
       const redacted = redactUrlsInDecodedSvgText(body);
-      out +=
-        redacted !== body
-          ? `<!--${redacted}${close === -1 ? "" : "-->"}`
-          : svg.slice(i, end);
+      out += redacted !== body ? `<!--${redacted}${close === -1 ? "" : "-->"}` : svg.slice(i, end);
       i = end;
       continue;
     }
@@ -569,9 +566,7 @@ function redactSvgMarkup(svg: string, depth = 0): string {
       const body = svg.slice(i + 9, bodyEnd);
       const redacted = redactUrlsInDecodedSvgText(body);
       out +=
-        redacted !== body
-          ? `<![CDATA[${redacted}${close === -1 ? "" : "]]>"}`
-          : svg.slice(i, end);
+        redacted !== body ? `<![CDATA[${redacted}${close === -1 ? "" : "]]>"}` : svg.slice(i, end);
       i = end;
       continue;
     }
