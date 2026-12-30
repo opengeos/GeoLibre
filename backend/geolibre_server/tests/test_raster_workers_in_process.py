@@ -2414,3 +2414,204 @@ def test_terrain_metres_per_unit_rejects_invalid_angular_unit() -> None:
     )
     with pytest.raises(ValueError, match="Unsupported geographic angular unit"):
         terrain_metres_per_unit(fake_src, {})
+
+
+# raster_calc lazy band reads
+
+
+def test_raster_calc_reads_only_referenced_bands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only bands referenced in the expression should be read via DatasetReader.read."""
+    stack = np.stack([np.full((8, 8), float(i * 10), dtype="float32") for i in range(1, 7)])
+    src = _write_raster(tmp_path / "six_band.tif", stack)
+    out = tmp_path / "ndvi.tif"
+
+    read_calls: list[int] = []
+    orig_read = rasterio.io.DatasetReader.read
+
+    def spy_read(self, indexes=None, *args, **kwargs):
+        if Path(self.name) == src:
+            read_calls.append(indexes)
+        return orig_read(self, indexes, *args, **kwargs)
+
+    monkeypatch.setattr(rasterio.io.DatasetReader, "read", spy_read)
+
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {
+            "input_path": str(src),
+            "output_path": str(out),
+            "expression": "(A5 - A2) / (A5 + A2)",
+        },
+    )
+    _result(capsys)
+    assert read_calls == [2, 5]
+    with rasterio.open(out) as ds:
+        expected = (50.0 - 20.0) / (50.0 + 20.0)
+        assert ds.read(1) == pytest.approx(np.full((8, 8), expected, dtype="float32"), rel=1e-5)
+
+
+def test_raster_calc_deduplicates_band1_alias_and_skips_reads_for_constants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`A + A1` reads band 1 once; constant expressions read zero bands."""
+    stack = np.stack([np.full((6, 6), float(i), dtype="float32") for i in range(1, 5)])
+    src = _write_raster(tmp_path / "four_band.tif", stack)
+
+    read_calls: list[int] = []
+    orig_read = rasterio.io.DatasetReader.read
+
+    def spy_read(self, indexes=None, *args, **kwargs):
+        if Path(self.name) == src:
+            read_calls.append(indexes)
+        return orig_read(self, indexes, *args, **kwargs)
+
+    monkeypatch.setattr(rasterio.io.DatasetReader, "read", spy_read)
+
+    out_alias = tmp_path / "alias.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {"input_path": str(src), "output_path": str(out_alias), "expression": "A + A1"},
+    )
+    _result(capsys)
+    assert read_calls == [1]
+    with rasterio.open(out_alias) as ds:
+        assert ds.read(1) == pytest.approx(np.full((6, 6), 2.0, dtype="float32"))
+
+    read_calls.clear()
+    out_const = tmp_path / "const.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {"input_path": str(src), "output_path": str(out_const), "expression": "2 ** -1"},
+    )
+    _result(capsys)
+    assert read_calls == []
+    with rasterio.open(out_const) as ds:
+        assert ds.read(1) == pytest.approx(np.full((6, 6), 0.5, dtype="float32"))
+
+
+def test_raster_calc_validates_syntax_bounds_and_alignment_before_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bad syntax, out-of-range bands, and mismatched B alignment fail without reading bands."""
+    stack = np.stack([np.ones((6, 6), dtype="float32") for _ in range(4)])
+    a = _write_raster(tmp_path / "a.tif", stack, crs="EPSG:3857")
+    b_bad_crs = _write_raster(tmp_path / "b_crs.tif", np.ones((6, 6)), crs="EPSG:4326")
+    b_one_band = _write_raster(tmp_path / "b_one.tif", np.ones((6, 6)), crs="EPSG:3857")
+
+    read_calls: list[tuple[str, object]] = []
+    orig_read = rasterio.io.DatasetReader.read
+
+    def spy_read(self, indexes=None, *args, **kwargs):
+        read_calls.append((self.name, indexes))
+        return orig_read(self, indexes, *args, **kwargs)
+
+    monkeypatch.setattr(rasterio.io.DatasetReader, "read", spy_read)
+
+    # Syntax error fails before any band read.
+    with pytest.raises(SystemExit, match="Failed to evaluate expression"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {"input_path": str(a), "output_path": str(tmp_path / "o1.tif"), "expression": "A +"},
+        )
+    assert read_calls == []
+
+    # Out-of-range band on A (A5 and A0) fails with the exact input-raster message before reading.
+    for expr, band_label in (("A1 + A5", "A5"), ("A0 + 1", "A0")):
+        with pytest.raises(
+            SystemExit, match=f"Expression references band {band_label}, which the input"
+        ):
+            _run_worker(
+                monkeypatch,
+                "raster_tools.raster_calc",
+                {"input_path": str(a), "output_path": str(tmp_path / "o2.tif"), "expression": expr},
+            )
+    assert read_calls == []
+
+    # Out-of-range band on B fails without reading B's bands.
+    with pytest.raises(SystemExit, match="Expression references band B2, which Raster B"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "b_path": str(b_one_band),
+                "output_path": str(tmp_path / "o3.tif"),
+                "expression": "A1 + B2",
+            },
+        )
+    assert not any(name == str(b_one_band) for name, _ in read_calls)
+
+    # Mismatched CRS on B is still rejected even if the expression only uses A.
+    with pytest.raises(SystemExit, match="does not match raster A"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "b_path": str(b_bad_crs),
+                "output_path": str(tmp_path / "o4.tif"),
+                "expression": "A1 * 2",
+            },
+        )
+
+
+def test_raster_calc_preserves_short_circuit_for_conditional_band_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unavailable bands in untaken IfExp branches do not fail; taken branches do."""
+    a = _write_raster(tmp_path / "a1.tif", np.full((4, 4), 7.0, dtype="float32"))
+    b = _write_raster(tmp_path / "b1.tif", np.full((4, 4), 3.0, dtype="float32"))
+
+    out_a = tmp_path / "cond_a.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {"input_path": str(a), "output_path": str(out_a), "expression": "A if True else A2"},
+    )
+    _result(capsys)
+    with rasterio.open(out_a) as ds:
+        assert ds.read(1) == pytest.approx(np.full((4, 4), 7.0, dtype="float32"))
+
+    with pytest.raises(SystemExit, match="Expression references band A2, which the input"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "output_path": str(tmp_path / "cond_a_fail.tif"),
+                "expression": "A if False else A2",
+            },
+        )
+
+    out_b = tmp_path / "cond_b.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.raster_calc",
+        {
+            "input_path": str(a),
+            "b_path": str(b),
+            "output_path": str(out_b),
+            "expression": "A if True else B2",
+        },
+    )
+    _result(capsys)
+    with rasterio.open(out_b) as ds:
+        assert ds.read(1) == pytest.approx(np.full((4, 4), 7.0, dtype="float32"))
+
+    with pytest.raises(SystemExit, match="Expression references band B2, which Raster B"):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.raster_calc",
+            {
+                "input_path": str(a),
+                "b_path": str(b),
+                "output_path": str(tmp_path / "cond_b_fail.tif"),
+                "expression": "A if False else B2",
+            },
+        )
