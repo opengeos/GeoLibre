@@ -407,7 +407,7 @@ export async function loadExternalPlugins(
         continue;
       }
 
-      const plugin = await importExternalPlugin(
+      const { plugin, trustRecord } = await importExternalPlugin(
         bundle,
         manager,
         resolveHostPluginApiVersion(options.hostApiVersion),
@@ -424,6 +424,7 @@ export async function loadExternalPlugins(
       if (options.signal?.aborted) break;
       apiIncompatiblePluginIdsBySource.delete(bundle.sourceUrl ?? bundle.archiveName);
       manager.register(plugin);
+      recordExternalPluginTrust(trustRecord);
       // Deployment defaults may opt permitted external plugins in; manifest
       // activeByDefault remains bundled-only. Restore uses these marks only
       // when the project has no saved plugin state.
@@ -764,12 +765,21 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
  * @param bundle - The unpacked external plugin bundle.
  * @returns A promise resolving to the validated {@link GeoLibrePlugin}.
  */
+/** An evaluated plugin and the trust record the caller stores once it is registered. */
+interface ImportedExternalPlugin {
+  plugin: GeoLibrePlugin;
+  trustRecord: PluginTrustRecord;
+}
+
+// The trust record is returned, not stored here: a caller that then refuses
+// the plugin (an id clash, a failed archive write) must leave the record of
+// whatever is loaded under that id untouched, so it records after registering.
 async function importExternalPlugin(
   bundle: ExternalPluginBundle,
   manager?: PluginManager,
   hostApiVersion: string = resolveHostPluginApiVersion(),
   trust: ImportTrustOptions = { source: "manifest-url", policy: getDeploymentPolicy() },
-): Promise<GeoLibrePlugin> {
+): Promise<ImportedExternalPlugin> {
   // Refuse manifests whose `plugin.json` declares an incompatible or invalid
   // `pluginApiVersion` before evaluating plugin code or spawning a sandbox.
   // Declarations present only on the exported plugin object are checked below
@@ -794,8 +804,7 @@ async function importExternalPlugin(
         }
       },
     }).plugin;
-    recordExternalPluginTrust(trustRecord);
-    return sandboxed;
+    return { plugin: sandboxed, trustRecord };
   }
 
   const moduleUrl = URL.createObjectURL(
@@ -852,8 +861,7 @@ async function importExternalPlugin(
     } else if (bundle.manifest.pluginApiVersion) {
       candidate.pluginApiVersion = bundle.manifest.pluginApiVersion;
     }
-    recordExternalPluginTrust(trustRecord);
-    return candidate;
+    return { plugin: candidate, trustRecord };
   } finally {
     URL.revokeObjectURL(moduleUrl);
   }
@@ -967,10 +975,12 @@ export async function installWebPluginArchive(
   await assertBundleNotBlocklisted(bundle);
   // importExternalPlugin validates the exported plugin, that it matches the
   // manifest id/name/version, checks pluginApiVersion, and rejects activeByDefault.
-  const plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app), {
-    source: "zip",
-    policy,
-  });
+  const { plugin, trustRecord } = await importExternalPlugin(
+    bundle,
+    manager,
+    resolveHostPluginApiVersion(app),
+    { source: "zip", policy },
+  );
 
   const existingSource = externallyLoadedPluginSources.get(plugin.id);
   if (existingSource === undefined) {
@@ -998,6 +1008,7 @@ export async function installWebPluginArchive(
   }
 
   manager.register(plugin);
+  recordExternalPluginTrust(trustRecord);
   if (policy?.plugins?.defaultActive?.includes(plugin.id)) {
     manager.markDefaultActive(plugin.id);
     policyDefaultActivePluginIds.add(plugin.id);
@@ -1469,6 +1480,7 @@ async function reloadExternalUrlPluginUncoalesced(
   let bundle: ExternalPluginBundle;
   let bundleHash: string;
   let plugin: GeoLibrePlugin;
+  let trustRecord: PluginTrustRecord;
   try {
     bundle = await loadPluginUrlBundle(
       manifestUrl,
@@ -1508,12 +1520,17 @@ async function reloadExternalUrlPluginUncoalesced(
     // The timeout only bounds the fetch/stream above; a dynamic import() of a
     // local blob URL can't be aborted, but it evaluates near-instantly so it is
     // not a practical hang risk.
-    plugin = await importExternalPlugin(bundle, undefined, resolveHostPluginApiVersion(app), {
-      source: options.source ?? "manifest-url",
-      policy,
-      reviewedHash,
-      trustedHost: options.trustedHost,
-    });
+    ({ plugin, trustRecord } = await importExternalPlugin(
+      bundle,
+      undefined,
+      resolveHostPluginApiVersion(app),
+      {
+        source: options.source ?? "manifest-url",
+        policy,
+        reviewedHash,
+        trustedHost: options.trustedHost,
+      },
+    ));
   } finally {
     clearTimeout(timeout);
   }
@@ -1529,6 +1546,7 @@ async function reloadExternalUrlPluginUncoalesced(
       );
     }
     manager.register(plugin);
+    recordExternalPluginTrust(trustRecord);
     externallyLoadedPluginSources.set(plugin.id, manifestUrl);
     pinPluginBundle(manifestUrl, bundleHash, bundle.manifest.version, plugin.id, reviewedHash);
     heldBackBundles.delete(manifestUrl);
@@ -1569,6 +1587,7 @@ async function reloadExternalUrlPluginUncoalesced(
   externallyLoadedPluginSources.delete(existingId);
   forgetExternalPluginTrust(existingId);
   manager.register(plugin);
+  recordExternalPluginTrust(trustRecord);
   if (policy?.plugins?.defaultActive?.includes(plugin.id)) {
     manager.markDefaultActive(plugin.id);
     policyDefaultActivePluginIds.add(plugin.id);

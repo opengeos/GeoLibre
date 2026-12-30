@@ -3,6 +3,7 @@
 // trust/runtime record Manage Plugins shows as badges.
 import assert from "node:assert/strict";
 import { afterEach, before, beforeEach, describe, it } from "node:test";
+import { strToU8, zipSync } from "fflate";
 import type { PluginManager } from "../packages/plugins/src/plugin-manager";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -169,6 +170,31 @@ describe("external plugin trust records", () => {
     assert.equal(record?.trust, "local-unsigned");
     assert.equal(record?.runtime, "worker");
     assert.equal(record?.sandboxForced, true);
+  });
+
+  it("leaves no trust record behind when an archive install is refused for an id clash", async () => {
+    // The id belongs to a plugin no external source loaded (a built-in).
+    manager.register({
+      id: "trust-demo",
+      name: "Built-in Trust Demo",
+      version: "0.1.0",
+      activate() {},
+      deactivate() {},
+    });
+    const bytes = zipSync({
+      "plugin.json": strToU8(served.get(MANIFEST_URL)!),
+      "entry.js": strToU8(served.get(ENTRY_URL)!),
+      "style.css": strToU8(served.get(STYLE_URL)!),
+    });
+    await assert.rejects(
+      externalPlugins.installWebPluginArchive(manager, "demo.zip", bytes, app, null),
+      /already registered/,
+    );
+    assert.equal(externalPlugins.getExternalPluginTrustRecords().has("trust-demo"), false);
+    assert.deepEqual(
+      manager.list().map((plugin) => plugin.name),
+      ["Built-in Trust Demo"],
+    );
   });
 
   it("forces an unsigned host plugin into the worker sandbox under requireSandboxForUntrusted and withholds its style", async () => {
