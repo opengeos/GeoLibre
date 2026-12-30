@@ -5,8 +5,7 @@ import { renderHook } from "@testing-library/react";
 import type { FeatureCollection } from "geojson";
 import { createBaseLayer } from "../apps/geolibre-desktop/src/components/layout/add-data/helpers";
 
-const { useLayerChartData } =
-  await import("../apps/geolibre-desktop/src/hooks/useLayerChartData");
+const { useLayerChartData } = await import("../apps/geolibre-desktop/src/hooks/useLayerChartData");
 
 function makeGeoJson(values: number[]): FeatureCollection {
   return {

@@ -157,7 +157,9 @@ def main() -> None:
                 raise SystemExit(f"Call to '{name}' is not allowed in band math")
 
     referenced_names = {
-        node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id not in safe_funcs
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id not in safe_funcs
     }
 
     # An expression that references B/C without a supplied path would otherwise

@@ -2523,7 +2523,9 @@ def test_raster_calc_validates_syntax_bounds_and_alignment_before_reading(
 
     # Out-of-range band on A (A5 and A0) fails with the exact input-raster message before reading.
     for expr, band_label in (("A1 + A5", "A5"), ("A0 + 1", "A0")):
-        with pytest.raises(SystemExit, match=f"Expression references band {band_label}, which the input"):
+        with pytest.raises(
+            SystemExit, match=f"Expression references band {band_label}, which the input"
+        ):
             _run_worker(
                 monkeypatch,
                 "raster_tools.raster_calc",
