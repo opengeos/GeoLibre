@@ -1064,10 +1064,10 @@ function evaluateBinary(
     case "+":
       // QGIS concatenates when either side is text that is not a number.
       if (
-        (typeof left === "string" && !Number.isFinite(Number(left))) ||
-        (typeof right === "string" && !Number.isFinite(Number(right)))
+        (typeof left === "string" && (left.trim() === "" || !Number.isFinite(Number(left)))) ||
+        (typeof right === "string" && (right.trim() === "" || !Number.isFinite(Number(right))))
       ) {
-        return toText(left) + toText(right);
+        return boundedText(toText(left) + toText(right));
       }
       return toNumber(left) + toNumber(right);
     case "-":

@@ -1038,6 +1038,21 @@ describe("client-raster-inputs helper", () => {
     });
     assert.equal(compiled.evaluate(0), 3);
     assert.equal(compiled.evaluate(1), 0);
+
+    const band = [new Float32Array([1.25, -42.5, Number.NaN, Infinity, -Infinity])];
+    const largePos = compileRasterExpression("round(A, 400)", { A: band });
+    assert.equal(largePos.evaluate(0), 1.25);
+    assert.equal(largePos.evaluate(1), -42.5);
+    assert.ok(Number.isNaN(largePos.evaluate(2)));
+    assert.equal(largePos.evaluate(3), Infinity);
+    assert.equal(largePos.evaluate(4), -Infinity);
+
+    const largeNeg = compileRasterExpression("round(A, -400)", { A: band });
+    assert.equal(largeNeg.evaluate(0), 0);
+    assert.equal(largeNeg.evaluate(1), 0);
+    assert.ok(Number.isNaN(largeNeg.evaluate(2)));
+    assert.equal(largeNeg.evaluate(3), Infinity);
+    assert.equal(largeNeg.evaluate(4), -Infinity);
   });
 
   it("does not reuse nodata=0 as Float32 outNoData in rasterCalc or reclassify", () => {

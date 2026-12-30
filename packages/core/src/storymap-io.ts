@@ -110,7 +110,7 @@ export function serializeStoryMapCsv(storymap: StoryMap): string {
  * @throws If the CSV has no data rows or no valid chapters.
  */
 export function parseStoryMapCsv(text: string, base?: StoryMap | null): StoryMap {
-  const rows = parseCsvRows(text);
+  const rows = parseCsvRows(text.replace(/^\uFEFF/, ""));
   if (rows.length < 2) {
     throw new Error("The CSV has no chapter rows.");
   }
@@ -126,7 +126,9 @@ export function parseStoryMapCsv(text: string, base?: StoryMap | null): StoryMap
         return j >= 0 ? (row[j] ?? "") : "";
       };
       const num = (name: string, fallback: number) => {
-        const value = Number(get(name));
+        const raw = get(name).trim();
+        if (raw === "") return fallback;
+        const value = Number(raw);
         return Number.isFinite(value) ? value : fallback;
       };
       const bool = (name: string) => /^(true|1|yes)$/i.test(get(name).trim());

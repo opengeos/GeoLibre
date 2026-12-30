@@ -287,6 +287,82 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
     assert.equal(buffer.getEntityTrail("truck-1", 6200).length, 0);
   });
 
+  it("retains the newest sample and geofence state across bursts of late out-of-order observations", () => {
+    const buffer = new StreamingRingBuffer({
+      trailMaxPoints: 3,
+      geofences: [polygonFence],
+    });
+
+    // Latest observation enters the geofence at t=5000.
+    const enterAlerts = buffer.ingest({
+      entityId: "ship-1",
+      lon: -122.41,
+      lat: 37.78,
+      timestampMs: 5000,
+      properties: { status: "inside" },
+    });
+    assert.deepEqual(
+      enterAlerts.map((a) => `${a.geofenceId}:${a.transition}`),
+      ["zone-sf:enter"],
+    );
+
+    // Burst of late observations exceeding trailMaxPoints must not evict t=5000.
+    for (const [ts, lon] of [
+      [1000, -122.6],
+      [2000, -122.58],
+      [3000, -122.56],
+      [500, -122.62],
+      [4000, -122.54],
+    ] as const) {
+      const lateAlerts = buffer.ingest({
+        entityId: "ship-1",
+        lon,
+        lat: 37.78,
+        timestampMs: ts,
+        properties: { status: `late-${ts}` },
+      });
+      assert.equal(lateAlerts.length, 0);
+    }
+
+    const trail = buffer.getEntityTrail("ship-1", 5000);
+    assert.deepEqual(
+      trail.map((s) => s.timestampMs),
+      [3000, 4000, 5000],
+    );
+    const fc = buffer.toFeatureCollection(5000);
+    const point = fc.features.find((f) => f.geometry.type === "Point");
+    assert.equal(point?.properties?.timestampMs, 5000);
+    assert.equal(point?.properties?.status, "inside");
+
+    // Subsequent newer observation outside the geofence fires exit normally.
+    const exitAlerts = buffer.ingest({
+      entityId: "ship-1",
+      lon: -122.6,
+      lat: 37.78,
+      timestampMs: 6000,
+      properties: { status: "outside" },
+    });
+    assert.deepEqual(
+      exitAlerts.map((a) => `${a.geofenceId}:${a.transition}`),
+      ["zone-sf:exit"],
+    );
+    assert.deepEqual(
+      buffer.getEntityTrail("ship-1", 6000).map((s) => s.timestampMs),
+      [4000, 5000, 6000],
+    );
+
+    // Also verify trailMaxPoints = 2 retains newest plus latest in-window late point.
+    const small = new StreamingRingBuffer({ trailMaxPoints: 2 });
+    small.ingest({ entityId: "e", lon: 0, lat: 0, timestampMs: 500, properties: {} });
+    small.ingest({ entityId: "e", lon: 1, lat: 1, timestampMs: 100, properties: {} });
+    small.ingest({ entityId: "e", lon: 2, lat: 2, timestampMs: 200, properties: {} });
+    small.ingest({ entityId: "e", lon: 3, lat: 3, timestampMs: 50, properties: {} });
+    assert.deepEqual(
+      small.getEntityTrail("e", 500).map((s) => s.timestampMs),
+      [200, 500],
+    );
+  });
+
   it("normalizes WebSocket, SSE, MQTT, and OGC SensorThings API payloads", () => {
     const wsObs = normalizeStreamPayload(
       "websocket",

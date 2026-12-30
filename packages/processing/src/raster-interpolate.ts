@@ -176,7 +176,8 @@ export async function interpolatePoints(
   if (!Number.isFinite(resolution) || resolution <= 0)
     throw new Error("Output pixel size (resolution) must be finite and > 0");
   const power = params.power == null ? 2 : Number(params.power);
-  if (method === "idw" && !(power > 0)) throw new Error("IDW power must be > 0");
+  if (method === "idw" && (!Number.isFinite(power) || power <= 0))
+    throw new Error("IDW power must be finite and > 0");
   const model = String(params.variogram_model ?? "spherical").toLowerCase();
   const messages: string[] = [];
 

@@ -100,4 +100,17 @@ describe("story map chapter dwell time", () => {
       [4.5, 1, 3600, 15, 15, 15],
     );
   });
+
+  it("strips leading UTF-8 BOM and falls back to default zoom on blank cells", () => {
+    const unquotedBom = "\uFEFFid,title,lng,lat,zoom\nch-1,First,10,20,\nch-2,ZeroZoom,10,20,0\n";
+    const parsedUnquoted = parseStoryMapCsv(unquotedBom);
+    assert.equal(parsedUnquoted.chapters[0].id, "ch-1");
+    assert.equal(parsedUnquoted.chapters[0].location.zoom, 2);
+    assert.equal(parsedUnquoted.chapters[1].location.zoom, 0);
+
+    const quotedBom = '\uFEFF"id","title","lng","lat","zoom"\n"ch-q","Quoted","12","34","   "\n';
+    const parsedQuoted = parseStoryMapCsv(quotedBom);
+    assert.equal(parsedQuoted.chapters[0].id, "ch-q");
+    assert.equal(parsedQuoted.chapters[0].location.zoom, 2);
+  });
 });

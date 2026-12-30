@@ -80,6 +80,16 @@ function fieldValue(properties: GeoJsonProperties, field: string): unknown {
   return properties && Object.hasOwn(properties, field) ? properties[field] : undefined;
 }
 
+/** Assign an own property without invoking `Object.prototype.__proto__`. */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 /**
  * Remove every column previously added by `joins` (per their `addedFields`
  * bookkeeping) from a copy of `features`, restoring the pre-join properties.
@@ -96,7 +106,7 @@ export function stripJoinFields(features: Feature[], joins: LayerJoin[] | undefi
     if (!props) return feature;
     let hasTracked = false;
     for (const key of tracked) {
-      if (key in props) {
+      if (Object.hasOwn(props, key)) {
         hasTracked = true;
         break;
       }
@@ -104,7 +114,7 @@ export function stripJoinFields(features: Feature[], joins: LayerJoin[] | undefi
     if (!hasTracked) return feature;
     const next: GeoJsonProperties = {};
     for (const [key, value] of Object.entries(props)) {
-      if (!tracked.has(key)) next[key] = value;
+      if (!tracked.has(key)) setOwn(next, key, value);
     }
     return { ...feature, properties: next };
   });
@@ -226,10 +236,10 @@ export function applyLayerJoins(
       if (row) {
         matched += 1;
         for (const [field, outputName] of fieldPairs) {
-          props[outputName] = fieldValue(row, field) ?? null;
+          setOwn(props, outputName, fieldValue(row, field) ?? null);
         }
       } else {
-        for (const [, outputName] of fieldPairs) props[outputName] = null;
+        for (const [, outputName] of fieldPairs) setOwn(props, outputName, null);
       }
     }
 

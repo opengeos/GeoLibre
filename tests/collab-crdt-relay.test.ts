@@ -503,4 +503,102 @@ describe("RelayDoc", () => {
     assert.equal(relay.materialize().projectName, "Authorized Rename");
     assert.deepEqual(relay.materialize().comments, { id: "seeded-map" });
   });
+
+  it("reverts or rejects partially applied unreadable updates without broadcasting corrupt state", () => {
+    const storage = memoryStorage();
+    const emitted: { update: Uint8Array; origin: string }[] = [];
+    const relay = new RelayDoc({
+      storage,
+      onUpdate: (update, origin) => emitted.push({ update, origin }),
+    });
+    relay.writeSnapshot(project("Initial"), "host");
+
+    const observer = new ProjectDoc();
+    const sender = new ProjectDoc();
+    for (const frame of relay.framesFor("", () => "id")!) {
+      const bytes = Buffer.from(frame.update, "base64");
+      Y.applyUpdate(observer.doc, bytes);
+      Y.applyUpdate(sender.doc, bytes);
+    }
+
+    // 1. Corrupt deleteSet after valid structs throws partway in Y.applyUpdate.
+    emitted.length = 0;
+    const logBeforeCorrupt = storage.log.length;
+    const corruptClient = new ProjectDoc();
+    corruptClient.fields.set("projectName", "Corrupt");
+    const badDs = new Uint8Array(Y.encodeStateAsUpdate(corruptClient.doc));
+    badDs[badDs.length - 1] = 5;
+    const badDsRes = relay.receive("bad", { update: encodeBase64(badDs) }, editor);
+    assert.equal(badDsRes.status, "error");
+    assert.equal((badDsRes as { code: string }).code, "resync");
+    assert.equal(relay.materialize().projectName, "Initial");
+    assert.equal(emitted.length, 0);
+    assert.equal(storage.log.length, logBeforeCorrupt);
+
+    // 2. Merged update with one applicable edit and one missing-dependency edit
+    // (leaves pendingStructs non-null) must revert even when no layers are locked.
+    emitted.length = 0;
+    const validUpdates: Uint8Array[] = [];
+    sender.doc.on("update", (u: Uint8Array) => validUpdates.push(u));
+    sender.fields.set("projectName", "Partial");
+    const orphan = new ProjectDoc();
+    orphan.fields.set("step", 1);
+    const orphanSv = Y.encodeStateVector(orphan.doc);
+    orphan.fields.set("step", 2);
+    const missingDep = Y.encodeStateAsUpdate(orphan.doc, orphanSv);
+    const partialCombined = Y.mergeUpdates([validUpdates[0], missingDep]);
+
+    const observedNames: unknown[] = [];
+    observer.fields.observe(() => {
+      observedNames.push(observer.fields.get("projectName"));
+    });
+    const pendingRes = relay.receive("bad", { update: encodeBase64(partialCombined) }, editor);
+    assert.equal(pendingRes.status, "error");
+    assert.equal((pendingRes as { code: string }).code, "resync");
+    assert.equal(relay.materialize().projectName, "Initial");
+    const store = relay.project.doc.store as unknown as {
+      pendingStructs: unknown;
+      pendingDs: unknown;
+    };
+    assert.equal(store.pendingStructs, null);
+    assert.equal(store.pendingDs, null);
+    for (const entry of emitted) {
+      Y.applyUpdate(observer.doc, entry.update);
+    }
+    assert.ok(!observedNames.includes("Partial"), "observer must never see partially applied edit");
+    assert.equal(observer.read().projectName, "Initial");
+
+    // Subsequent relay writes still synchronize cleanly to observer without stalling.
+    emitted.length = 0;
+    relay.setField("comments", [{ id: "after-resync" }]);
+    assert.equal(emitted.length, 1);
+    Y.applyUpdate(observer.doc, emitted[0].update);
+    assert.deepEqual(observer.read().comments, [{ id: "after-resync" }]);
+
+    // 3. Partially applied unreadable update touching a locked layer must return
+    // `error/resync` rather than overwriting it with `reverted`.
+    const guest = new ProjectDoc();
+    Y.applyUpdate(guest.doc, Y.encodeStateAsUpdate(relay.project.doc));
+    const guestUpdates: Uint8Array[] = [];
+    guest.doc.on("update", (u: Uint8Array) => guestUpdates.push(u));
+    guest.write(
+      {
+        ...guest.read(),
+        layers: [
+          { id: "a", name: "HijackedPartial" },
+          { id: "b", name: "B" },
+        ],
+      },
+      "local",
+    );
+    const lockedPartial = Y.mergeUpdates([guestUpdates[0], missingDep]);
+    const lockedRes = relay.receive("guest", { update: encodeBase64(lockedPartial) }, {
+      canEdit: true,
+      isHost: false,
+      lockedLayerIds: ["a"],
+    });
+    assert.equal(lockedRes.status, "error");
+    assert.equal((lockedRes as { code: string }).code, "resync");
+    assert.equal((relay.materialize().layers as { name: string }[])[0].name, "A");
+  });
 });
