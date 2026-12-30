@@ -201,7 +201,8 @@ pub(super) fn read_nonempty_trimmed(
     // the pre-fix "no reprojection" behavior.
     let bytes = crate::fs_util::read_file_bounded(&canonical, MAX_PRJ_SIDECAR_BYTES).map_err(
         |err| match err {
-            crate::app_error::AppError::InvalidInput(_) => format!(
+            crate::app_error::AppError::InvalidInput(_)
+            | crate::app_error::AppError::FileTooLarge { .. } => format!(
                 "Refusing to read shapefile .prj sidecar \"{}\": not a bounded regular file (specify override_source_crs to bypass)",
                 path.display()
             ),

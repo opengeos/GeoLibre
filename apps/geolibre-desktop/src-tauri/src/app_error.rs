@@ -9,6 +9,9 @@ use std::fmt;
 #[derive(Debug)]
 pub(crate) enum AppError {
     InvalidInput(String),
+    FileTooLarge {
+        max_bytes: u64,
+    },
     Io {
         context: String,
         source: std::io::Error,
@@ -30,6 +33,9 @@ impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(msg) | Self::Http(msg) | Self::Internal(msg) => f.write_str(msg),
+            Self::FileTooLarge { max_bytes } => {
+                write!(f, "File exceeds the {max_bytes}-byte size limit")
+            }
             Self::Io { context, source } => {
                 if context.is_empty() {
                     write!(f, "{source}")
@@ -97,6 +103,10 @@ mod tests {
         assert_eq!(
             AppError::InvalidInput("bad url".into()).to_string(),
             "bad url"
+        );
+        assert_eq!(
+            AppError::FileTooLarge { max_bytes: 512 }.to_string(),
+            "File exceeds the 512-byte size limit"
         );
         assert_eq!(AppError::Http("timeout".into()).to_string(), "timeout");
         assert_eq!(AppError::Internal("oops".into()).to_string(), "oops");

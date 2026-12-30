@@ -1983,13 +1983,20 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(TEST_CA_DER)
         );
 
+        let escape_libpq_quoted = |path: &std::path::Path| {
+            path.display()
+                .to_string()
+                .replace('\\', "\\\\")
+                .replace('\'', "\\'")
+        };
+
         let dir = crate::test_support::ScratchDir::new("postgis-sslrootcert");
         let valid_path = dir.path().join("ca.pem");
         std::fs::write(&valid_path, &pem).unwrap();
 
         let valid_tls = TlsRequirement::from_connection_string(&format!(
             "host=localhost sslmode=verify-ca sslrootcert='{}'",
-            valid_path.display()
+            escape_libpq_quoted(&valid_path)
         ))
         .unwrap();
         assert_eq!(valid_tls.roots().unwrap().len(), 1);
@@ -2001,7 +2008,7 @@ mod tests {
 
         let oversized_tls = TlsRequirement::from_connection_string(&format!(
             "host=localhost sslmode=verify-ca sslrootcert='{}'",
-            oversized_path.display()
+            escape_libpq_quoted(&oversized_path)
         ))
         .unwrap();
         let err = oversized_tls

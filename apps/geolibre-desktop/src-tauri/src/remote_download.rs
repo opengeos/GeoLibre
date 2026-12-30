@@ -47,7 +47,9 @@ const PROGRESS_STEP_BYTES: u64 = 1024 * 1024;
 /// Maximum consecutive HTTP Range resume attempts without forward progress.
 const MAX_RESUME_ATTEMPTS: usize = 3;
 /// Hard ceiling on total HTTP Range resume attempts across a single transfer,
-/// even when each resumed response makes forward progress.
+/// even when each resumed response makes forward progress. This intentionally
+/// trades off unbounded retries on severely flapping links in order to cap
+/// pathological 1-byte-per-206 drip loops cleanly.
 const MAX_TOTAL_RESUME_ATTEMPTS: usize = 64;
 /// Base backoff between HTTP Range resume attempts (doubled per attempt).
 const RESUME_BASE_BACKOFF_MS: u64 = 500;
@@ -1395,13 +1397,11 @@ pub(crate) async fn take_cached_download(
 }
 
 fn read_and_remove_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let result = crate::fs_util::read_file_bounded(path, max_bytes).map_err(|error| {
-        let message = error.to_string();
-        if message.contains("size limit") {
+    let result = crate::fs_util::read_file_bounded(path, max_bytes).map_err(|error| match error {
+        crate::app_error::AppError::FileTooLarge { max_bytes } => {
             format!("Cached download exceeds the {max_bytes}-byte IPC size limit.")
-        } else {
-            format!("Could not read the download: {message}")
         }
+        other => format!("Could not read the download: {other}"),
     });
     let _ = fs::remove_file(path);
     result

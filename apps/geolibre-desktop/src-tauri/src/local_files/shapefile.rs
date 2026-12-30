@@ -116,9 +116,12 @@ pub(super) fn read_shapefile_siblings_bounded(
                     data,
                 });
             }
-            Err(crate::app_error::AppError::InvalidInput(message)) => {
+            Err(
+                error @ (crate::app_error::AppError::InvalidInput(_)
+                | crate::app_error::AppError::FileTooLarge { .. }),
+            ) => {
                 return Err(format!(
-                    "Could not read shapefile sibling \"{requested_stem}.{extension}\": {message}"
+                    "Could not read shapefile sibling \"{requested_stem}.{extension}\": {error}"
                 ));
             }
             Err(_) => {}
