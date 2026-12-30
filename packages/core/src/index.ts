@@ -86,6 +86,7 @@ export * from "./secondary-pane";
 export * from "./pixel-format";
 export * from "./processing-output-status";
 export * from "./s3";
+export * from "./xml-entities";
 export * from "./print-layout-config";
 export { createSampleStoryMap } from "./storymap-sample";
 export * from "./storymap-duration";

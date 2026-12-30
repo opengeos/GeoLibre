@@ -7,6 +7,7 @@ import {
   type VectorStyleStop,
   isStrokeDashPattern,
   mergeCategorizedStops,
+  decodeXmlEntities,
 } from "@geolibre/core";
 import { XMLParser } from "fast-xml-parser";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "./scale-denominator";
@@ -88,41 +89,6 @@ function toArray(value: unknown): unknown[] {
 
 function isNode(value: unknown): value is XmlNode {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Decode the five predefined XML entities and numeric character references. The
- * parser runs with `processEntities: false` (so a hostile DOCTYPE cannot trigger
- * entity-expansion), which also turns off decoding of the predefined entities;
- * this restores it for text content so a field/label/name written by the
- * exporter's `xmlEscape` (e.g. `A &amp; B`) round-trips back to `A & B`.
- */
-function decodeXmlEntities(value: string): string {
-  return value.replace(/&(#(?:[0-9]+|[xX][0-9a-fA-F]+)|amp|lt|gt|quot|apos);/g, (match, body) => {
-    switch (body) {
-      case "amp":
-        return "&";
-      case "lt":
-        return "<";
-      case "gt":
-        return ">";
-      case "quot":
-        return '"';
-      case "apos":
-        return "'";
-      default: {
-        const code =
-          body[1] === "x" || body[1] === "X"
-            ? Number.parseInt(body.slice(2), 16)
-            : Number.parseInt(body.slice(1), 10);
-        // fromCodePoint throws on out-of-range values, so validate the code
-        // point (untrusted input) and keep the raw text otherwise.
-        return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-          ? String.fromCodePoint(code)
-          : match;
-      }
-    }
-  });
 }
 
 /** The text content of an element (string leaf, or an object's `#text`). */

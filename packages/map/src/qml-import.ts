@@ -7,6 +7,7 @@ import {
   type VectorStyleStop,
   isStrokeDashPattern,
   mergeCategorizedStops,
+  decodeXmlEntities,
 } from "@geolibre/core";
 import { XMLParser } from "fast-xml-parser";
 import { QGIS_PEN_STYLE_DASH } from "./qml-export";
@@ -43,41 +44,11 @@ const parser = new XMLParser({
   parseAttributeValue: false,
   trimValues: true,
   // Keep entity handling off (a hostile DOCTYPE cannot trigger entity
-  // expansion); the five predefined entities are decoded manually below.
+  // expansion); the five predefined entities are decoded by decodeXmlEntities.
   processEntities: false,
 });
 
 type XmlNode = Record<string, unknown>;
-
-/** Decode the five predefined XML entities and numeric character references. */
-function decodeXmlEntities(value: string): string {
-  return value.replace(/&(#(?:[0-9]+|[xX][0-9a-fA-F]+)|amp|lt|gt|quot|apos);/g, (match, body) => {
-    switch (body) {
-      case "amp":
-        return "&";
-      case "lt":
-        return "<";
-      case "gt":
-        return ">";
-      case "quot":
-        return '"';
-      case "apos":
-        return "'";
-      default: {
-        const code =
-          body[1] === "x" || body[1] === "X"
-            ? Number.parseInt(body.slice(2), 16)
-            : Number.parseInt(body.slice(1), 10);
-        // fromCodePoint throws on out-of-range/negative values, so validate the
-        // code point (untrusted input) before decoding and keep the raw text
-        // otherwise instead of crashing the import.
-        return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-          ? String.fromCodePoint(code)
-          : match;
-      }
-    }
-  });
-}
 
 function toArray(value: unknown): unknown[] {
   if (value === undefined || value === null) return [];
