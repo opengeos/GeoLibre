@@ -182,8 +182,7 @@ describe("LandXML parser", () => {
 
   it("handles alignments with more than 125k coordinates without overflowing the call stack", () => {
     // Each full-circle Curve samples 73 coordinates; 2,000 curves produce >140k vertices.
-    const curve =
-      '<Curve><Start>0 1</Start><Center>0 0</Center><End>0 1</End></Curve>';
+    const curve = "<Curve><Start>0 1</Start><Center>0 0</Center><End>0 1</End></Curve>";
     const xml = `<LandXML><Alignments><Alignment name="Long"><CoordGeom>${curve.repeat(2000)}</CoordGeom></Alignment></Alignments></LandXML>`;
     const result = parseLandXml(xml);
     assert.equal(result.alignmentCount, 1);

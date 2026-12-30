@@ -86,10 +86,7 @@ after(() => {
   Date.now = originalDateNow;
 });
 
-function pointFeature(
-  properties: Record<string, unknown>,
-  coordinates: [number, number],
-): Feature {
+function pointFeature(properties: Record<string, unknown>, coordinates: [number, number]): Feature {
   return {
     type: "Feature",
     geometry: { type: "Point", coordinates },

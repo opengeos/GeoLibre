@@ -3,11 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, describe, it } from "node:test";
 import { createElement, type RefObject } from "react";
-import {
-  DEFAULT_LAYER_STYLE,
-  registerMapClickClaim,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, registerMapClickClaim, type GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { CogSpectralProfile } from "@geolibre/plugins/cog-spectral-profile";
 

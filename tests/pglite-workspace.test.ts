@@ -218,7 +218,7 @@ describe("buildGeometryProjectionQuery", () => {
         '"__geolibre_sql_subquery"."c2" AS "id_2", ' +
         '"__geolibre_sql_subquery"."c3" AS "geom_2", ' +
         'ST_AsGeoJSON("__geolibre_sql_subquery"."c1") AS "__geolibre_sql_geometry_geojson" ' +
-        'FROM (SELECT a.id, a.geom, b.id, b.geom FROM a JOIN b ON a.id = b.id) ' +
+        "FROM (SELECT a.id, a.geom, b.id, b.geom FROM a JOIN b ON a.id = b.id) " +
         'AS "__geolibre_sql_subquery"("c0", "c1", "c2", "c3")',
     );
   });
@@ -252,11 +252,7 @@ describe("buildGeometryProjectionQuery", () => {
   });
 });
 
-function makeVectorLayer(
-  id: string,
-  name: string,
-  patch: Partial<GeoLibreLayer>,
-): GeoLibreLayer {
+function makeVectorLayer(id: string, name: string, patch: Partial<GeoLibreLayer>): GeoLibreLayer {
   return {
     id,
     name,
