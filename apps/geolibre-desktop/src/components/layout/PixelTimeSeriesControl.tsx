@@ -6,7 +6,6 @@ import {
   seriesToFeatureCollection,
   valueAtBand,
 } from "@geolibre/plugins/time-slider-pixel-series";
-import { isSelectorTimeBinding } from "@geolibre/plugins/temporal-layers";
 import { type LabeledPixelTimeSeries, type PixelTimeSeriesResult } from "@geolibre/plugins";
 import { TIME_SLIDER_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
 import { Button, Input, Select } from "@geolibre/ui";
@@ -20,6 +19,7 @@ import { engineMarkerMap } from "../../lib/engine-style-map";
 import { type ChartDomain, resolveChartDomain } from "../../lib/chart-domain";
 import { useFloatingPanelRect } from "../../hooks/useFloatingPanelRect";
 import { usePluginRegistry } from "../../hooks/usePlugins";
+import { isPixelTimeSeriesLayer } from "../../lib/pixel-time-series-layer";
 import { exportVectorLayer } from "../../lib/vector-export";
 
 /** Default panel geometry (px). The panel opens flush in the top-left corner,
@@ -143,13 +143,7 @@ export function PixelTimeSeriesControl({
   // sources that carry real values (COG and mosaic).
   // A data cube (Zarr) stepped through its own time dimension is not a Time
   // Slider source and has no mirror; its selector binding is the signal instead.
-  const hasTimeSliderRasterMirror = useAppStore((s) =>
-    s.layers.some(
-      (layer) =>
-        (layer.metadata.sourceKind === "time-slider" && layer.type === "raster") ||
-        isSelectorTimeBinding(layer.metadata.timeBinding),
-    ),
-  );
+  const hasTimeSliderRasterMirror = useAppStore((s) => s.layers.some(isPixelTimeSeriesLayer));
   const hasRasterStack = hasTimeSliderRasterMirror && hasTimeSliderRasterStack();
 
   const [picking, setPicking] = useState(false);
