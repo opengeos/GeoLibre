@@ -158,9 +158,7 @@ function verifyRegistry(flags, positional) {
   const doc = JSON.parse(readFileSync(`${file}.sig`, "utf8"));
   const signatures = Array.isArray(doc.signatures) ? doc.signatures : [doc];
   const publicKey = readPublicKey(flags.pub);
-  const match = signatures.find(
-    (s) => s && typeof s === "object" && s.keyId === flags["key-id"],
-  );
+  const match = signatures.find((s) => s && typeof s === "object" && s.keyId === flags["key-id"]);
   if (!match) {
     console.error(`no signature for key id ${flags["key-id"]} in ${file}.sig`);
     process.exit(1);
