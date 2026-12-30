@@ -1537,7 +1537,10 @@ function tokenizeAutoSqlCode(normalizedCodeOnly: string): AutoSqlCodeToken[] {
       i += 1;
       continue;
     }
-    if ((ch === "'" && normalizedCodeOnly[i + 1] === "'") || (ch === '"' && normalizedCodeOnly[i + 1] === '"')) {
+    if (
+      (ch === "'" && normalizedCodeOnly[i + 1] === "'") ||
+      (ch === '"' && normalizedCodeOnly[i + 1] === '"')
+    ) {
       tokens.push({ kind: "literal", value: normalizedCodeOnly.slice(i, i + 2) });
       i += 2;
       continue;
@@ -1607,7 +1610,13 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
 
     if (atStatementStart || afterSetOperator) {
       if (tok.kind === "word") {
-        if (afterSetOperator && (tok.value === "all" || tok.value === "distinct" || tok.value === "by" || tok.value === "name")) {
+        if (
+          afterSetOperator &&
+          (tok.value === "all" ||
+            tok.value === "distinct" ||
+            tok.value === "by" ||
+            tok.value === "name")
+        ) {
           continue;
         }
         if (DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS.has(tok.value)) {
@@ -1645,7 +1654,8 @@ function hasDisallowedAutoSqlStatement(normalizedCodeOnly: string): boolean {
         const isFunctionCall =
           beforeParen?.kind === "word" && !SUBQUERY_OPEN_PRECEDERS.has(beforeParen.value);
         if (!isFunctionCall && next !== undefined) {
-          const isDeleteFrom = tok.value === "delete" && next.kind === "word" && next.value === "from";
+          const isDeleteFrom =
+            tok.value === "delete" && next.kind === "word" && next.value === "from";
           if (isDeleteFrom || !EXPR_FOLLOW_OPERATORS.has(next.value)) {
             return true;
           }

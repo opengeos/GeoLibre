@@ -182,10 +182,7 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
   it("preserves safe inline raster data URL textures in KMZ archive mode", async () => {
     const inlinePng =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8BQzwAEjDAGACdaAwR4w5eNAAAAAElFTkSuQmCC";
-    const daeWithInline = TEXTURED_DAE.replace(
-      "https://attacker.example/beacon.png",
-      inlinePng,
-    );
+    const daeWithInline = TEXTURED_DAE.replace("https://attacker.example/beacon.png", inlinePng);
     const origCreateElementNS = document.createElementNS.bind(document);
     const assignedSrcs: string[] = [];
     document.createElementNS = ((namespace: string | null, qualifiedName: string) => {

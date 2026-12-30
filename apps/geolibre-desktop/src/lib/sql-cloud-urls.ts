@@ -298,10 +298,7 @@ export function extractExternalSourceUrls(sql: string): string[] {
         if (depth > 0) continue;
         if (next.kind === "other" && next.value === ";") break;
         if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
-        if (
-          (next.kind === "string" || next.kind === "word") &&
-          isRemoteOrVsiSource(next.value)
-        ) {
+        if ((next.kind === "string" || next.kind === "word") && isRemoteOrVsiSource(next.value)) {
           urls.push(next.value.trim());
         }
       }
