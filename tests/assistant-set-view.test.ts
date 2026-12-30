@@ -363,6 +363,13 @@ describe("set_view tool", () => {
         ),
         ["https://example.com/a.csv"],
       );
+      // Table aliases after a reader call must not be extracted as source URLs.
+      assert.deepEqual(
+        extractExternalSourceUrls(
+          'SELECT * FROM read_csv(\'https://example.com/a.csv\') AS "Data from https://example.com"',
+        ),
+        ["https://example.com/a.csv"],
+      );
 
       // Unknown named parameters fail closed and are still inspected by validateRemoteUrl.
       const unknownNamedValidated: string[] = [];

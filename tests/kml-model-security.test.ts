@@ -158,7 +158,7 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       return el;
     }) as typeof document.createElementNS;
     try {
-      await convertDaeToGlb(TEXTURED_DAE, () => undefined, "", 200).catch(() => {
+      await convertDaeToGlb(TEXTURED_DAE, () => undefined, 200).catch(() => {
         // GLTFExporter may fail in linkedom because stubbed <img> has no pixel data;
         // the assertion below checks what URL ColladaLoader asked ImageLoader to fetch.
       });
@@ -204,7 +204,7 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       return el;
     }) as typeof document.createElementNS;
     try {
-      await convertDaeToGlb(daeWithInline, () => undefined, "", 200).catch(() => {});
+      await convertDaeToGlb(daeWithInline, () => undefined, 200).catch(() => {});
       assert.deepEqual(assignedSrcs, [inlinePng]);
     } finally {
       document.createElementNS = origCreateElementNS;
@@ -368,7 +368,7 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
         return el;
       }) as typeof document.createElementNS;
       try {
-        await convertDaeToGlb(dae, undefined, "https://example.com/models/", 200).catch(() => {});
+        await convertDaeToGlb(dae, undefined, 200).catch(() => {});
         assert.ok(assignedSrcs.length > 0);
         for (const src of assignedSrcs) {
           assert.equal(/^https?:/i.test(src), false, `external URL leaked: ${src}`);
@@ -380,6 +380,40 @@ describe("KML remote model fetch and COLLADA texture hardening", () => {
       } finally {
         document.createElementNS = origCreateElementNS;
       }
+    }
+  });
+
+  it("substitutes a valid 1x1 TGA fallback for unresolved .tga textures", async () => {
+    const tgaDae = TEXTURED_DAE.replace(
+      "https://attacker.example/beacon.png",
+      "https://cdn.example.com/textures/wall.tga",
+    );
+    const prevFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requestedUrls.push(input instanceof Request ? input.url : String(input));
+      return new Response(null, { status: 404 });
+    }) as typeof fetch;
+    try {
+      await convertDaeToGlb(tgaDae, () => undefined, 100).catch(() => {});
+      assert.equal(requestedUrls.length, 1);
+      assert.ok(
+        requestedUrls[0].startsWith("data:image/x-tga;base64,"),
+        `expected TGA data URL fallback, got ${requestedUrls[0]}`,
+      );
+      const { TGALoader } = await import("three/examples/jsm/loaders/TGALoader.js");
+      const rawBytes = Buffer.from(requestedUrls[0].split(",", 2)[1], "base64");
+      const ab = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
+      const parsed = new TGALoader().parse(ab) as unknown as {
+        width: number;
+        height: number;
+        data: Uint8Array;
+      };
+      assert.equal(parsed.width, 1);
+      assert.equal(parsed.height, 1);
+      assert.equal(parsed.data.byteLength, 4);
+    } finally {
+      globalThis.fetch = prevFetch;
     }
   });
 

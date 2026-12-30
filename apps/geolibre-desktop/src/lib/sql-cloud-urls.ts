@@ -306,12 +306,15 @@ export function extractExternalSourceUrls(sql: string): string[] {
     const lower = tok.value.toLowerCase();
     if (lower === "from" || lower === "join") {
       // Inspect every relation in the FROM/JOIN list (including comma-joined
-      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      // relations like `FROM local_table, 'https://example.org/data.csv'`),
+      // while skipping table aliases such as `AS "Data from https://..."`.
       let depth = 0;
+      let expectRelation = true;
       for (let j = i + 1; j < tokens.length; j += 1) {
         const next = tokens[j];
         if (next.kind === "lparen") {
           depth += 1;
+          expectRelation = false;
           continue;
         }
         if (next.kind === "rparen") {
@@ -321,9 +324,16 @@ export function extractExternalSourceUrls(sql: string): string[] {
         }
         if (depth > 0) continue;
         if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "other" && next.value === ",") {
+          expectRelation = true;
+          continue;
+        }
         if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
-        if ((next.kind === "string" || next.kind === "word") && isRemoteOrVsiSource(next.value)) {
-          urls.push(next.value.trim());
+        if (expectRelation) {
+          if ((next.kind === "string" || next.kind === "word") && isRemoteOrVsiSource(next.value)) {
+            urls.push(next.value.trim());
+          }
+          expectRelation = false;
         }
       }
     }

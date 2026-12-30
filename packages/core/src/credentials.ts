@@ -398,9 +398,12 @@ export function redactUrlCredentials(value: string): string {
   return redactSingleUrlCredentials(value);
 }
 
-function decodeXmlUrlEntities(raw: string): string {
+function decodeXmlTextEntities(raw: string): string {
   return raw
-    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
     .replace(/&#(\d+);/g, (match, num: string) => {
       const code = Number(num);
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
@@ -410,41 +413,44 @@ function decodeXmlUrlEntities(raw: string): string {
       const code = parseInt(hex, 16);
       if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return match;
       return String.fromCodePoint(code);
-    });
+    })
+    .replace(/&amp;/gi, "&");
+}
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 const SCHEME_START_RE = /\b[a-z][a-z0-9+.-]*:\/\//gi;
+const XML_ATTR_RE = /([:\w-]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)')/g;
+const SVG_DATA_URL_RE = /^(data:image\/svg\+xml[^,]*),(.*)$/is;
 
 /**
- * Remove credentials from URLs embedded in SVG markup (`markerSvg`,
- * `fillPatternSvg`), stopping before closing CSS `url(...)` parentheses and
- * decoding XML character references (`&amp;`, `&#38;`, `&#x26;`, etc.) so
- * subsequent CSS declarations are preserved and entity-encoded query
- * credentials are stripped.
+ * Redact URLs inside an already XML-decoded text string (attribute value or
+ * `<style>` body), stopping at an unmatched `)` only when directly preceded by
+ * CSS `url(`.
  */
-function redactSvgCredentials(svg: string): string {
-  if (!svg.includes("://")) return svg;
-  const trimmed = svg.trim();
-  // Standalone image URLs (without SVG XML markup) are fetched as plain HTTP
-  // URLs, so preserve `&` query separators without XML entity escaping.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/[\s<>]/.test(trimmed)) {
-    return redactUrlCredentials(svg);
-  }
+function redactUrlsInDecodedSvgText(text: string): string {
+  if (!text.includes("://")) return text;
   let out = "";
   let cursor = 0;
   SCHEME_START_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = SCHEME_START_RE.exec(svg)) !== null) {
+  while ((match = SCHEME_START_RE.exec(text)) !== null) {
     const start = match.index;
     if (start < cursor) continue;
-    // Only stop at an unmatched `)` when the URL directly follows CSS `url(`.
-    // Outside `url(...)` (e.g. an XML attribute value), `)` is a valid RFC 3986
-    // character and must remain part of the scanned URL.
-    const inCssUrl = /url\(\s*$/i.test(svg.slice(0, start));
+    // Bounded lookbehind window avoids quadratic prefix slicing on large SVGs.
+    const prefixWindow = text.slice(Math.max(0, start - 64), start);
+    const inCssUrl = /url\(\s*$/i.test(prefixWindow);
     let end = start + match[0].length;
     let parenDepth = 0;
-    while (end < svg.length) {
-      const ch = svg[end];
+    while (end < text.length) {
+      const ch = text[end];
       if (/\s/.test(ch) || ch === '"' || ch === "'" || ch === "<" || ch === ">") break;
       if (inCssUrl) {
         if (ch === "(") {
@@ -456,25 +462,129 @@ function redactSvgCredentials(svg: string): string {
       }
       end += 1;
     }
-    const rawUrl = svg.slice(start, end);
-    const decoded = decodeXmlUrlEntities(rawUrl);
-    const redacted = redactSingleUrlCredentials(decoded);
-    out += svg.slice(cursor, start);
-    if (redacted === decoded) {
-      out += rawUrl;
-    } else {
-      out += redacted
-        .replace(/&/g, "&amp;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&apos;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-    }
+    const rawUrl = text.slice(start, end);
+    const redacted = redactSingleUrlCredentials(rawUrl);
+    out += text.slice(cursor, start);
+    out += redacted;
     cursor = end;
     SCHEME_START_RE.lastIndex = end;
   }
-  out += svg.slice(cursor);
+  out += text.slice(cursor);
   return out;
+}
+
+function escapeXmlTextNode(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\]\]>/g, "]]&gt;");
+}
+
+function redactDecodedSvgAttributeValue(decoded: string): string {
+  if (!decoded.includes("://")) return decoded;
+  const firstScheme = decoded.indexOf("://");
+  const hasMultipleUrls = decoded.indexOf("://", firstScheme + 3) !== -1;
+  const isStandaloneUrl =
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(decoded) && !/\s/.test(decoded) && !hasMultipleUrls;
+  if (isStandaloneUrl) {
+    return redactSingleUrlCredentials(decoded);
+  }
+  return redactUrlsInDecodedSvgText(decoded);
+}
+
+function redactSvgMarkup(svg: string): string {
+  // 1. Decode XML entities inside attribute values before locating URLs so
+  //    entity-encoded quotes (`&quot;`) and schemes (`https:&#47;&#47;`) are
+  //    handled cleanly, re-escaping XML-special characters when modified.
+  let out = svg.replace(
+    XML_ATTR_RE,
+    (
+      whole: string,
+      name: string,
+      eq: string,
+      doubleVal: string | undefined,
+      singleVal: string | undefined,
+    ) => {
+      const quote = doubleVal !== undefined ? '"' : "'";
+      const rawVal = doubleVal ?? singleVal ?? "";
+      if (!rawVal.includes("://") && !rawVal.includes("&")) return whole;
+      const decoded = decodeXmlTextEntities(rawVal);
+      const redacted = redactDecodedSvgAttributeValue(decoded);
+      if (redacted === decoded) return whole;
+      return `${name}${eq}${quote}${escapeXmlText(redacted)}${quote}`;
+    },
+  );
+  // 2. Also redact URLs inside inline `<style>...</style>` text bodies.
+  out = out.replace(
+    /(<(?:\w+:)?style\b[^>]*>)([\s\S]*?)(<\/(?:\w+:)?style>)/gi,
+    (whole: string, open: string, body: string, close: string) => {
+      if (body.includes("<![CDATA[")) {
+        const redactedCdata = redactUrlsInDecodedSvgText(body);
+        return redactedCdata === body ? whole : `${open}${redactedCdata}${close}`;
+      }
+      const decoded = decodeXmlTextEntities(body);
+      const redacted = redactUrlsInDecodedSvgText(decoded);
+      if (redacted === decoded) return whole;
+      return `${open}${escapeXmlTextNode(redacted)}${close}`;
+    },
+  );
+  return out;
+}
+
+function base64ToUtf8(b64: string): string | null {
+  try {
+    const compact = b64.replace(/\s+/g, "");
+    const binary = atob(compact);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Remove credentials from URLs embedded in SVG style values (`markerSvg`,
+ * `fillPatternSvg`), supporting standalone HTTP(S) URLs, `data:image/svg+xml`
+ * data URLs (percent-encoded and base64), XML attributes (including
+ * entity-encoded quotes/schemes/separators), and inline `<style>` blocks.
+ */
+function redactSvgCredentials(svg: string): string {
+  const trimmed = svg.trim();
+  if (!trimmed) return svg;
+  // 1. Inline SVG data URLs (`data:image/svg+xml,...` or `;base64,...`).
+  const dataMatch = SVG_DATA_URL_RE.exec(trimmed);
+  if (dataMatch) {
+    const [, header, payload] = dataMatch;
+    if (/;base64\b/i.test(header)) {
+      const decoded = base64ToUtf8(payload);
+      if (!decoded) return svg;
+      const redacted = redactSvgMarkup(decoded);
+      if (redacted === decoded) return svg;
+      return `${header},${utf8ToBase64(redacted)}`;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(payload);
+    } catch {
+      decoded = payload;
+    }
+    const redacted = redactSvgMarkup(decoded);
+    if (redacted === decoded) return svg;
+    return `${header},${encodeURIComponent(redacted)}`;
+  }
+  // 2. Standalone image URLs (plain HTTP(S), without SVG XML markup).
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/[\s<>]/.test(trimmed)) {
+    return redactUrlCredentials(svg);
+  }
+  // 3. Raw SVG XML markup.
+  return redactSvgMarkup(svg);
 }
 
 function redactStyleSvgFields<T extends { markerSvg?: string; fillPatternSvg?: string }>(

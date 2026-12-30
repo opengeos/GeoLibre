@@ -830,6 +830,68 @@ describe("registry-declared publishable plugin settings", () => {
     );
     assert.ok(edgePaths.includes("layers[0].style.markerSvg"));
     assert.ok(edgePaths.includes("layers[0].style.fillPatternSvg"));
+
+    // Entity-encoded CSS quotes, entity-encoded URL schemes, and data:image/svg+xml
+    // (both percent-encoded and base64) in markerSvg/fillPatternSvg must be redacted.
+    const rawInnerSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example/a?token=DATA_SECRET"/></svg>';
+    const encodedProject = createEmptyProject("SVG data URLs and XML entities");
+    encodedProject.layers = [
+      {
+        id: "enc-1",
+        name: "Entities",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg">' +
+            '<rect style="fill:url(&quot;https://cdn.example/a?v=1&quot;);stroke:url(&quot;https://cdn.example/b?token=QUOTE_SECRET&quot;);"/>' +
+            '<image href="https:&#47;&#47;cdn.example/c?api_key=SCHEME_SECRET"/>' +
+            "</svg>",
+          fillPatternSvg: `data:image/svg+xml,${encodeURIComponent(rawInnerSvg)}`,
+        },
+        metadata: {},
+      },
+      {
+        id: "enc-2",
+        name: "Base64 SVG",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg: `data:image/svg+xml;base64,${Buffer.from(rawInnerSvg, "utf8").toString("base64")}`,
+        },
+        metadata: {},
+      },
+    ];
+    const { project: safeEnc, redactedPaths: encPaths } = redactProjectCredentials(encodedProject);
+    const encSerialized = serializeProject(safeEnc);
+    assert.ok(!encSerialized.includes("QUOTE_SECRET"));
+    assert.ok(!encSerialized.includes("SCHEME_SECRET"));
+    assert.ok(!encSerialized.includes("DATA_SECRET"));
+    assert.ok(
+      safeEnc.layers[0].style.markerSvg.includes(
+        "fill:url(&quot;https://cdn.example/a?v=1&quot;);stroke:url(&quot;https://cdn.example/b&quot;);",
+      ),
+      safeEnc.layers[0].style.markerSvg,
+    );
+    const pctPayload = decodeURIComponent(
+      safeEnc.layers[0].style.fillPatternSvg.slice("data:image/svg+xml,".length),
+    );
+    assert.ok(!pctPayload.includes("DATA_SECRET"), pctPayload);
+    const b64Payload = Buffer.from(
+      safeEnc.layers[1].style.markerSvg.slice("data:image/svg+xml;base64,".length),
+      "base64",
+    ).toString("utf8");
+    assert.ok(!b64Payload.includes("DATA_SECRET"), b64Payload);
+    assert.ok(encPaths.includes("layers[0].style.markerSvg"));
+    assert.ok(encPaths.includes("layers[0].style.fillPatternSvg"));
+    assert.ok(encPaths.includes("layers[1].style.markerSvg"));
   });
 });
 

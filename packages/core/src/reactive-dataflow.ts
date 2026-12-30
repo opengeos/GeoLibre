@@ -1437,11 +1437,12 @@ const DISALLOWED_AUTO_SQL_FUNCTIONS =
   /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret|current_setting|duckdb_settings|getenv)"?\s*\(/i;
 /**
  * Unanchored security-sensitive commands that remain blocked anywhere in
- * normalized code (even behind wrappers such as `EXPLAIN ANALYZE COPY ...` or
- * `PREPARE p AS CREATE SECRET ...`).
+ * normalized code (except qualified column references like `t.copy`), even
+ * behind wrappers such as `EXPLAIN ANALYZE COPY ...` or
+ * `PREPARE p AS CREATE SECRET ...`.
  */
 const DISALLOWED_AUTO_SQL_ANYWHERE =
-  /\b(?:attach|detach|call|copy|export|import|load|install|pragma|prepare|execute)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
+  /(?<!\.)\b(?:attach|call|copy|export|import|load|install|pragma)\b|(?<!\.)\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
 /**
  * Statement-initiating DuckDB commands blocked in automatic SQL. Checked in
  * statement positions (statement start, after `;`, after CTE `WITH ... )`,
@@ -1481,6 +1482,8 @@ const DISALLOWED_AUTO_SQL_STATEMENT_KEYWORDS = new Set([
   "checkpoint",
   "vacuum",
   "analyze",
+  "prepare",
+  "execute",
 ]);
 const SUBQUERY_OPEN_PRECEDERS = new Set([
   "as",

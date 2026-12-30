@@ -691,7 +691,6 @@ async function daeToGlbDataUrl(
   daeText: string,
   href: string,
   resolveTexture?: (path: string) => Uint8Array | undefined,
-  basePath = "",
 ): Promise<{
   url: string;
   radiusMeters: number;
@@ -715,7 +714,6 @@ async function daeToGlbDataUrl(
     const { glb, radiusMeters, verticalMinMeters, verticalMaxMeters } = await convertDaeToGlb(
       daeText,
       modifier,
-      basePath,
     );
     if (glb.length > MAX_MODEL_GLB_BYTES) {
       console.warn(
@@ -1027,7 +1025,7 @@ async function fetchDaeAsGlbDataUrl(
     const daeText = new TextDecoder("utf-8").decode(bytes);
     const basePath = parsed.href.slice(0, parsed.href.lastIndexOf("/") + 1);
     const resolveTexture = await prefetchRemoteDaeTextures(daeText, basePath, budget);
-    return await daeToGlbDataUrl(daeText, href, resolveTexture, "");
+    return await daeToGlbDataUrl(daeText, href, resolveTexture);
   } catch (error) {
     if (error instanceof TypeError) {
       console.warn(

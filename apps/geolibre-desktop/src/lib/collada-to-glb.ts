@@ -4,13 +4,20 @@ import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 
 const LARGE_MODEL_HORIZONTAL_SPAN_METERS = 1000;
 
-// 1x1 transparent PNG data URL used as a safe offline fallback when a KMZ
-// archive texture cannot be resolved locally or a remote COLLADA texture points
-// to a blocked private/non-HTTP(S) address.
+// 1x1 transparent PNG and TGA data URLs used as safe offline fallbacks when a
+// texture cannot be resolved locally, matching the decoder ColladaLoader picks
+// from the original filename extension (`.tga` -> TGALoader, else TextureLoader).
 const UNRESOLVED_ARCHIVE_TEXTURE_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const UNRESOLVED_ARCHIVE_TGA_TEXTURE_URL =
+  "data:image/x-tga;base64,AAACAAAAAAAAAAAAAQABACAIAAAAAA==";
 
-const SAFE_INLINE_RASTER_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i;
+const SAFE_INLINE_RASTER_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|x-tga|tga);base64,/i;
+
+function isTgaTextureUrl(url: string): boolean {
+  const pathPart = url.split(/[?#]/, 1)[0];
+  return /\.tga$/i.test(pathPart);
+}
 
 /** The result of converting a COLLADA `.dae` to a GLB. */
 export interface ConvertedModel {
@@ -95,25 +102,23 @@ function recenterAuthoredHorizontalGeometry(scene: Object3D): void {
  *
  * @param daeText - The raw COLLADA XML text.
  * @param resolveTexture - Maps a texture URL/path referenced by the DAE to a
- *   loadable URL (e.g. an archive blob URL), or returns undefined to leave it
- *   unchanged.
- * @param basePath - Base URL/path COLLADA texture references resolve against
- *   (the `.dae`'s directory); leave empty when `resolveTexture` maps raw paths.
+ *   loadable URL (e.g. an archive or prefetched blob URL), or returns undefined
+ *   to substitute an inline 1x1 fallback so Three.js never issues direct
+ *   network texture requests.
  * @param textureTimeoutMs - Maximum time to wait for textures to load.
  * @returns The model's GLB bytes and its extent (see {@link ConvertedModel}).
  */
 export async function convertDaeToGlb(
   daeText: string,
   resolveTexture?: (url: string) => string | undefined,
-  _basePath = "",
   textureTimeoutMs = 8000,
 ): Promise<ConvertedModel> {
   const manager = new LoadingManager();
-  // Never let Three.js ImageLoader issue direct network `<img>` fetches (which
-  // follow redirects and send cookies). Callers resolve archive or pre-fetched
-  // remote textures to local `blob:` URLs via `resolveTexture`; anything else
-  // falls back to the inline 1x1 transparent PNG unless it is already a safe
-  // inline raster data URL or `blob:` URL.
+  // Never let Three.js ImageLoader/TGALoader issue direct network fetches
+  // (which follow redirects and send cookies). Callers resolve archive or
+  // pre-fetched remote textures to local `blob:` URLs via `resolveTexture`;
+  // anything else falls back to a decoder-compatible inline 1x1 transparent
+  // data URL unless it is already a safe inline raster data URL or `blob:` URL.
   manager.setURLModifier((url) => {
     const trimmed = url.trim();
     if (resolveTexture) {
@@ -123,7 +128,9 @@ export async function convertDaeToGlb(
     if (SAFE_INLINE_RASTER_DATA_URL.test(trimmed) || /^blob:/i.test(trimmed)) {
       return trimmed;
     }
-    return UNRESOLVED_ARCHIVE_TEXTURE_URL;
+    return isTgaTextureUrl(trimmed)
+      ? UNRESOLVED_ARCHIVE_TGA_TEXTURE_URL
+      : UNRESOLVED_ARCHIVE_TEXTURE_URL;
   });
 
   // Wire the manager's start/done handlers BEFORE parsing: `ColladaLoader.parse`

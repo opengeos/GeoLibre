@@ -1565,6 +1565,7 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       "FROM airports SELECT name WHERE label = 'create' AND kind = 'table'",
       'SELECT * FROM "set" WHERE "show" = \'update\'',
       "SELECT airports.update, geom FROM airports",
+      "SELECT airports.detach, execute, prepare, geom FROM airports",
       "SELECT use, describe, summarize, show, reset, analyze, truncate, geom FROM airports",
       "SELECT (use), (update + 1), COALESCE(update, 0) FROM airports WHERE (use = 1)",
     ];
