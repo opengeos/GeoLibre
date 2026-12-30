@@ -208,6 +208,12 @@ describe("decompressTileData / sniffTileFormat", () => {
     assert.equal(decompressTileData(fake), fake);
   });
 
+  it("rejects gzip and zlib tile payloads whose decompressed size exceeds the 32 MiB cap", () => {
+    const oversized = new Uint8Array(33 * 1024 * 1024);
+    assert.throws(() => decompressTileData(gzipSync(oversized, { level: 1 })), /exceeds/i);
+    assert.throws(() => decompressTileData(zlibSync(oversized, { level: 1 })), /exceeds/i);
+  });
+
   it("detects common tile formats", () => {
     assert.equal(sniffTileFormat(PNG), "png");
     assert.equal(sniffTileFormat(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "jpg");

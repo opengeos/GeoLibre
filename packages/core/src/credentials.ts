@@ -398,6 +398,26 @@ export function redactUrlCredentials(value: string): string {
   return redactSingleUrlCredentials(value);
 }
 
+/**
+ * Remove credentials from URLs embedded in SVG markup (`markerSvg`,
+ * `fillPatternSvg`), handling XML `&amp;` query separators and CSS `url(...);`
+ * delimiters while leaving non-credentialed SVG text unchanged.
+ */
+function redactSvgCredentials(svg: string): string {
+  if (!svg.includes("://")) return svg;
+  return svg.replace(EMBEDDED_URL_RE, (match) => {
+    const trailingPunct = /[;,]+$/.exec(match)?.[0] ?? "";
+    const withoutPunct = trailingPunct ? match.slice(0, -trailingPunct.length) : match;
+    const [candidate, trailingParens] = splitUnbalancedTrailingParens(withoutPunct);
+    const usesXmlAmp = candidate.includes("&amp;");
+    const normalized = usesXmlAmp ? candidate.replace(/&amp;/gi, "&") : candidate;
+    const redacted = redactSingleUrlCredentials(normalized);
+    if (redacted === normalized) return match;
+    const restored = usesXmlAmp ? redacted.replace(/&/g, "&amp;") : redacted;
+    return restored + trailingParens + trailingPunct;
+  });
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -668,6 +688,14 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
   if (basemapStyleUrl !== project.basemapStyleUrl) {
     recordRedaction(accumulator, "basemapStyleUrl", project.basemapStyleUrl);
   }
+  let overviewMap = project.overviewMap;
+  if (overviewMap && typeof overviewMap.basemapStyleUrl === "string") {
+    const redactedOverviewBasemap = redactUrlCredentials(overviewMap.basemapStyleUrl);
+    if (redactedOverviewBasemap !== overviewMap.basemapStyleUrl) {
+      recordRedaction(accumulator, "overviewMap.basemapStyleUrl", overviewMap.basemapStyleUrl);
+      overviewMap = { ...overviewMap, basemapStyleUrl: redactedOverviewBasemap };
+    }
+  }
   const geocoding = project.preferences?.geocoding
     ? { ...project.preferences.geocoding, apiKeys: {} }
     : project.preferences?.geocoding;
@@ -788,9 +816,24 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             : {}),
         }
       : undefined;
+    let cleanStyle = layer.style;
+    if (layer.style) {
+      let nextStyle: typeof layer.style | null = null;
+      for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
+        const rawSvg = layer.style[svgField];
+        if (typeof rawSvg !== "string" || !rawSvg) continue;
+        const redactedSvg = redactSvgCredentials(rawSvg);
+        if (redactedSvg !== rawSvg) {
+          recordRedaction(accumulator, `layers[${index}].style.${svgField}`, rawSvg);
+          nextStyle = { ...(nextStyle ?? layer.style), [svgField]: redactedSvg };
+        }
+      }
+      if (nextStyle) cleanStyle = nextStyle;
+    }
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
+      ...(cleanStyle !== layer.style ? { style: cleanStyle } : {}),
       source: redactLayerConfigField(
         "source",
         layer.source,
@@ -893,6 +936,28 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     };
   }
 
+  let styleLibrary = project.styleLibrary;
+  if (Array.isArray(styleLibrary)) {
+    let changed = false;
+    const nextLibrary = styleLibrary.map((entry, entryIndex) => {
+      if (!entry?.style) return entry;
+      let nextStyle: typeof entry.style | null = null;
+      for (const svgField of ["markerSvg", "fillPatternSvg"] as const) {
+        const rawSvg = entry.style[svgField];
+        if (typeof rawSvg !== "string" || !rawSvg) continue;
+        const redactedSvg = redactSvgCredentials(rawSvg);
+        if (redactedSvg !== rawSvg) {
+          recordRedaction(accumulator, `styleLibrary[${entryIndex}].style.${svgField}`, rawSvg);
+          nextStyle = { ...(nextStyle ?? entry.style), [svgField]: redactedSvg };
+        }
+      }
+      if (!nextStyle) return entry;
+      changed = true;
+      return { ...entry, style: nextStyle };
+    });
+    if (changed) styleLibrary = nextLibrary;
+  }
+
   return {
     project: {
       // Remaining project-level fields are structural/user content with no
@@ -900,6 +965,8 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
       // future field (for example a processing parameter) accepts credentials.
       ...project,
       basemapStyleUrl,
+      ...(overviewMap ? { overviewMap } : {}),
+      ...(styleLibrary ? { styleLibrary } : {}),
       ...(preferences ? { preferences } : {}),
       layers,
       ...(plugins ? { plugins } : {}),

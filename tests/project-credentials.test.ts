@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
+  DEFAULT_OVERVIEW_MAP_CONFIG,
   PROJECT_CREDENTIAL_FIELDS,
   createEmptyProject,
   redactConfigurationCredentials,
@@ -663,6 +664,83 @@ describe("registry-declared publishable plugin settings", () => {
     assert.match(serialized, /layer=a/);
     assert.ok(redactedPaths.some((p) => p.startsWith("appParameters")));
     assert.ok(redactedCount >= 3);
+  });
+
+  it("redacts credentials in overviewMap.basemapStyleUrl, layer SVG styles, and styleLibrary SVG entries", () => {
+    const project = createEmptyProject("Overview and SVG styles");
+    project.overviewMap = {
+      ...DEFAULT_OVERVIEW_MAP_CONFIG,
+      visible: true,
+      basemapStyleUrl: "https://user:ov-pass@styles.example.com/minimap.json?api_key=ov-secret&v=1",
+    };
+    project.layers = [
+      {
+        id: "svg-layer",
+        name: "Styled Points",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson" },
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:mk-pass@cdn.example.com/pin.png?token=mk-secret&amp;v=1"/></svg>',
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://cdn.example.com/pat.png?access_token=fp-secret);"/></svg>',
+        },
+        metadata: {},
+      },
+    ];
+    project.styleLibrary = [
+      {
+        id: "sl-1",
+        name: "Custom SVG",
+        kind: "symbol",
+        tags: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        style: {
+          markerSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/lib.png?api_key=lib-mk-secret"/></svg>',
+          fillPatternSvg:
+            '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://u:lib-fp-pass@cdn.example.com/p.png?sig=lib-fp-secret&amp;keep=yes"/></svg>',
+        },
+      },
+    ];
+
+    const { project: safe, redactedPaths } = redactProjectCredentials(project);
+    const serialized = serializeProject(safe);
+    for (const secret of [
+      "ov-pass",
+      "ov-secret",
+      "mk-pass",
+      "mk-secret",
+      "fp-secret",
+      "lib-mk-secret",
+      "lib-fp-pass",
+      "lib-fp-secret",
+    ]) {
+      assert.ok(!serialized.includes(secret), `redacted ${secret}`);
+    }
+    assert.equal(safe.overviewMap?.basemapStyleUrl, "https://styles.example.com/minimap.json?v=1");
+    assert.ok(safe.layers[0].style.markerSvg.includes("https://cdn.example.com/pin.png?v=1"));
+    assert.ok(
+      safe.layers[0].style.fillPatternSvg.includes("url(https://cdn.example.com/pat.png);"),
+    );
+    assert.ok(
+      safe.styleLibrary?.[0].style.fillPatternSvg?.includes("https://cdn.example.com/p.png?keep=yes"),
+    );
+    for (const expectedPath of [
+      "overviewMap.basemapStyleUrl",
+      "layers[0].style.markerSvg",
+      "layers[0].style.fillPatternSvg",
+      "styleLibrary[0].style.markerSvg",
+      "styleLibrary[0].style.fillPatternSvg",
+    ]) {
+      assert.ok(
+        redactedPaths.includes(expectedPath),
+        `expected redactedPaths to include ${expectedPath}, got ${JSON.stringify(redactedPaths)}`,
+      );
+    }
   });
 });
 

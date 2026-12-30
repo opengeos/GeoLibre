@@ -2,11 +2,12 @@ import "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { FunctionTool } from "@strands-agents/sdk";
-import type { MapViewState } from "@geolibre/core";
+import { registerS3UrlSigner, type MapViewState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 
 const { assertPublicSqlRemoteUrls, createHostAssistantTools, resolveSetView } =
   await import("../apps/geolibre-desktop/src/lib/assistant/tools");
+const { runSqlQuery } = await import("../apps/geolibre-desktop/src/lib/sql-workspace");
 
 const START: MapViewState = {
   center: [0, 0],
@@ -233,5 +234,136 @@ describe("set_view tool", () => {
       () => assertPublicSqlRemoteUrls("SELECT * FROM sqlite_scan(col) AS alias"),
       /literal/i,
     );
+
+    // Escaped E'...' URLs, non-HTTP(S) schemes, and GDAL /vsicurl/ paths in
+    // decoded string literals must all be rejected.
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_json_auto(E'http:\\x2f\\x2f127.0.0.1:8765/health')",
+        ),
+      /private\/loopback/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_csv(E'http:\\u002f\\u002f169.254.169.254/latest/meta-data/')",
+        ),
+      /private\/loopback/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet(E'file:\\x2f\\x2f\\x2fetc/passwd')",
+        ),
+      /http/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM read_parquet(E's3:\\x2f\\x2fprivate-bucket/data.parquet')",
+        ),
+      /http/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM ST_Read('/vsicurl/https://example.com/a.geojson')",
+        ),
+      /vsicurl/i,
+    );
+    assert.throws(
+      () =>
+        assertPublicSqlRemoteUrls(
+          "SELECT * FROM ST_Read(E'\\x2fvsicurl\\x2fhttp:\\x2f\\x2f127.0.0.1:8765/a.geojson')",
+        ),
+      /vsicurl/i,
+    );
+  });
+
+  it("skips S3 presigning when allowCredentialedCloudUrls is false and validates resolved ST_Read URLs", async () => {
+    let presignCalled = false;
+    registerS3UrlSigner({
+      covers: (bucket) => bucket === "private-bkt" || bucket === "local-minio",
+      connections: () => [],
+      presign: async (request) => {
+        presignCalled = true;
+        const host =
+          request.bucket === "local-minio"
+            ? "http://127.0.0.1:9000/local-minio"
+            : `https://${request.bucket}.s3.amazonaws.com`;
+        return {
+          href: `${host}/${request.key}?X-Amz-Signature=minted`,
+          expiresAt: Date.now() + 60_000,
+        };
+      },
+    });
+    try {
+      const validated: string[] = [];
+      await assert.rejects(
+        () =>
+          runSqlQuery(
+            "SELECT * FROM ST_Read('s3://private-bkt/secret.geojson')",
+            [],
+            undefined,
+            {
+              allowCredentialedCloudUrls: false,
+              validateRemoteUrl: (url) => {
+                validated.push(url);
+                throw new Error("STOP_AFTER_VALIDATE");
+              },
+            },
+          ),
+        /STOP_AFTER_VALIDATE/,
+      );
+      assert.equal(presignCalled, false, "assistant SQL must not mint SigV4 presigned URLs");
+      assert.deepEqual(validated, ["https://private-bkt.s3.amazonaws.com/secret.geojson"]);
+
+      // When credentialed cloud URLs are enabled, validateRemoteUrl still
+      // inspects resolved ST_Read URLs (e.g. a local MinIO endpoint).
+      const resolvedUrls: string[] = [];
+      await assert.rejects(
+        () =>
+          runSqlQuery("SELECT * FROM ST_Read('s3://local-minio/data.geojson')", [], undefined, {
+            allowCredentialedCloudUrls: true,
+            validateRemoteUrl: (url) => {
+              resolvedUrls.push(url);
+              if (new URL(url).hostname === "127.0.0.1") {
+                throw new Error("BLOCKED_PRIVATE_RESOLVED");
+              }
+            },
+          }),
+        /BLOCKED_PRIVATE_RESOLVED/,
+      );
+      assert.equal(presignCalled, true);
+      assert.deepEqual(resolvedUrls, [
+        "http://127.0.0.1:9000/local-minio/data.geojson?X-Amz-Signature=minted",
+      ]);
+    } finally {
+      registerS3UrlSigner(null);
+    }
+  });
+
+  it("passes redirect: error and credentials: omit in add_layer_from_url", async () => {
+    const prevFetch = globalThis.fetch;
+    let capturedInit: RequestInit | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedInit = init;
+      return new Response(
+        JSON.stringify({ type: "FeatureCollection", features: [] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    try {
+      const addUrlTool = createHostAssistantTools({
+        getMapController: () => null,
+      }).find((candidate) => candidate.name === "add_layer_from_url") as FunctionTool;
+      assert.ok(addUrlTool);
+      await addUrlTool.invoke({ url: "https://example.com/public.geojson", name: "Public" });
+      assert.equal(capturedInit?.redirect, "error");
+      assert.equal(capturedInit?.credentials, "omit");
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 });

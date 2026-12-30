@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { gzipSync, strToU8 } from "fflate";
 import { createEmptyProject } from "@geolibre/core";
 import {
   consumeInlineProjectFragment,
@@ -59,5 +60,20 @@ describe("inline project URL fragment", () => {
       ),
     );
     assert.equal(calls.length, 1);
+  });
+
+  it("rejects gzip-compressed fragments whose decompressed payload exceeds the 64 MiB cap", () => {
+    const baseJson = JSON.stringify(createEmptyProject("Oversized"));
+    const padded = `${" ".repeat(65 * 1024 * 1024)}${baseJson}`;
+    const compressed = gzipSync(strToU8(padded), { level: 1 });
+    const base64Url = Buffer.from(compressed)
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+    assert.throws(
+      () => parseInlineProjectFragment(`#${INLINE_PROJECT_FRAGMENT_KEY}=${base64Url}`),
+      /exceeds/i,
+    );
   });
 });

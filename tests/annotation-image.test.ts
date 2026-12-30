@@ -130,6 +130,27 @@ describe("annotation-image helpers (#4155)", () => {
     assert.ok(result.startsWith("data:image/svg+xml;charset=utf-8,"));
   });
 
+  it("sanitizes arbitrary XML namespace-prefixed href/src/action/formaction attributes", () => {
+    const svg = `
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 24 24">
+        <a x:href="javascript:alert(1)"><circle cx="12" cy="12" r="5"/></a>
+        <image x:href="https://evil.example/track.png" x:src="https://evil.example/src.png" width="10" height="10"/>
+        <image x:href="data:image/png;base64,iVBORw0KGgo=" width="10" height="10"/>
+        <use x:href="#safe-ref"/>
+        <g action="https://evil.example/post" formaction="javascript:alert(2)"/>
+      </svg>
+    `;
+    const result = sanitizeSvgToDataUrl(svg);
+    assert.ok(result);
+    const decoded = decodeURIComponent(result.slice("data:image/svg+xml;charset=utf-8,".length));
+    assert.equal(/javascript:/i.test(decoded), false);
+    assert.equal(/evil\.example/i.test(decoded), false);
+    assert.equal(/\baction=/i.test(decoded), false);
+    assert.equal(/\bformaction=/i.test(decoded), false);
+    assert.ok(decoded.includes('x:href="#safe-ref"'));
+    assert.ok(decoded.includes('x:href="data:image/png;base64,iVBORw0KGgo="'));
+  });
+
   it("sanitizes inline SVG data URLs via normalizeAnnotationImageUrl", () => {
     const dirtyUrl =
       "data:image/svg+xml;charset=utf-8," +

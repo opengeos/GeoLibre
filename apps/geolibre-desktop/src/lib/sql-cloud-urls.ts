@@ -143,7 +143,7 @@ export async function resolveCloudUrls(sql: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 const REMOTE_URI_SCHEME_RE =
-  /(?:https?|s3[an]?|gs|gcs|az|azure|abfss?|r2|hf|geolibre-s3):\/\/|\/vsicurl\//i;
+  /[a-z][a-z0-9+.-]*:\/\/|\/vsicurl(?:_streaming)?\//i;
 
 type SqlScanToken =
   | { kind: "word"; value: string }
@@ -227,10 +227,12 @@ const FROM_LIST_END_KEYWORDS = new Set([
 ]);
 
 /**
- * Return true when `sql` passes a remote URI to an external reader function or
- * references a remote URI directly in a `FROM`/`JOIN` relation position.
+ * Extract every remote URI or GDAL `/vsicurl/` path passed to an external
+ * reader function (including `ST_Read`, `read_parquet`, `read_csv`, etc.) or
+ * referenced directly in a `FROM`/`JOIN` relation position.
  */
-export function statementHasExternalSource(sql: string): boolean {
+export function extractExternalSourceUrls(sql: string): string[] {
+  const urls: string[] = [];
   const tokens = tokenizeSqlForExternalCheck(sql);
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -258,12 +260,12 @@ export function statementHasExternalSource(sql: string): boolean {
           (next.kind === "string" || next.kind === "word") &&
           REMOTE_URI_SCHEME_RE.test(next.value)
         ) {
-          return true;
+          urls.push(next.value.trim());
         }
       }
     }
     // Check the unqualified function name so schema-qualified calls like
-    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    // `main.read_csv(...)` or `system.main.ST_Read(...)` are also caught.
     const fnName = tok.value.split(".").pop() ?? tok.value;
     if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
       let depth = 1;
@@ -275,10 +277,18 @@ export function statementHasExternalSource(sql: string): boolean {
           (inner.kind === "string" || inner.kind === "word") &&
           REMOTE_URI_SCHEME_RE.test(inner.value)
         ) {
-          return true;
+          urls.push(inner.value.trim());
         }
       }
     }
   }
-  return false;
+  return urls;
+}
+
+/**
+ * Return true when `sql` passes a remote URI to an external reader function or
+ * references a remote URI directly in a `FROM`/`JOIN` relation position.
+ */
+export function statementHasExternalSource(sql: string): boolean {
+  return extractExternalSourceUrls(sql).length > 0;
 }

@@ -1434,9 +1434,9 @@ export function planReactiveRecompute(
  * URI token so automatic queries can read only registered in-memory project layers.
  */
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
-  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
+  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|iceberg_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret|current_setting|duckdb_settings|getenv)"?\s*\(/i;
 const DISALLOWED_AUTO_SQL_STATEMENTS =
-  /\b(?:attach|call|copy|export|import|load|install|pragma)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
+  /\b(?:attach|detach|call|copy|export|import|load|install|pragma|table|describe|summarize|pivot|unpivot|show|set|reset|use|create|drop|alter|insert|update|delete)\b/i;
 const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
 const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*(?:'|\/|\.\.?\/|~\/|[a-z]:[\\/])/i;
 const DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM = /\b(?:from|join)\s*"[^"]*[./\\:*][^"]*"/i;
@@ -1530,6 +1530,9 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
       normalizedWithQuotedIds += span.text;
       normalizedCodeOnly += span.text;
     } else if (span.kind === "single-quoted" || span.kind === "dollar-quoted") {
+      // Decode escape/dollar-quoted string literals so E'https:\x2f\x2f...'
+      // or octal/unicode escapes cannot hide a remote URI scheme.
+      if (DISALLOWED_AUTO_SQL_URI.test(unquoteSqlSpan(span))) return true;
       // Single-quoted or dollar-quoted string literal (`$$...$$`, `$tag$...$tag$`).
       normalizedWithQuotedIds += "''";
       normalizedCodeOnly += "''";

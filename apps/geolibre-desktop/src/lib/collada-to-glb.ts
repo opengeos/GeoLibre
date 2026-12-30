@@ -4,6 +4,12 @@ import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 
 const LARGE_MODEL_HORIZONTAL_SPAN_METERS = 1000;
 
+// 1x1 transparent PNG data URL used as a safe offline fallback when a KMZ
+// archive texture reference cannot be resolved locally, preventing Three.js
+// from issuing outbound network requests for unresolved texture URLs.
+const UNRESOLVED_ARCHIVE_TEXTURE_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
 /** The result of converting a COLLADA `.dae` to a GLB. */
 export interface ConvertedModel {
   /** The model encoded as binary glTF (GLB) bytes. */
@@ -102,7 +108,7 @@ export async function convertDaeToGlb(
 ): Promise<ConvertedModel> {
   const manager = new LoadingManager();
   if (resolveTexture) {
-    manager.setURLModifier((url) => resolveTexture(url) ?? url);
+    manager.setURLModifier((url) => resolveTexture(url) ?? UNRESOLVED_ARCHIVE_TEXTURE_URL);
   }
 
   // Wire the manager's start/done handlers BEFORE parsing: `ColladaLoader.parse`

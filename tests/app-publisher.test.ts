@@ -215,4 +215,43 @@ describe("app-publisher", () => {
     );
     assert.doesNotMatch(html, /id="geolibre-map-svg"/);
   });
+
+  it("excludes hidden fields marked as excluded from projectSnapshot and published HTML", () => {
+    const fc = {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [-122.4, 37.8] },
+          properties: { name: "Public Site", internal_ssn: "999-00-1234" },
+        },
+      ],
+    };
+    const spec = buildPublishedAppSpec(
+      stubProject({
+        layers: [
+          {
+            id: "l-hidden",
+            name: "Sites",
+            type: "geojson",
+            visible: true,
+            opacity: 1,
+            style: {},
+            source: { type: "geojson" },
+            fieldVisibility: { internal_ssn: "excluded", name: "visible" },
+            metadata: { embeddedGeoJSON: fc },
+            geojson: fc,
+          } as unknown as GeoLibreProject["layers"][number],
+        ],
+      }),
+    );
+
+    const layer = spec.projectSnapshot.layers[0];
+    assert.deepEqual(layer.geojson?.features[0]?.properties, { name: "Public Site" });
+    const embedded = layer.metadata?.embeddedGeoJSON as typeof fc | undefined;
+    assert.deepEqual(embedded?.features[0]?.properties, { name: "Public Site" });
+    const html = buildStandaloneAppHtml(spec);
+    assert.doesNotMatch(html, /999-00-1234/);
+    assert.match(html, /Public Site/);
+  });
 });

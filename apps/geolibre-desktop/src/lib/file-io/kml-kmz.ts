@@ -6,7 +6,7 @@
  * KMZ pyramid from disk when a saved project is reopened.
  */
 
-import { hasPathTraversal } from "@geolibre/core";
+import { hasPathTraversal, isPrivateHostname } from "@geolibre/core";
 import type { Feature, FeatureCollection } from "geojson";
 import type { DuckDbVectorLoadOptions } from "../duckdb-vector-guard";
 import type { DuckDbVectorFile } from "../duckdb-vector-loader";
@@ -598,6 +598,10 @@ const MAX_MODEL_GLB_BYTES = 24 * 1024 * 1024;
 // so the source limit is more generous than the GLB output limit.
 const MAX_DAE_SOURCE_BYTES = 64 * 1024 * 1024;
 
+// Cap remote `<Model>` fetches per KML/KMZ document so a hostile file listing
+// hundreds of remote `.dae` URLs cannot issue unbounded outbound requests.
+export const MAX_REMOTE_KML_MODELS = 16;
+
 // The display name for a model layer. An unnamed `<Model>` falls back to a
 // path-derived name; when a file has several such models the 1-based `index`
 // disambiguates them so they are not all named identically. This resolves the
@@ -715,8 +719,20 @@ async function modelsFromKmz(
 
   const models: LoadedModel[] = [];
   const total = parsed.length;
+  let remoteFetches = 0;
+  let warnedRemoteCap = false;
   for (const [index, { model, baseDir }] of parsed.entries()) {
     if (isHttpUrl(model.href)) {
+      if (remoteFetches >= MAX_REMOTE_KML_MODELS) {
+        if (!warnedRemoteCap) {
+          warnedRemoteCap = true;
+          console.warn(
+            `Skipping remaining remote KML models: exceeded limit of ${MAX_REMOTE_KML_MODELS} remote models per document.`,
+          );
+        }
+        continue;
+      }
+      remoteFetches += 1;
       const converted = await fetchDaeAsGlbDataUrl(model.href);
       if (converted) models.push(kmlModelLayer(model, converted, path, index, total));
       continue;
@@ -770,6 +786,38 @@ async function modelsFromKmz(
   return models;
 }
 
+async function readResponseBytesWithinLimit(
+  response: Response,
+  limit: number,
+): Promise<Uint8Array | null> {
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return bytes.byteLength > limit ? null : bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 // Fetch an absolute-URL `.dae`, convert it to a GLB data URL. Textures resolve
 // against the mesh's URL directory (best effort; a CORS-blocked fetch is
 // skipped). Returns null on any failure.
@@ -779,17 +827,35 @@ async function fetchDaeAsGlbDataUrl(href: string): Promise<{
   verticalMinMeters: number;
   verticalMaxMeters: number;
 } | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(href.trim());
+  } catch {
+    console.warn(`Skipping a KML model: invalid URL "${href}".`);
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    console.warn(`Skipping a KML model: unsupported scheme "${parsed.protocol}".`);
+    return null;
+  }
+  if (isPrivateHostname(parsed.hostname)) {
+    console.warn(`Skipping a KML model: refusing to fetch private/loopback host "${parsed.hostname}".`);
+    return null;
+  }
   try {
     // Bound the fetch so an unresponsive host can't hang the whole KML/KMZ load
     // (models are resolved sequentially), mirroring the texture-load timeout.
-    const response = await fetch(href, { signal: AbortSignal.timeout(15000) });
+    const response = await fetch(parsed.href, {
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(15000),
+    });
     if (!response.ok) {
       console.warn(`Skipping a KML model: fetching "${href}" returned ${response.status}.`);
       return null;
     }
-    // Best-effort size guard before buffering the whole body (mirrors the
-    // Content-Length pre-check in `openRecentProjectFile`). A chunked response
-    // with no Content-Length still falls through to the post-read check below.
+    // Best-effort size guard before streaming the body. A chunked response with
+    // no Content-Length is still bounded by the streaming byte cap below.
     const contentLength = response.headers.get("content-length");
     if (contentLength !== null && Number(contentLength) > MAX_DAE_SOURCE_BYTES) {
       console.warn(
@@ -799,19 +865,17 @@ async function fetchDaeAsGlbDataUrl(href: string): Promise<{
       );
       return null;
     }
-    const daeText = await response.text();
-    // Measure real byte size (not UTF-16 code units) so the cap matches the
-    // archive path's `Uint8Array.length` check.
-    const daeBytes = new Blob([daeText]).size;
-    if (daeBytes > MAX_DAE_SOURCE_BYTES) {
+    const bytes = await readResponseBytesWithinLimit(response, MAX_DAE_SOURCE_BYTES);
+    if (!bytes) {
       console.warn(
-        `Skipping a KML model: "${href}" is ${Math.round(
-          daeBytes / (1024 * 1024),
-        )} MB, over the ${Math.round(MAX_DAE_SOURCE_BYTES / (1024 * 1024))} MB limit.`,
+        `Skipping a KML model: "${href}" exceeded the ${Math.round(
+          MAX_DAE_SOURCE_BYTES / (1024 * 1024),
+        )} MB limit.`,
       );
       return null;
     }
-    const basePath = href.slice(0, href.lastIndexOf("/") + 1);
+    const daeText = new TextDecoder("utf-8").decode(bytes);
+    const basePath = parsed.href.slice(0, parsed.href.lastIndexOf("/") + 1);
     return await daeToGlbDataUrl(daeText, href, undefined, basePath);
   } catch (error) {
     console.warn(`Skipping a KML model: could not fetch "${href}".`, error);
@@ -827,6 +891,8 @@ export async function modelsFromKml(text: string, path: string): Promise<LoadedM
   if (!/<(?:\w+:)?model[\s/>]/i.test(text)) return [];
   const parsed = parseKmlModels(text);
   const models: LoadedModel[] = [];
+  let remoteFetches = 0;
+  let warnedRemoteCap = false;
   for (const [index, model] of parsed.entries()) {
     if (!isHttpUrl(model.href)) {
       console.warn(
@@ -834,6 +900,16 @@ export async function modelsFromKml(text: string, path: string): Promise<LoadedM
       );
       continue;
     }
+    if (remoteFetches >= MAX_REMOTE_KML_MODELS) {
+      if (!warnedRemoteCap) {
+        warnedRemoteCap = true;
+        console.warn(
+          `Skipping remaining remote KML models: exceeded limit of ${MAX_REMOTE_KML_MODELS} remote models per document.`,
+        );
+      }
+      continue;
+    }
+    remoteFetches += 1;
     const converted = await fetchDaeAsGlbDataUrl(model.href);
     if (converted) models.push(kmlModelLayer(model, converted, path, index, parsed.length));
   }

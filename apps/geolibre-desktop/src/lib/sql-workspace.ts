@@ -23,11 +23,18 @@ import {
   prepareGeoJsonForStRead,
 } from "./duckdb-geometry";
 import { collectQueryDataSources } from "./sql-data-sources";
-import { maskSqlLiterals, resolveCloudUrls, statementHasExternalSource } from "./sql-cloud-urls";
+import {
+  extractExternalSourceUrls,
+  maskSqlLiterals,
+  resolveCloudUrls,
+  rewriteCloudUrls,
+  statementHasExternalSource,
+} from "./sql-cloud-urls";
 
 // Moved to sql-cloud-urls.ts (no DuckDB import, so node tests can load them);
 // re-exported so existing call sites keep one import path.
 export {
+  extractExternalSourceUrls,
   maskSqlLiterals,
   resolveCloudUrls,
   rewriteCloudUrls,
@@ -567,6 +574,13 @@ export interface RunSqlQueryOptions {
    */
   allowExternalAccess?: boolean;
   /**
+   * When false (AI assistant `run_sql`), rewrite `s3://`, `gs://`, and `az://`
+   * to unsigned public HTTPS URLs instead of minting SigV4 presigned URLs for
+   * configured private S3 buckets. Defaults to `true` for manual SQL Workspace
+   * queries.
+   */
+  allowCredentialedCloudUrls?: boolean;
+  /**
    * Optional validator invoked on every remote URL referenced by the SQL
    * statement (used by the AI assistant `run_sql` tool to enforce public-HTTP
    * SSRF checks).
@@ -593,18 +607,27 @@ export async function runSqlQuery(
     );
   }
   const allowExternalAccess = options?.allowExternalAccess ?? true;
+  const allowCredentialedCloudUrls = options?.allowCredentialedCloudUrls ?? true;
   let rewritten = cleaned;
   let hasRemoteReader = false;
   if (allowExternalAccess) {
-    // Translate cloud object-store URLs (s3://, gs://, az://) to their public
-    // HTTPS equivalents so they flow through the HTTP range reader pipeline.
-    const withCloudUrls = await resolveCloudUrls(cleaned);
+    // Translate cloud object-store URLs (s3://, gs://, az://) to HTTPS so they
+    // flow through the HTTP range reader pipeline. Only manual SQL Workspace
+    // queries mint SigV4 presigned URLs for configured private S3 buckets.
+    const withCloudUrls = allowCredentialedCloudUrls
+      ? await resolveCloudUrls(cleaned)
+      : rewriteCloudUrls(cleaned);
     if (signal?.aborted) {
       throw new DOMException("Query aborted", "AbortError");
     }
     // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
     // convenient `SELECT * FROM https://…/x.parquet` form runs.
     rewritten = rewriteBareSources(withCloudUrls);
+    if (options?.validateRemoteUrl) {
+      for (const remoteUrl of extractExternalSourceUrls(rewritten)) {
+        options.validateRemoteUrl(remoteUrl);
+      }
+    }
 
     // Only a query that actually reads a remote source can hit the poisoned-
     // instance path, so gate the recovery on a real remote reader call (not an

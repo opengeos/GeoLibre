@@ -8,6 +8,7 @@
  */
 
 import {
+  excludeHiddenFieldsFromProject,
   redactProjectCredentials,
   type AppParameter,
   type DashboardWidget,
@@ -61,7 +62,7 @@ export function buildPublishedAppSpec(
   options: BuildPublishedAppOptions = {},
 ): PublishedAppSpec {
   const sanitizedProject: GeoLibreProject = {
-    ...redactProjectCredentials(project).project,
+    ...redactProjectCredentials(excludeHiddenFieldsFromProject(project)).project,
   };
   // Strip local-only review comments and plugin configurations before publishing.
   delete sanitizedProject.comments;
