@@ -883,15 +883,26 @@ export function unsavedPluginChoices(appApi: ReturnType<typeof createAppAPI>): s
  * the restore moved the controls.
  *
  * @param appApi - The app API the plugins were restored with.
+ * @param choices - What {@link unsavedPluginChoices} gave before the restore.
+ * @param loading - Those of them that were switched on and still loading.
  */
-export function savePluginChoicesAfterRestore(appApi: ReturnType<typeof createAppAPI>): void {
+export function savePluginChoicesAfterRestore(
+  appApi: ReturnType<typeof createAppAPI>,
+  choices: readonly string[],
+  loading: readonly string[],
+): void {
   const { projectLoadCount, setProjectPlugins } = useAppStore.getState();
   restoredProject = projectLoadCount;
   const waiting = [...heldChoices.values(), ...heldPositions.values()].some(
     ({ project }) => project === projectLoadCount,
   );
+  const renderer = appApi.getMapRenderer?.() ?? "maplibre";
+  const unplaced: Record<string, GeoLibreMapControlPosition> = {};
   for (const [id, { project, position }] of heldPositions) {
     if (project !== projectLoadCount) continue;
+    // Kept for a renderer that has this control.
+    const plugin = manager.list().find((item) => item.id === id);
+    if (!isPluginEngineSupported(plugin, renderer)) unplaced[id] = position;
     try {
       manager.setMapControlPosition(id, appApi, position);
     } catch (error) {
@@ -910,7 +921,62 @@ export function savePluginChoicesAfterRestore(appApi: ReturnType<typeof createAp
     // A binding opened it, and the map was replaced while its code was loading.
     openTimeSliderForBinding(appApi);
   }
-  if (waiting) setProjectPlugins(projectPluginStateSnapshot());
+  if (waiting) {
+    const state = projectPluginStateSnapshot();
+    setProjectPlugins({
+      ...state,
+      mapControlPositions: { ...state.mapControlPositions, ...unplaced },
+    });
+  }
+  // A replaced map takes down every plugin, also one that was already loading
+  // for the new map.
+  for (const id of loading) {
+    if (!manager.isActive(id)) switchOnAgain(id, appApi);
+  }
+  // The project can list Layer Swipe and have a split view. A swipe the user
+  // just chose closes the split view instead.
+  if (!choices.includes(SWIPE_PLUGIN_ID)) closeSwipeInSplitView(appApi);
+}
+
+/** Switches on a plugin that the restore dropped while it was loading, and saves it. */
+function switchOnAgain(id: string, appApi: ReturnType<typeof createAppAPI>): void {
+  const { projectLoadCount } = useAppStore.getState();
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  const activate = async () => {
+    const activation = manager.activate(id, appApi);
+    void trackPendingChoice(id, appApi);
+    return activation;
+  };
+  void activate()
+    .then((activated) => {
+      if (!activated || useAppStore.getState().projectLoadCount !== projectLoadCount) return;
+      if (id === SWIPE_PLUGIN_ID) collapseGridForSwipe();
+      savePluginChoice(id, before, getControlMap(appApi));
+    })
+    .catch((error: unknown) => reportPluginError(id, "activate", error));
+}
+
+/** Makes a split view one map again, since Layer Swipe was switched on. */
+function collapseGridForSwipe(): void {
+  const { mapLayout, setMapGrid } = useAppStore.getState();
+  if (mapLayout.rows * mapLayout.cols > 1) setMapGrid(1, 1);
+}
+
+/** Switches off Layer Swipe if the map is split, and saves that. */
+function closeSwipeInSplitView(appApi: ReturnType<typeof createAppAPI>): void {
+  const { rows, cols } = useAppStore.getState().mapLayout;
+  if (rows * cols <= 1 || !manager.isActive(SWIPE_PLUGIN_ID)) return;
+  // Deactivate via the manager and persist, mirroring usePluginRegistry's
+  // toggle so the project records swipe as off and a stray throw from the
+  // imperative control can't escape React.
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  try {
+    manager.toggle(SWIPE_PLUGIN_ID, appApi);
+  } catch (error) {
+    reportPluginError(SWIPE_PLUGIN_ID, "toggle", error);
+    return;
+  }
+  persistProjectPluginState(before);
 }
 
 export function usePluginRegistry() {
@@ -934,13 +1000,10 @@ export function usePluginRegistry() {
       // stacking the swipe slider over a multi-pane grid fragments the
       // workspace (#844). The reverse direction (entering split view turns
       // swipe off) is handled by useSwipeSplitViewExclusivity.
-      const collapseGridForSwipe = id === SWIPE_PLUGIN_ID && !manager.isActive(id);
+      const turnsSwipeOn = id === SWIPE_PLUGIN_ID && !manager.isActive(id);
       let map: unknown = null;
       const persistSettledToggle = () => {
-        if (collapseGridForSwipe && manager.isActive(id)) {
-          const { mapLayout, setMapGrid } = useAppStore.getState();
-          if (mapLayout.rows * mapLayout.cols > 1) setMapGrid(1, 1);
-        }
+        if (turnsSwipeOn && manager.isActive(id)) collapseGridForSwipe();
         savePluginChoice(id, before, map ?? getControlMap(appApi));
       };
       // Plugin controls are imperative MapLibre code, so a throw here escapes
@@ -1183,18 +1246,7 @@ export function useSwipeSplitViewExclusivity(mapControllerRef: RefObject<MapEngi
   const paneCount = useAppStore((state) => state.mapLayout.rows * state.mapLayout.cols);
 
   useEffect(() => {
-    if (paneCount <= 1 || !manager.isActive(SWIPE_PLUGIN_ID)) return;
-    // Deactivate via the manager and persist, mirroring usePluginRegistry's
-    // toggle so the project records swipe as off and a stray throw from the
-    // imperative control can't escape React.
-    const before = JSON.stringify(projectPluginStateSnapshot());
-    try {
-      manager.toggle(SWIPE_PLUGIN_ID, createAppAPI(mapControllerRef));
-    } catch (error) {
-      reportPluginError(SWIPE_PLUGIN_ID, "toggle", error);
-      return;
-    }
-    persistProjectPluginState(before);
+    if (paneCount > 1) closeSwipeInSplitView(createAppAPI(mapControllerRef));
   }, [paneCount, mapControllerRef]);
 }
 

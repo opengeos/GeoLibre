@@ -323,6 +323,99 @@ describe("plugin state before the open project's plugins are restored", () => {
     });
   }
 
+  it("keeps a plugin that was already loading for the map that replaced the first", async () => {
+    const plugins = renderPlugins();
+    open(listing());
+    plugins.toggle(A);
+    plugins.replaceMap();
+    let arrive!: () => void;
+    const code = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    manager.unregister(B, app);
+    manager.register({
+      id: B,
+      name: B,
+      version: "1.0.0",
+      engines: ["maplibre", "mapbox"],
+      activate: () => code.then(() => true),
+      deactivate: () => undefined,
+    });
+    plugins.toggle(B);
+    plugins.restoreOnNewMap();
+    await act(async () => {
+      arrive();
+      await settle();
+    });
+    assert.equal(manager.isActive(B), true);
+    assert.deepEqual(saved()?.toSorted(), [A, B]);
+  });
+
+  it("keeps a control position for a renderer that has the control", () => {
+    const plugins = renderPlugins();
+    let position: GeoLibreMapControlPosition = "top-right";
+    manager.unregister(B, app);
+    manager.register({
+      id: B,
+      name: B,
+      version: "1.0.0",
+      engines: ["mapbox"],
+      activate: () => undefined,
+      deactivate: () => undefined,
+      getMapControlPosition: () => position,
+      setMapControlPosition: (_app, next) => {
+        position = next;
+      },
+    });
+    open({ ...listing(A), mapControlPositions: { [B]: "top-left" } });
+    plugins.move(B, "bottom-left");
+    mapControllerRef.current = {
+      ...engineWith({}),
+      kind: "arcgis",
+      capabilities: rendererCapabilities("arcgis"),
+    } as MapEngine;
+    plugins.restore();
+    assert.equal(useAppStore.getState().projectPlugins?.mapControlPositions[B], "bottom-left");
+  });
+
+  it("closes Layer Swipe of a project that also has a split view", () => {
+    register(SWIPE_PLUGIN_ID);
+    const plugins = renderPlugins();
+    open(listing(B, SWIPE_PLUGIN_ID));
+    act(() => useAppStore.getState().setMapGrid(1, 2));
+    plugins.restore();
+    assert.equal(manager.isActive(SWIPE_PLUGIN_ID), false);
+    assert.deepEqual(saved(), [B]);
+  });
+
+  it("keeps a Layer Swipe chosen before the restore, and closes the split view", async () => {
+    let arrive!: () => void;
+    const code = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    manager.unregister(SWIPE_PLUGIN_ID, app);
+    manager.register({
+      id: SWIPE_PLUGIN_ID,
+      name: "Layer Swipe",
+      version: "1.0.0",
+      engines: ["maplibre", "mapbox"],
+      activate: () => code.then(() => true),
+      deactivate: () => undefined,
+    });
+    const plugins = renderPlugins();
+    open(listing(B));
+    act(() => useAppStore.getState().setMapGrid(1, 2));
+    plugins.toggle(SWIPE_PLUGIN_ID);
+    plugins.restore();
+    await act(async () => {
+      arrive();
+      await settle();
+    });
+    assert.equal(manager.isActive(SWIPE_PLUGIN_ID), true);
+    assert.equal(useAppStore.getState().mapLayout.cols, 1);
+    assert.deepEqual(saved()?.toSorted(), [B, SWIPE_PLUGIN_ID].toSorted());
+  });
+
   it("does not remount a plugin whose map is still there", () => {
     const counts = register(A);
     const plugins = renderPlugins();

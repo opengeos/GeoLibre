@@ -189,12 +189,14 @@ export function usePluginStateRestore({
     const sameEngine = restoredPluginEngine.current === engine;
     // A basemap change reports the same map ready again: not a project load.
     const styleReloaded = sameEngine && restoredPluginGeneration.current === projectGeneration;
+    const choices = unsavedPluginChoices(appAPI);
+    const loading = choices.filter((id) => pluginManager.pendingActivation(id));
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       // Before the first restore, only a plugin the user chose can be on a map.
       mapReplaced:
         restoredPluginEngine.current !== null ? !sameEngine : heldChoicesLostTheirMap(appAPI),
       styleReloaded,
-      keepChoices: unsavedPluginChoices(appAPI),
+      keepChoices: choices,
     });
     // MapController.init mounts the on-map layer control by default, so hide it
     // explicitly when policy disables the layer-control built-in plugin.
@@ -260,7 +262,7 @@ export function usePluginStateRestore({
         });
     }
     // Not before the reset above, or it would save the previous project's look.
-    savePluginChoicesAfterRestore(appAPI);
+    savePluginChoicesAfterRestore(appAPI, choices, loading);
     // The sun simulation reads/writes native map layers, so it must re-bind to
     // the (possibly new) map instance after a map re-init or basemap change.
     // Reattach only — it must NOT derive open/closed state here, which would
