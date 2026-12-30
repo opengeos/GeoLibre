@@ -14,6 +14,7 @@ import {
   getGeoArrowFeature,
   graduatedStops,
   isColumnValueValid,
+  categorizedStopSpellings,
   normalizeCategorizedStops,
   styleValue,
   type GeoArrowBatch,
@@ -1532,9 +1533,8 @@ export function buildGeoArrowDeckOptionsFromLayer(
     const stops = normalizeCategorizedStops(style.vectorStyleStops);
     if (stops.length > 0) {
       const colors: Record<string, string> = Object.create(null) as Record<string, string>;
-      for (const { value, color, aliases } of stops) {
-        colors[String(value)] = color;
-        for (const alias of aliases ?? []) colors[alias] = color;
+      for (const stop of stops) {
+        for (const spelling of categorizedStopSpellings(stop)) colors[spelling] = stop.color;
       }
       categorized = { field: style.vectorStyleProperty.trim(), colors };
     }

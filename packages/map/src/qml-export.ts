@@ -1,6 +1,8 @@
 import {
   DEFAULT_LAYER_STYLE,
+  categorizedStopSpellings,
   isHexColor,
+  normalizeCategorizedStops,
   parseJsonExpression,
   STROKE_DASH_PRESETS,
   strokeBlurValue,
@@ -64,11 +66,16 @@ type SymbolGeometry = "fill" | "line" | "marker";
 
 /** Escape a value for XML text/attribute content. */
 function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return (
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      // XML readers may trim or normalize edge whitespace, which a category's
+      // " A" spelling needs; character references survive.
+      .replace(/^\s+|\s+$/g, (space) => Array.from(space, (c) => `&#${c.codePointAt(0)};`).join(""))
+  );
 }
 
 /** Render a number without scientific notation or trailing zeros (never `-0`). */
@@ -423,7 +430,7 @@ function singleRenderer(
   return `<renderer-v2 type="singleSymbol" forceraster="0" symbollevels="0" enableorderby="0"><symbols>${symbol}</symbols></renderer-v2>`;
 }
 
-/** The categorized renderer (one category + symbol per stop, plus a default). */
+/** The categorized renderer (one category per spelling, one symbol per stop, plus a default). */
 function categorizedRenderer(
   geometry: SymbolGeometry,
   style: LayerStyle,
@@ -436,17 +443,17 @@ function categorizedRenderer(
   const categories: string[] = [];
   const symbols: string[] = [];
   let index = 0;
-  let dropped = false;
-  for (const stop of stops) {
-    if (String(stop.value).trim().length === 0 || !isHexColor(stop.color)) {
-      dropped = true;
-      continue;
-    }
-    const value = xmlEscape(String(stop.value));
+  const dropped = stops.some(
+    (stop) => String(stop.value).trim().length === 0 || !isHexColor(stop.color),
+  );
+  for (const stop of normalizeCategorizedStops(stops)) {
     const label = xmlEscape(stop.label || String(stop.value));
-    categories.push(
-      `<category value="${value}" symbol="${index}" label="${label}" render="true"/>`,
-    );
+    // QGIS compares strings exactly, so each raw spelling gets its own category.
+    for (const spelling of categorizedStopSpellings(stop)) {
+      categories.push(
+        `<category value="${xmlEscape(spelling)}" symbol="${index}" label="${label}" render="true"/>`,
+      );
+    }
     symbols.push(symbolXml(geometry, String(index), stop.color, paint, opacity, warnings));
     index += 1;
   }

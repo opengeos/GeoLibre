@@ -1,7 +1,9 @@
 import {
   DEFAULT_LAYER_STYLE,
+  categorizedStopSpellings,
   effectiveVectorRules,
   isHexColor,
+  normalizeCategorizedStops,
   parseJsonExpression,
   strokeBlurValue,
   strokeDashValue,
@@ -64,11 +66,16 @@ export interface SldExportOptions {
 
 /** Escape a value for XML text/attribute content. */
 function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return (
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      // XML readers may trim or normalize edge whitespace, which a category's
+      // " A" spelling needs; character references survive.
+      .replace(/^\s+|\s+$/g, (space) => Array.from(space, (c) => `&#${c.codePointAt(0)};`).join(""))
+  );
 }
 
 /** Render a number without scientific notation and without trailing zeros. */
@@ -486,7 +493,7 @@ function getLiteral(node: unknown): string | number | boolean | null {
   return null;
 }
 
-/** Build the categorized renderer's rules (one per stop + an else rule). */
+/** Build the categorized renderer's rules (one per spelling + an else rule). */
 function categorizedRules(
   style: LayerStyle,
   opacity: number,
@@ -498,21 +505,23 @@ function categorizedRules(
 ): string {
   const base = basePaint(style, opacity);
   const rules: string[] = [];
-  // Skip stops with a blank value or an invalid color, matching how
-  // vectorColorExpression filters them out of the live `match` expression, so
-  // the exported SLD renders the same categories the map does.
-  for (const stop of stops) {
-    if (String(stop.value).trim().length === 0 || !isHexColor(stop.color)) continue;
+  // The stops vectorColorExpression builds the live `match` from, so the
+  // exported SLD renders the same categories the map does. SLD compares
+  // strings exactly too, so each raw spelling gets its own rule.
+  for (const stop of normalizeCategorizedStops(stops)) {
     const paint = { ...base, fillColor: stop.color };
-    rules.push(
-      rule(
-        `${property} = ${stop.value}`,
-        stop.label || String(stop.value),
-        comparisonFilter("PropertyIsEqualTo", property, stop.value),
-        scale,
-        renderSymbolizers(style, paint, profile, warnings, stop.color),
-      ),
-    );
+    const symbolizers = renderSymbolizers(style, paint, profile, warnings, stop.color);
+    for (const spelling of categorizedStopSpellings(stop)) {
+      rules.push(
+        rule(
+          `${property} = ${spelling}`,
+          stop.label || String(stop.value),
+          comparisonFilter("PropertyIsEqualTo", property, spelling),
+          scale,
+          symbolizers,
+        ),
+      );
+    }
   }
   // The `match` fallback color becomes an ElseFilter rule so unmatched features
   // still draw (mirrors vectorColorExpression's trailing fallback). Its line

@@ -64,6 +64,35 @@ function approx(a: number, b: number): boolean {
 }
 
 describe("QML round-trip (style → QML → style)", () => {
+  it("keeps every raw spelling of a category as one stop", () => {
+    const input = style({
+      vectorStyleMode: "categorized",
+      vectorStyleProperty: "zone",
+      vectorStyleStops: [
+        { value: "A", color: "#ff0000", aliases: [" A", "A ", "\tA\u00a0"] },
+        { value: 1, color: "#00ff00", aliases: [" 1"] },
+        { value: "B", color: "#0000ff", label: "Bee", aliases: ["B "] },
+      ],
+    });
+    assert.deepEqual(roundTrip(input, "polygon").vectorStyleStops, input.vectorStyleStops);
+  });
+
+  it("exports the first valid color of saved categories that share a label", () => {
+    const out = roundTrip(
+      style({
+        vectorStyleMode: "categorized",
+        vectorStyleProperty: "zone",
+        vectorStyleStops: [
+          { value: "A", color: "invalid" },
+          { value: " A", color: "#ff0000" },
+          { value: "A", color: "#00ff00" },
+        ],
+      }),
+      "polygon",
+    );
+    assert.deepEqual(out.vectorStyleStops, [{ value: "A", color: "#ff0000", aliases: [" A"] }]);
+  });
+
   it("preserves a single-symbol polygon style", () => {
     const input = style({
       fillColor: "#e63946",

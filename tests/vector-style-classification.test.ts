@@ -99,6 +99,22 @@ describe("categorized vector colors", () => {
       assert.deepEqual(color(zone), Color.parse("#000000"), JSON.stringify(zone));
     }
   });
+
+  it("keeps a boolean category from a hand-written project", () => {
+    const style = {
+      ...DEFAULT_LAYER_STYLE,
+      vectorStyleMode: "categorized" as const,
+      vectorStyleProperty: "flag",
+      vectorStyleStops: [{ value: true as unknown as string, color: "#ff00ff" }],
+    };
+    assert.deepEqual(vectorColorExpression(style, "#000000"), [
+      "match",
+      ["to-string", ["get", "flag"]],
+      "true",
+      "#ff00ff",
+      "#000000",
+    ]);
+  });
 });
 
 describe("vector style classification", () => {

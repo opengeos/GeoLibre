@@ -6,6 +6,7 @@ import {
   type VectorRule,
   type VectorStyleStop,
   isStrokeDashPattern,
+  mergeCategorizedStops,
 } from "@geolibre/core";
 import { XMLParser } from "fast-xml-parser";
 import { QGIS_PEN_STYLE_DASH } from "./qml-export";
@@ -803,7 +804,7 @@ function classifyCategorized(
   if (stops.length === 0) return 0;
   patch.vectorStyleMode = "categorized";
   patch.vectorStyleProperty = property;
-  patch.vectorStyleStops = stops;
+  patch.vectorStyleStops = mergeCategorizedStops(stops);
   // The fallback drives the stroke for a line renderer, the fill otherwise.
   if (fallback) {
     if (isLine) patch.strokeColor = fallback;
@@ -1005,9 +1006,8 @@ function classifyRules(
 
 /** A category value, parsed to a number when written in canonical decimal form. */
 function literalValue(value: string): string | number {
-  const trimmed = value.trim();
-  if (/^[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)) {
-    const parsed = Number(trimmed);
+  if (/^[+-]?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(value)) {
+    const parsed = Number(value);
     if (Number.isFinite(parsed)) return parsed;
   }
   return value;

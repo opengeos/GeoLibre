@@ -2,6 +2,7 @@ import {
   DEFAULT_LAYER_STYLE,
   VECTOR_COLOR_RAMPS,
   mercatorMetersPerPixelAtZoom0,
+  mergeCategorizedStops,
   readSimpleStyleNumberLookup,
   isStrokeDashPattern,
   readsSimpleStyleProperties,
@@ -327,6 +328,7 @@ function parseMatch(array: unknown[], warnings: string[]): ParsedColor {
     }
     // A match arm's label may be an array of values sharing one output
     // (`["match", input, [v1, v2], color, ...]`); expand each into its own stop.
+    // Spellings of one category, which the exporter writes this way, merge back below.
     const values = Array.isArray(rawValue) ? rawValue : [rawValue];
     for (const raw of values) {
       stops.push({
@@ -338,7 +340,12 @@ function parseMatch(array: unknown[], warnings: string[]): ParsedColor {
   if (droppedArm) {
     warnings.push("Some categorized categories used a non-flat color and were skipped.");
   }
-  return { mode: "categorized", property, stops, color: fallback };
+  return {
+    mode: "categorized",
+    property,
+    stops: mergeCategorizedStops(stops),
+    color: fallback,
+  };
 }
 
 /**

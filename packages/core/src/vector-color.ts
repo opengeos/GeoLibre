@@ -464,21 +464,23 @@ export function categorizedValueLabel(value: unknown): string | null {
 }
 
 /**
- * One stop per label, with the first valid color and every raw spelling from
- * the stops. Saved styles may contain separate rows for these spellings.
+ * One stop per label, with the first color and every raw spelling from the
+ * stops. Imported and saved styles may hold a separate row per spelling.
  */
-export function normalizeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+export function mergeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
   const categories = new Map<string, { stop: VectorStyleStop; aliases: Set<string> }>();
   for (const stop of stops) {
-    const label = categorizedValueLabel(stop.value);
-    if (label === null || !isHexColor(stop.color)) continue;
+    // Not categorizedValueLabel: a hand-written project may hold a boolean
+    // category, which the `to-string` input matches by its text.
+    const label = String(stop.value).trim();
+    if (!label) continue;
 
     let category = categories.get(label);
     if (!category) {
       category = {
         stop: {
           value: typeof stop.value === "number" ? stop.value : label,
-          color: stop.color.trim(),
+          color: stop.color,
           ...(stop.label !== undefined ? { label: stop.label } : {}),
         },
         aliases: new Set(),
@@ -500,6 +502,20 @@ export function normalizeCategorizedStops(stops: readonly VectorStyleStop[]): Ve
   return Array.from(categories.values(), ({ stop, aliases }) =>
     aliases.size > 0 ? { ...stop, aliases: [...aliases] } : stop,
   );
+}
+
+/** {@link mergeCategorizedStops} over the stops the renderer can paint (`#rrggbb` colors). */
+export function normalizeCategorizedStops(stops: readonly VectorStyleStop[]): VectorStyleStop[] {
+  return mergeCategorizedStops(
+    stops
+      .filter((stop) => isHexColor(stop.color))
+      .map((stop) => ({ ...stop, color: stop.color.trim() })),
+  );
+}
+
+/** Every raw value a normalized categorized stop matches, its own label first. */
+export function categorizedStopSpellings(stop: VectorStyleStop): string[] {
+  return [String(stop.value), ...(stop.aliases ?? [])];
 }
 
 /**
@@ -544,9 +560,9 @@ export function vectorColorExpression(style: LayerStyle, fallbackColor: string):
       ["to-string", ["get", property]],
       // MapLibre compares strings exactly. Match the known raw spellings
       // together so they share one color without repeating a match label.
-      ...stops.flatMap(({ value, color, aliases }) => [
-        aliases ? [String(value), ...aliases] : String(value),
-        color,
+      ...stops.flatMap((stop) => [
+        stop.aliases ? categorizedStopSpellings(stop) : String(stop.value),
+        stop.color,
       ]),
       fallbackColor,
     ];
