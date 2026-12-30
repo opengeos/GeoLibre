@@ -323,18 +323,24 @@ describe("a layer of a multi-layer file", () => {
     );
   });
 
-  it("does not reload a renamed placemark from the other of its name", async () => {
-    const path = "/data/counted.kml";
-    files[path] = kml(folder("Trip", placemark("Photo", 1) + placemark("Photo", 2)));
-    await importFile(path);
-    const first = layers().find((_, index) => contents()[index][1]?.[0] === 1);
-    assert.ok(first);
-    files[path] = kml(folder("Trip", placemark("Photo", 2)));
-    await assert.rejects(
-      reloadLocalFileLayer({ ...first, name: "Morning" }, i18next.t),
-      /Could not match "Morning"/,
-    );
-  });
+  for (const [kind, time] of [
+    ["no time", ""],
+    ["the same time", "<TimeStamp><when>2025-01-01</when></TimeStamp>"],
+  ]) {
+    it(`does not reload a renamed placemark from one of its name with ${kind}`, async () => {
+      const path = "/data/counted.kml";
+      const photo = (x: number) => placemark("Photo", x).replace("<Point>", `${time}<Point>`);
+      files[path] = kml(folder("Trip", photo(1) + photo(2)));
+      await importFile(path);
+      const first = layers().find((_, index) => contents()[index][1]?.[0] === 1);
+      assert.ok(first);
+      files[path] = kml(folder("Trip", photo(2)));
+      await assert.rejects(
+        reloadLocalFileLayer({ ...first, name: "Morning" }, i18next.t),
+        /Could not match "Morning"/,
+      );
+    });
+  }
 
   it("reloads a file imported as one layer whatever that holds now", async () => {
     const path = "/data/single.gpx";
