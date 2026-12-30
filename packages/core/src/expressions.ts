@@ -148,7 +148,8 @@ export const EXPRESSION_FUNCTION_CATEGORIES: ExpressionFunctionCategory[] = [
  * Shared by {@link parseJsonExpression} (vector-color) and the builder.
  */
 export function removeTrailingJsonCommas(value: string): string {
-  let result = "";
+  let chunks: string[] | null = null;
+  let chunkStart = 0;
   let inString = false;
   let escaped = false;
 
@@ -156,7 +157,6 @@ export function removeTrailingJsonCommas(value: string): string {
     const char = value[index];
 
     if (inString) {
-      result += char;
       if (escaped) {
         escaped = false;
       } else if (char === "\\") {
@@ -169,19 +169,31 @@ export function removeTrailingJsonCommas(value: string): string {
 
     if (char === '"') {
       inString = true;
-      result += char;
       continue;
     }
 
     if (char === ",") {
-      const nextSignificant = value.slice(index + 1).match(/\S/)?.[0];
-      if (nextSignificant === "]" || nextSignificant === "}") continue;
+      let next = index + 1;
+      while (next < value.length) {
+        const code = value.charCodeAt(next);
+        if (code === 32 || (code >= 9 && code <= 13) || (code > 127 && /\s/.test(value[next]))) {
+          next += 1;
+        } else {
+          break;
+        }
+      }
+      const nextSignificant = next < value.length ? value[next] : undefined;
+      if (nextSignificant === "]" || nextSignificant === "}") {
+        if (chunks === null) chunks = [];
+        chunks.push(value.slice(chunkStart, index));
+        chunkStart = index + 1;
+      }
     }
-
-    result += char;
   }
 
-  return result;
+  if (chunks === null) return value;
+  chunks.push(value.slice(chunkStart));
+  return chunks.join("");
 }
 
 /** Result types the builder can require of a whole expression. */

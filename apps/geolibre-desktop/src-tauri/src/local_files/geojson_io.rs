@@ -153,6 +153,216 @@ pub(super) fn is_allowed_geojson_write_path(path: &str) -> bool {
     (lower.ends_with(".geojson") || lower.ends_with(".json")) && !lower.ends_with(".geolibre.json")
 }
 
+struct ExactStr<'a>(&'a str);
+
+impl<'de> serde::de::DeserializeSeed<'de> for ExactStr<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct ExactStrVisitor<'a>(&'a str);
+
+        impl<'de> serde::de::Visitor<'de> for ExactStrVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "the string \"{}\"", self.0)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<(), E> {
+                if value == self.0 {
+                    Ok(())
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_str(ExactStrVisitor(self.0))
+    }
+}
+
+enum FeatureField {
+    Type,
+    Ignore,
+}
+
+impl<'de> serde::Deserialize<'de> for FeatureField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FeatureField;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Feature object key")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(if value == "type" {
+                    FeatureField::Type
+                } else {
+                    FeatureField::Ignore
+                })
+            }
+        }
+
+        deserializer.deserialize_identifier(Visitor)
+    }
+}
+
+struct GeoJsonFeatureCheck;
+
+impl<'de> serde::Deserialize<'de> for GeoJsonFeatureCheck {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FeatureVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FeatureVisitor {
+            type Value = GeoJsonFeatureCheck;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a GeoJSON Feature object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut seen_type = false;
+                while let Some(key) = map.next_key::<FeatureField>()? {
+                    match key {
+                        FeatureField::Type => {
+                            if seen_type {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            map.next_value_seed(ExactStr("Feature"))?;
+                            seen_type = true;
+                        }
+                        FeatureField::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if !seen_type {
+                    return Err(serde::de::Error::missing_field("type"));
+                }
+                Ok(GeoJsonFeatureCheck)
+            }
+        }
+
+        deserializer.deserialize_map(FeatureVisitor)
+    }
+}
+
+struct GeoJsonFeaturesArrayCheck;
+
+impl<'de> serde::Deserialize<'de> for GeoJsonFeaturesArrayCheck {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FeaturesVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FeaturesVisitor {
+            type Value = GeoJsonFeaturesArrayCheck;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an array of GeoJSON Feature objects")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<GeoJsonFeatureCheck>()?.is_some() {}
+                Ok(GeoJsonFeaturesArrayCheck)
+            }
+        }
+
+        deserializer.deserialize_seq(FeaturesVisitor)
+    }
+}
+
+enum FeatureCollectionField {
+    Type,
+    Features,
+    Ignore,
+}
+
+impl<'de> serde::Deserialize<'de> for FeatureCollectionField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FeatureCollectionField;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a FeatureCollection object key")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(match value {
+                    "type" => FeatureCollectionField::Type,
+                    "features" => FeatureCollectionField::Features,
+                    _ => FeatureCollectionField::Ignore,
+                })
+            }
+        }
+
+        deserializer.deserialize_identifier(Visitor)
+    }
+}
+
+struct GeoJsonFeatureCollectionCheck;
+
+impl<'de> serde::Deserialize<'de> for GeoJsonFeatureCollectionCheck {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MapVisitor {
+            type Value = GeoJsonFeatureCollectionCheck;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a GeoJSON FeatureCollection object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut seen_type = false;
+                let mut seen_features = false;
+                while let Some(key) = map.next_key::<FeatureCollectionField>()? {
+                    match key {
+                        FeatureCollectionField::Type => {
+                            if seen_type {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            map.next_value_seed(ExactStr("FeatureCollection"))?;
+                            seen_type = true;
+                        }
+                        FeatureCollectionField::Features => {
+                            if seen_features {
+                                return Err(serde::de::Error::duplicate_field("features"));
+                            }
+                            let _ = map.next_value::<GeoJsonFeaturesArrayCheck>()?;
+                            seen_features = true;
+                        }
+                        FeatureCollectionField::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if !seen_type {
+                    return Err(serde::de::Error::missing_field("type"));
+                }
+                if !seen_features {
+                    return Err(serde::de::Error::missing_field("features"));
+                }
+                Ok(GeoJsonFeatureCollectionCheck)
+            }
+        }
+
+        deserializer.deserialize_map(MapVisitor)
+    }
+}
+
 /// Whether `bytes` parse as a JSON object whose `type` is `FeatureCollection`
 /// and whose `features` is an array of `Feature` objects (a leading UTF-8
 /// byte-order mark is allowed).
@@ -160,19 +370,7 @@ pub(super) fn is_geojson_feature_collection(bytes: &[u8]) -> bool {
     let bytes = bytes
         .strip_prefix(b"\xEF\xBB\xBF".as_slice())
         .unwrap_or(bytes);
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()
-        .is_some_and(|value| {
-            value.get("type").and_then(|t| t.as_str()) == Some("FeatureCollection")
-                && value
-                    .get("features")
-                    .and_then(|f| f.as_array())
-                    .is_some_and(|features| {
-                        features.iter().all(|feature| {
-                            feature.get("type").and_then(|t| t.as_str()) == Some("Feature")
-                        })
-                    })
-        })
+    serde_json::from_slice::<GeoJsonFeatureCollectionCheck>(bytes).is_ok()
 }
 
 /// Overwrite an existing local GeoJSON file with edited contents, for Layer
@@ -415,4 +613,61 @@ pub(super) async fn lock_geojson_write_path(
         waiter.rx = None;
     }
     Ok((GeoJsonWriteQueueGuard { key }, pre_resolved))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_geojson_feature_collection;
+
+    #[test]
+    fn accepts_valid_feature_collections() {
+        assert!(is_geojson_feature_collection(
+            br#"{"type":"FeatureCollection","features":[]}"#
+        ));
+        assert!(is_geojson_feature_collection(
+            br#"{"features":[{"geometry":{"type":"Point","coordinates":[1,2]},"properties":{"nested":{"a":[1,2,3]}},"type":"Feature"}],"name":"reordered","bbox":[0,0,1,1],"type":"FeatureCollection"}"#
+        ));
+        // Leading UTF-8 BOM is allowed.
+        assert!(is_geojson_feature_collection(
+            "\u{feff}{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":null,\"properties\":{}}]}".as_bytes()
+        ));
+        // JSON-escaped keys and values still decode cleanly.
+        assert!(is_geojson_feature_collection(
+            br#"{"\u0074ype":"\u0046eatureCollection","features":[{"type":"\u0046eature","geometry":null,"properties":{}}]}"#
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_or_non_feature_collection_payloads() {
+        for payload in [
+            br#"{"type":"Feature","geometry":null,"properties":{}}"#.as_slice(),
+            br#"{"type":"Point","coordinates":[0,0]}"#.as_slice(),
+            br#"{"type":"Topology","objects":{},"arcs":[]}"#.as_slice(),
+            br#"{"type":"FeatureCollection"}"#.as_slice(),
+            br#"{"features":[]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":null}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":{}}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":"x"}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[null]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[{}]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[{"type":"Point"}]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[{"type":123}]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[{"type":"Feature"},{"type":"Other"}]}"#
+                .as_slice(),
+            br#"{"type":"Other","type":"FeatureCollection","features":[]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[],"features":[]}"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[{"type":"Feature","type":"Feature"}]}"#
+                .as_slice(),
+            br#"[]"#.as_slice(),
+            br#"null"#.as_slice(),
+            br#"not json"#.as_slice(),
+            br#"{"type":"FeatureCollection","features":[]} trailing"#.as_slice(),
+        ] {
+            assert!(
+                !is_geojson_feature_collection(payload),
+                "expected rejection for: {}",
+                String::from_utf8_lossy(payload)
+            );
+        }
+    }
 }
