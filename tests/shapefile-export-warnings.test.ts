@@ -104,6 +104,42 @@ describe("shapefileFieldWarnings", () => {
     ]);
   });
 
+  for (const [type, noun, coordinates] of [
+    [
+      "LineString",
+      "lines",
+      [
+        [0, 0],
+        [1, 1],
+      ],
+    ],
+    [
+      "Polygon",
+      "polygons",
+      [
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 0],
+        ],
+      ],
+    ],
+  ] as const) {
+    it(`says that a Shapefile of ${noun} cannot hold points`, () => {
+      const feature = (geometry: object) => ({ type: "Feature", geometry, properties: {} });
+      const point = feature({ type: "Point", coordinates: [0, 0] });
+      const own = feature({ type, coordinates });
+      const lost = (count: number) =>
+        shapefileFieldWarnings({
+          type: "FeatureCollection",
+          features: [own, own, own, ...Array(count).fill(point)],
+        } as Parameters<typeof shapefileFieldWarnings>[0]);
+      assert.match(lost(1)[0], new RegExp(`^1 feature will .* holds ${noun}, `));
+      assert.match(lost(2)[0], new RegExp(`^2 features will .* holds ${noun}, `));
+    });
+  }
+
   it("does not warn about null geometries in a single-family layer", () => {
     const warnings = shapefileFieldWarnings({
       type: "FeatureCollection",

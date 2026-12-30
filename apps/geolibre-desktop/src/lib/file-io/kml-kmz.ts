@@ -108,12 +108,6 @@ function kmlTimeFromProperty(value: unknown): KmlTimeBounds | null {
   };
 }
 
-/** The keys that {@link kmlSourceEntries} gives the untimed placemarks outside any Folder. */
-const KML_UNGROUPED_ENTRY = {
-  sourceEntry: 'kml:[""]',
-  sourceEntryAliases: ['kml:["",{"time":null}]#1'],
-};
-
 /**
  * Give each layer of a file a key that a reopened project can find
  * it by: its Folder path, and its name for a placemark. Where those repeat, its
@@ -195,7 +189,9 @@ export function splitKmlFolderLayers(
       feature.properties?.[KML_TIME_PROPERTY] != null,
   );
   if (!hasImportMetadata) {
-    return [{ data: collection, path, ...KML_UNGROUPED_ENTRY, onlyEntry: true }];
+    const bucket: KmlPlacemarkBucket = { entries: [], groupPath: [], time: null };
+    const sourceEntry = kmlSourceEntries([bucket], false).get(bucket);
+    return [{ data: collection, path, ...sourceEntry, onlyEntry: true }];
   }
 
   const entries: KmlPlacemarkEntry[] = collection.features.map(({ id, ...feature }, index) => {
