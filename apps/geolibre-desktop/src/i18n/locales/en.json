@@ -13217,7 +13217,7 @@
     "savedWithIssues_one": "Saved with {{count}} feature whose geometry is invalid. Fix it in the editor or run Check validity.",
     "savedWithIssues_other": "Saved with {{count}} features whose geometry is invalid. Fix them in the editor or run Check validity.",
     "featureIssue": "Feature {{id}}: {{issue}}",
-    "near": " near {{lng}}, {{lat}}",
+    "near": "near {{lng}}, {{lat}}",
     "more_one": "…and {{count}} more issue",
     "more_other": "…and {{count}} more issues",
     "issue": {

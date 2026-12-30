@@ -31,9 +31,11 @@ export function describeValidityIssue(
           lat: issue.location[1].toFixed(5),
         })
       : "";
+  const what = t(ISSUE_KEYS[issue.code]);
   return t("geometryValidity.featureIssue", {
     id: issue.featureKey,
-    issue: `${t(ISSUE_KEYS[issue.code])}${where}`,
+    // Joined here so neither catalog string has to carry a leading space.
+    issue: where ? `${what} ${where}` : what,
   });
 }
 
