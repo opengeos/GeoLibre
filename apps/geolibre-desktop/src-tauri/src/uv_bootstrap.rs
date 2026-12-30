@@ -228,6 +228,7 @@ pub fn install_from_archive(
 }
 
 fn download_archive(url: &str) -> Result<Vec<u8>, String> {
+    crate::network_policy::check_url_str(url)?;
     let builder = reqwest::blocking::Client::builder()
         .user_agent("GeoLibre Desktop uv-bootstrap")
         .connect_timeout(std::time::Duration::from_secs(30))

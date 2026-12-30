@@ -7,8 +7,10 @@
  */
 // Subpath import on purpose: the package index would put the whole map package
 // (MapCanvas, layer sync, COG, ArcGIS) on the boot path.
+import { invoke } from "@tauri-apps/api/core";
 import { setMapRequestFilter } from "@geolibre/map/request-policy";
 import { useDesktopSettingsStore } from "../hooks/useDesktopSettings";
+import { isTauri } from "./tauri-io";
 import { getDeploymentPolicy, subscribeDeploymentPolicy } from "./deployment-env";
 import { aiProviderPolicyFromDeployment, setAiProviderPolicySource } from "./ai-provider-policy";
 import {
@@ -16,6 +18,7 @@ import {
   getNetworkPolicy,
   isRequestAllowed,
   isStrictOffline,
+  nativeNetworkPolicyPayload,
   recordBlockedRequest,
   resolveNetworkPolicy,
   setNetworkPolicy,
@@ -33,6 +36,20 @@ export function syncNetworkPolicy(): NetworkPolicy {
   });
   setNetworkPolicy(policy);
   return policy;
+}
+
+/**
+ * Hand the resolved policy to the desktop process, whose own commands open
+ * sockets the webview's wrappers never see. A failure is logged, not fatal:
+ * the process starts from the machine-wide deployment file's policy.
+ */
+async function pushNetworkPolicyToNative(policy: NetworkPolicy): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke("set_network_policy", nativeNetworkPolicyPayload(policy));
+  } catch (error) {
+    console.warn("[network-policy] could not hand the policy to the desktop process", error);
+  }
 }
 
 /**
@@ -57,6 +74,7 @@ export function startNetworkPolicy(): () => void {
   const apply = () => {
     const policy = syncNetworkPolicy();
     if (typeof document !== "undefined") applyStrictOfflineCsp(document, policy);
+    void pushNetworkPolicyToNative(policy);
   };
   apply();
 

@@ -223,6 +223,7 @@ mod active {
 pub async fn check_desktop_update(
     app: tauri::AppHandle,
 ) -> Result<DesktopUpdateCheckResult, String> {
+    crate::network_policy::check_public_service("The desktop updater")?;
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
         feature = "desktop-updater",
@@ -250,6 +251,7 @@ pub async fn check_desktop_update(
 
 #[tauri::command]
 pub async fn install_desktop_update(app: tauri::AppHandle) -> Result<bool, String> {
+    crate::network_policy::check_public_service("The desktop updater")?;
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
         feature = "desktop-updater",

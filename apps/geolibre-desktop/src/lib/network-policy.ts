@@ -267,6 +267,19 @@ export function getNetworkPolicy(): NetworkPolicy {
   return currentPolicy;
 }
 
+/**
+ * The arguments of the desktop's `set_network_policy` command: the resolved
+ * mode and the origins still reachable, so the Rust side (PostGIS, GNSS TCP,
+ * downloads, the updater, the signed S3 protocol) judges its own sockets by
+ * the same policy.
+ */
+export function nativeNetworkPolicyPayload(policy: NetworkPolicy): {
+  mode: NetworkMode;
+  allowedOrigins: string[];
+} {
+  return { mode: policy.mode, allowedOrigins: [...policy.allowedOrigins] };
+}
+
 export function isStrictOffline(): boolean {
   return currentPolicy.mode === "strict-offline";
 }

@@ -433,6 +433,7 @@ fn martin_executable_name_for_asset(asset_name: &str) -> &'static str {
 #[cfg(not(feature = "mas"))]
 fn download_martin_asset(asset_name: &str) -> Result<Vec<u8>, String> {
     let url = format!("{MARTIN_RELEASE_BASE_URL}/{MARTIN_VERSION}/{asset_name}");
+    crate::network_policy::check_url_str(&url)?;
     let builder = reqwest::blocking::Client::builder()
         .user_agent(crate::http_client::DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(MARTIN_CONNECT_TIMEOUT_SECS))

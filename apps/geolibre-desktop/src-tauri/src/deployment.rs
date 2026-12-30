@@ -79,6 +79,13 @@ fn machine_deployment_policy_path() -> Option<std::path::PathBuf> {
 }
 
 /// Whether the active deployment policy originates from a machine-wide deployment.json file.
+/// The machine-wide deployment policy text, when the file exists. Synchronous:
+/// it seeds process-wide state (the network policy) before the webview starts.
+pub(crate) fn machine_deployment_policy_text() -> Option<String> {
+    let path = machine_deployment_policy_path()?;
+    read_optional_config_file(&path).ok().flatten()
+}
+
 #[tauri::command]
 pub(crate) async fn is_machine_deployment_policy() -> bool {
     tauri::async_runtime::spawn_blocking(|| {

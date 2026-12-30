@@ -24,6 +24,7 @@ import {
   strictOfflineCspContent,
   subscribeNetworkPolicy,
   type NetworkPolicy,
+  nativeNetworkPolicyPayload,
 } from "../apps/geolibre-desktop/src/lib/network-policy";
 import {
   isMapRequestAllowed,
@@ -670,5 +671,22 @@ describe("network policy: protocols that open sockets elsewhere", () => {
     // The app's other local protocols are still local.
     assert.equal(isRequestAllowed("local-pmtiles://localhost/x", STRICT as never, PAGE_URL), true);
     assert.equal(isRequestAllowed("http://mbtiles.localhost/x", STRICT as never, PAGE_URL), true);
+  });
+});
+
+describe("network policy: desktop process mirror", () => {
+  it("hands the mode and a copy of the allowed origins to set_network_policy", () => {
+    const origins = ["https://tiles.example.com"];
+    const payload = nativeNetworkPolicyPayload({
+      mode: "strict-offline",
+      allowedOrigins: origins,
+      source: "deployment",
+    });
+    assert.deepEqual(payload, { mode: "strict-offline", allowedOrigins: origins });
+    assert.notEqual(payload.allowedOrigins, origins);
+    assert.deepEqual(nativeNetworkPolicyPayload(DEFAULT_NETWORK_POLICY), {
+      mode: "online",
+      allowedOrigins: [],
+    });
   });
 });

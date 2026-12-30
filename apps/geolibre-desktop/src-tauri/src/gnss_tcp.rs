@@ -161,6 +161,8 @@ pub(crate) fn validate_tcp_target(
     } else {
         (trimmed.to_string(), format!("{trimmed}:{port}"))
     };
+    crate::network_policy::check_host(&dial_host, port)
+        .map_err(|message| GnssNativeError::new("BLOCKED", message))?;
     Ok(ValidatedTcpTarget {
         dial_host,
         port,

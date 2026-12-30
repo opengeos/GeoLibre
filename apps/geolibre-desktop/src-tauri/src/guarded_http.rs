@@ -96,6 +96,9 @@ pub(crate) fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
 /// an allowed IP literal, or `Ok(Some((host, port)))` when hostname DNS
 /// resolution is still required.
 fn validate_url_host(url: &reqwest::Url) -> Result<Option<(&str, u16)>, String> {
+    // The deployment's network policy first: strict offline and institutional
+    // modes refuse before any scheme or address check, and on every redirect hop.
+    crate::network_policy::check_url(url)?;
     match url.scheme() {
         "http" | "https" => {}
         other => return Err(format!("Unsupported URL scheme: {other}")),
@@ -127,6 +130,7 @@ fn validate_resolved_addrs(
         if is_disallowed_ip(addr.ip()) {
             return Err(SSRF_BLOCKED_MESSAGE.to_string());
         }
+        crate::network_policy::check_resolved(bare, addr.ip())?;
     }
     if resolved_any {
         Ok(())
@@ -251,6 +255,7 @@ impl reqwest::dns::Resolve for GuardedDnsResolver {
         use std::net::ToSocketAddrs;
         Box::pin(async move {
             let host = name.as_str().to_string();
+            let host_for_policy = host.clone();
             // Offload blocking std getaddrinfo onto Tokio's blocking pool so
             // slow or unreachable DNS never stalls async workers.
             let resolved = tauri::async_runtime::spawn_blocking(move || {
@@ -264,6 +269,13 @@ impl reqwest::dns::Resolve for GuardedDnsResolver {
                 Ok(list) => {
                     if list.iter().any(|addr| is_disallowed_ip(addr.ip())) {
                         return Err(SSRF_BLOCKED_MESSAGE.into());
+                    }
+                    for addr in &list {
+                        if let Err(message) =
+                            crate::network_policy::check_resolved(&host_for_policy, addr.ip())
+                        {
+                            return Err(message.into());
+                        }
                     }
                     list
                 }

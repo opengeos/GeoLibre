@@ -126,6 +126,7 @@ fn parse_sts_response(status: u16, body: &str) -> Result<RoleCredentials, String
 }
 
 fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    crate::network_policy::check_public_service("AWS STS")?;
     crate::http_client::blocking_client(timeout).map_err(String::from)
 }
 

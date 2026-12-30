@@ -65,6 +65,7 @@ fn validate_postgres_config_hosts_literals(
         if crate::guarded_http::is_disallowed_ip(*ip) {
             return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
         }
+        crate::network_policy::check_host(&ip.to_string(), 0)?;
     }
 
     let ports = config.get_ports();
@@ -89,13 +90,15 @@ fn validate_postgres_config_hosts_literals(
                     continue;
                 }
                 let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+                let port = ports.get(idx).copied().unwrap_or(5432);
+                // The deployment's network policy (strict offline, institutional).
+                crate::network_policy::check_host(bare, port)?;
                 if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
                     if crate::guarded_http::is_disallowed_ip(ip) {
                         return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
                     }
                     continue;
                 }
-                let port = ports.get(idx).copied().unwrap_or(5432);
                 hostnames.push((bare.to_string(), port));
             }
             #[cfg(unix)]

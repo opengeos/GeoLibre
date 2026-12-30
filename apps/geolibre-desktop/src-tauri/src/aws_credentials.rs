@@ -345,6 +345,7 @@ impl ReadJson for reqwest::blocking::Response {
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
+    crate::network_policy::check_public_service("AWS SSO")?;
     crate::http_client::blocking_client(Duration::from_secs(HTTP_TIMEOUT_SECS))
         .map_err(String::from)
 }

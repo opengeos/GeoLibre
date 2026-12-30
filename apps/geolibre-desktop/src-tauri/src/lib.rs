@@ -104,6 +104,7 @@ mod local_vector_tiles;
 mod martin;
 mod mbtiles;
 mod native_document_copies;
+mod network_policy;
 mod offline_extraction_jobs;
 mod offline_mbtiles;
 mod offline_package_commands;
@@ -543,6 +544,7 @@ pub fn run() {
             mbtiles::read_mbtiles_tile,
             martin::start_martin_server,
             martin::stop_martin_server,
+            network_policy::set_network_policy,
             sidecar::start_geolibre_sidecar,
             sidecar::stop_geolibre_sidecar,
             jupyter::start_jupyter_server,
@@ -598,6 +600,13 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Seed the process-wide network policy from the machine-wide
+            // deployment file before any webview can ask a native command to
+            // open a socket; the webview replaces it once it has resolved
+            // the policy (set_network_policy).
+            network_policy::seed_from_machine_policy(
+                deployment::machine_deployment_policy_text().as_deref(),
+            );
             // Persisted dialog/folder grants: `tauri_plugin_persisted_scope`
             // restores previously granted fs and asset scopes (such as pinned
             // Browser folders) across restarts. Accepted risk: grants made via
