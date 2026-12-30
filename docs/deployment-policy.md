@@ -212,16 +212,21 @@ An array of the capability names from
 
 Network egress policy. A `mode` set here is authoritative: the
 Settings ▸ Network toggle is shown read-only. The policy is enforced in the
-webview (`fetch`, XHR, WebSocket, EventSource, beacons and a runtime CSP),
-MapLibre's request transform, the desktop's native HTTP commands, the service
-worker and the sidecar (`GEOLIBRE_NETWORK_MODE`, `GEOLIBRE_REMOTE_DATASET_HOSTS`).
+webview (`fetch`, XHR, WebSocket, EventSource, beacons, the readers that run in
+workers, and a runtime CSP), MapLibre's request transform, the desktop process
+(its HTTP commands, the PostGIS tile pool, TCP GNSS receivers, the Martin and
+uv downloads, the updater, AWS STS/SSO and the signed S3 protocol, seeded from
+the machine-wide file before the webview starts), the service worker of the
+web build (the desktop and Jupyter builds register none) and the sidecar
+(`GEOLIBRE_NETWORK_MODE`, `GEOLIBRE_REMOTE_DATASET_HOSTS`). A group policy from
+the projects server can only tighten this section, never lift it.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `mode` | `"online"` \| `"strict-offline"` \| `"institutional"` | `strict-offline` refuses every request that is not same-origin, loopback (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, which covers the processing sidecar and Tauri's custom protocols) or listed in `allowedOrigins`. `institutional` allows the public internet only: private, link-local, carrier-grade NAT and cloud-metadata addresses, `*.local`/`*.internal`-style names and single-label names are refused unless their origin is in `allowedOrigins`; the sidecar additionally refuses any host that resolves to a non-public address. Enforced in the webview (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `sendBeacon`, plus a runtime CSP for element loads in strict mode), in MapLibre's request transform, in the desktop's native HTTP commands, in the service worker and in the sidecar (`GEOLIBRE_NETWORK_MODE`). Unset leaves the choice to the user (who can only choose strict offline). |
 | `allowedOrigins` | string[] | Origins (`https://host[:port]`, no path, no wildcard) still reachable in strict-offline mode, and local-network origins still reachable in institutional mode, such as an institutional tile or WFS server. |
-| `remoteDatasetHosts` | string[] | Hosts the processing sidecar may read remote datasets (`/vsicurl/`, `/vsis3/`, `https://`, `s3://` …) from: `host`, `host:port`, `*.suffix` (subdomains only) or `*` for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled. Passed to the sidecar as `GEOLIBRE_REMOTE_DATASET_HOSTS`; a value already in the sidecar's environment wins. |
-| `databaseHosts` | string[] | Database servers the processing sidecar may open editable PostGIS and SQL Server connections to: `host`, `host:port`, `[ipv6]:port`, or `*` alone for any host (no `*.suffix`; `*` cannot be mixed with hosts). Passed to the sidecar as both `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. Absent: the build default (desktop `*`, container whatever the operator set). Empty list: database connections disabled. A value already in the sidecar's environment wins. |
+| `remoteDatasetHosts` | string[] | Hosts the processing sidecar may read remote datasets (`/vsicurl/`, `/vsis3/`, `https://`, `s3://` …) from: `host`, `host:port`, `*.suffix` (subdomains only) or `*` for any host (in institutional mode a URL host must still resolve to a public address). For a bucket path the bucket name is matched. Absent or empty: no remote dataset path is accepted and GDAL's HTTP driver stays disabled. Passed to the sidecar as `GEOLIBRE_REMOTE_DATASET_HOSTS`; the sidecar's own environment variable is used only when the deployment does not set this field. |
+| `databaseHosts` | string[] | Database servers the processing sidecar may open editable PostGIS and SQL Server connections to: `host`, `host:port`, `[ipv6]:port`, or `*` alone for any host (no `*.suffix`; `*` cannot be mixed with hosts). Passed to the sidecar as both `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS`. Absent: the build default (desktop `*`, container whatever the operator set). Empty list: database connections disabled. The sidecar's own environment variable is used only when the deployment does not set this field. |
 
 ### `branding`
 

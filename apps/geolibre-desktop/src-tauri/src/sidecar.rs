@@ -55,7 +55,7 @@ const POSTGIS_HOSTS_ENV: &str = "GEOLIBRE_POSTGIS_HOSTS";
 #[cfg(not(feature = "mas"))]
 const MSSQL_HOSTS_ENV: &str = "GEOLIBRE_MSSQL_HOSTS";
 /// Sidecar egress policy, read by `geolibre_server.app.network_policy`.
-const NETWORK_MODE_ENV: &str = "GEOLIBRE_NETWORK_MODE";
+const NETWORK_MODE_ENV: &str = crate::network_policy::NETWORK_MODE_ENV;
 /// Hosts the sidecar may read remote datasets from, same module.
 const REMOTE_DATASET_HOSTS_ENV: &str = "GEOLIBRE_REMOTE_DATASET_HOSTS";
 #[cfg(not(feature = "mas"))]
@@ -145,23 +145,25 @@ pub(crate) async fn stop_geolibre_sidecar(_app: tauri::AppHandle) -> Result<(), 
 /// which the sidecar treats as "database access disabled". When the deployment
 /// did not say (`None`) the build's default applies (the desktop's `*`).
 #[cfg_attr(feature = "mas", allow(dead_code))]
+/// The host allowlist handed to the sidecar: the deployment's list when it
+/// sets one (an empty list is a real "none"), else the operator's environment
+/// value, else the build default. The environment cannot widen a deployment.
 fn resolve_sidecar_database_hosts(
     requested: Option<&[String]>,
     env_value: Option<String>,
     default: &str,
 ) -> String {
-    if let Some(value) = env_value.filter(|value| !value.trim().is_empty()) {
-        return value;
-    }
-    match requested {
-        Some(hosts) => hosts
+    if let Some(hosts) = requested {
+        return hosts
             .iter()
             .map(|host| host.trim())
             .filter(|host| !host.is_empty())
             .collect::<Vec<_>>()
-            .join(","),
-        None => default.to_string(),
+            .join(",");
     }
+    env_value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 
@@ -173,32 +175,23 @@ pub(crate) async fn start_geolibre_sidecar(
     remote_dataset_hosts: Option<Vec<String>>,
     database_hosts: Option<Vec<String>>,
 ) -> Result<SidecarServerInfo, String> {
-    // Network policy: the webview's mode travels to
-    // the sidecar as GEOLIBRE_NETWORK_MODE; anything but "strict-offline" or
-    // "institutional" is online. A value already in the environment wins
-    // (operator override).
-    let network_mode = env::var(NETWORK_MODE_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| match network_mode.as_deref() {
-            Some("strict-offline") => "strict-offline".to_string(),
-            Some("institutional") => "institutional".to_string(),
-            _ => "online".to_string(),
-        });
+    // Network policy: the webview's mode travels to the sidecar as
+    // GEOLIBRE_NETWORK_MODE; anything but "strict-offline" or "institutional"
+    // is online. A value already in the environment can only tighten it.
+    let network_mode = crate::network_policy::effective_mode(
+        network_mode.as_deref(),
+        env::var(NETWORK_MODE_ENV).ok().as_deref(),
+    )
+    .as_str()
+    .to_string();
     // The deployment's remote dataset allowlist, comma-joined for the sidecar;
-    // an empty value means no remote dataset path is accepted.
-    let remote_dataset_hosts = env::var(REMOTE_DATASET_HOSTS_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| {
-            remote_dataset_hosts
-                .unwrap_or_default()
-                .iter()
-                .map(|host| host.trim())
-                .filter(|host| !host.is_empty())
-                .collect::<Vec<_>>()
-                .join(",")
-        });
+    // an empty value means no remote dataset path is accepted. The operator's
+    // environment is consulted only when the deployment is silent.
+    let remote_dataset_hosts = resolve_sidecar_database_hosts(
+        remote_dataset_hosts.as_deref(),
+        env::var(REMOTE_DATASET_HOSTS_ENV).ok(),
+        "",
+    );
     // The deployment may narrow the database servers the sidecar connects to.
     let postgis_hosts = resolve_sidecar_database_hosts(
         database_hosts.as_deref(),
@@ -849,15 +842,21 @@ mod tests {
         );
         // An explicit empty list disables database connections (empty allowlist).
         assert_eq!(resolve_sidecar_database_hosts(Some(&[]), None, "*"), "");
-        // The operator's environment wins; a blank value does not count.
+        // The operator's environment applies only when the deployment is silent,
+        // so it cannot widen a deployment's list; a blank value does not count.
         assert_eq!(
             resolve_sidecar_database_hosts(Some(&hosts), Some("ops-db.internal".to_string()), "*"),
-            "ops-db.internal"
-        );
-        assert_eq!(
-            resolve_sidecar_database_hosts(Some(&hosts), Some("  ".to_string()), "*"),
             "db.example.com:5432,[2001:db8::1]:1433"
         );
+        assert_eq!(
+            resolve_sidecar_database_hosts(Some(&[]), Some("ops-db.internal".to_string()), "*"),
+            ""
+        );
+        assert_eq!(
+            resolve_sidecar_database_hosts(None, Some("ops-db.internal".to_string()), "*"),
+            "ops-db.internal"
+        );
+        assert_eq!(resolve_sidecar_database_hosts(None, Some("  ".to_string()), "*"), "*");
     }
 
     #[cfg(not(feature = "mas"))]
