@@ -68,6 +68,14 @@ export const PRINT_LAYOUT_DYNAMIC_TOKENS: readonly PrintLayoutTokenDescriptor[] 
 ];
 
 /**
+ * Regex source for one dynamic token, with the token name in the first group.
+ * Attribute field names may hold any characters except braces.
+ */
+export const PRINT_LAYOUT_TOKEN_PATTERN = String.raw`\{\{@?(attr\.[^{}]+|[a-zA-Z0-9_.-]+)\}\}`;
+
+const TOKEN_RE = new RegExp(PRINT_LAYOUT_TOKEN_PATTERN, "g");
+
+/**
  * Resolve Print Layout dynamic text expressions of the form `{{@token_name}}`
  * as well as friendly dot/short aliases (`{{project.name}}`, `{{map.scale}}`,
  * `{{date}}`, `{{crs}}`, etc.).
@@ -81,7 +89,8 @@ export const PRINT_LAYOUT_DYNAMIC_TOKENS: readonly PrintLayoutTokenDescriptor[] 
  * - `{{@crs}}` / `{{map.crs}}` / `{{crs}}`
  * - `{{@extent_wgs84}}` / `{{map.extent}}`
  * - `{{@current_date}}` / `{{date}}`
- * - `{{@attr.<field>}}` / `{{attr.<field>}}` (safe own-property lookup on `atlasFeatureAttributes`)
+ * - `{{@attr.<field>}}` / `{{attr.<field>}}` (safe own-property lookup on `atlasFeatureAttributes`;
+ *   `<field>` may hold any characters except braces, and spaces around it are ignored)
  *
  * Unknown tokens are preserved verbatim so authoring typos remain visible.
  */
@@ -89,7 +98,7 @@ export function resolvePrintLayoutTokens(
   template: string,
   context: PrintLayoutTokenContext,
 ): string {
-  return template.replace(/\{\{@?([a-zA-Z0-9_.-]+)\}\}/g, (match, rawToken: string) => {
+  return template.replace(TOKEN_RE, (match, rawToken: string) => {
     const token = rawToken.trim();
     switch (token.toLowerCase()) {
       case "project_title":
@@ -123,7 +132,7 @@ export function resolvePrintLayoutTokens(
         return context.currentDate ?? formatQgisDate(new Date());
       default: {
         if (token.startsWith("attr.") && context.atlasFeatureAttributes) {
-          const field = token.slice(5);
+          const field = token.slice(5).trim();
           if (Object.prototype.hasOwnProperty.call(context.atlasFeatureAttributes, field)) {
             const val = context.atlasFeatureAttributes[field];
             return val === null || val === undefined ? "" : String(val);

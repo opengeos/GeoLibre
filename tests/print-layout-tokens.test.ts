@@ -118,6 +118,49 @@ describe("print-layout-tokens", () => {
     assert.equal(doubleBraceResolved.subtitle, "EPSG:3857");
   });
 
+  it("accepts the same attribute field names as the legacy {atlas.attr:FIELD} token", () => {
+    const properties = {
+      "Name of site": "Mill Pond",
+      Straße: "Hauptweg",
+      名称: "湖",
+      "Area (km²)": 12,
+    };
+    const atlasTokenCtx = { name: "Sheet A", pageNumber: 1, total: 2, properties };
+    const resolveTitle = (title: string, withAtlas = true): string =>
+      resolveLayoutOptionTokens({ title, subtitle: "", footerText: "" } as LayoutOptions, {
+        atlasTokenCtx: withAtlas ? atlasTokenCtx : null,
+      }).title;
+
+    for (const [field, value] of Object.entries(properties)) {
+      const expected = String(value);
+      assert.equal(resolveTitle(`{atlas.attr:${field}}`), expected);
+      for (const token of [`{{@attr.${field}}}`, `{{attr.${field}}}`]) {
+        assert.equal(resolveTitle(token), expected, token);
+        assert.equal(
+          resolvePrintLayoutTokens(token, { atlasFeatureAttributes: properties }),
+          expected,
+          token,
+        );
+        assert.equal(stripDynamicLayoutTokens(`Atlas ${token}`), "Atlas", token);
+        // Without atlas attributes the token stays as written, like any other field.
+        assert.equal(resolveTitle(token, false), token);
+      }
+    }
+
+    // Spaces around the name are ignored, as in the legacy form.
+    assert.equal(resolveTitle("{{@attr. Name of site }}"), "Mill Pond");
+    assert.equal(resolveTitle("[{{@attr.no such field}}]"), "[]");
+    assert.equal(resolveTitle("[{{@attr. toString }}]"), "[]");
+    assert.equal(
+      resolveTitle("{{@attr.Straße}}, {{@attr.名称}} {{@crs}}"),
+      "Hauptweg, 湖 EPSG:4326",
+    );
+    // Only attribute tokens take the wider set of characters.
+    assert.equal(resolveTitle("{{not a token}}"), "{{not a token}}");
+    assert.equal(stripDynamicLayoutTokens("{{not a token}}"), "{{not a token}}");
+    assert.equal(resolveTitle("{{ATTR.name}}"), "{{ATTR.name}}");
+  });
+
   it("fills the date tokens with the local day rather than the UTC one", (t) => {
     // No caller passes currentDate, so every printed layout takes this path.
     // Node re-reads TZ when it is assigned, so the day is checked in New York
