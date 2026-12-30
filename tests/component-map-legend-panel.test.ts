@@ -125,14 +125,8 @@ describe("MapLegendPanel", () => {
     );
   });
 
-  it("loads when the panel is first shown, and shows again after it is hidden", async () => {
-    const setVisible = (panelVisible: boolean) =>
-      act(async () => {
-        const { legend } = useAppStore.getState();
-        useAppStore.setState({ legend: { ...legend, panelVisible } });
-      });
-    useAppStore.setState({ layers: [geojsonLayer({ name: "Roads" })] });
-    await setVisible(false);
+  /** The lazy panel mounted the way DesktopShell mounts it, and the element its control lands in. */
+  function renderLazyPanel(): HTMLElement {
     const host = document.createElement("div");
     document.body.append(host);
     const engine = {
@@ -154,6 +148,19 @@ describe("MapLegendPanel", () => {
       });
     }
     render(createElement(Shell));
+    return host;
+  }
+
+  const setVisible = (panelVisible: boolean) =>
+    act(async () => {
+      const { legend } = useAppStore.getState();
+      useAppStore.setState({ legend: { ...legend, panelVisible } });
+    });
+
+  it("loads when the panel is first shown, and shows again after it is hidden", async () => {
+    useAppStore.setState({ layers: [geojsonLayer({ name: "Roads" })] });
+    await setVisible(false);
+    const host = renderLazyPanel();
     assert.equal(host.childElementCount, 0);
 
     await setVisible(true);
@@ -161,6 +168,13 @@ describe("MapLegendPanel", () => {
     await setVisible(false);
     assert.equal(host.childElementCount, 0);
     await setVisible(true);
+    await waitFor(() => assert.match(host.textContent ?? "", /Roads/));
+  });
+
+  it("loads at once in a project that has the panel on", async () => {
+    useAppStore.setState({ layers: [geojsonLayer({ name: "Roads" })] });
+    await setVisible(true);
+    const host = renderLazyPanel();
     await waitFor(() => assert.match(host.textContent ?? "", /Roads/));
   });
 });
