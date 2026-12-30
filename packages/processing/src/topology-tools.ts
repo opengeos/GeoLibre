@@ -31,6 +31,7 @@ import type {
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { geodesicDistance, geodesicRingArea, isLonLat } from "@geolibre/core/geodesic";
+import { StaticRTree } from "./spatial-index";
 import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 // Mirrors the same helper in vector-tools.ts, h3-tools.ts and registry.ts;
@@ -791,12 +792,21 @@ export function resolvePolygonOverlaps(
     });
   }
 
-  const claimed: { geometry: Polygon | MultiPolygon; box: BBox }[] = [];
+  // The tree holds each polygon's original box by its rank. Clipping only ever
+  // shrinks a polygon, so its box after clipping is inside that one.
+  const tree = new StaticRTree(order.length);
+  order.forEach(({ box }, rank) => tree.add(box[0], box[1], box[2], box[3], rank));
+  tree.finish();
+  /** What each polygon already handled keeps, by rank; null when nothing is left of it. */
+  const claimed: ({ geometry: Polygon | MultiPolygon; box: BBox } | null)[] = [];
   const output = new Map<number, Feature | null>();
   let modified = 0;
   let removed = 0;
-  for (const entry of order) {
-    const blockers = claimed.filter((c) => bboxesIntersect(c.box, entry.box));
+  for (const [rank, entry] of order.entries()) {
+    const blockers = tree
+      .search(...entry.box, true)
+      .flatMap((id) => claimed[id] ?? [])
+      .filter((c) => bboxesIntersect(c.box, entry.box));
     let geometry: Polygon | MultiPolygon | null = entry.feature.geometry;
     if (blockers.length > 0) {
       const result = difference(
@@ -827,10 +837,11 @@ export function resolvePolygonOverlaps(
     if (!geometry || !isUsableGeometry(geometry)) {
       removed += 1;
       output.set(entry.index, null);
+      claimed[rank] = null;
       continue;
     }
     output.set(entry.index, { ...entry.feature, geometry });
-    claimed.push({ geometry, box: geometryBBox(geometry) });
+    claimed[rank] = { geometry, box: geometryBBox(geometry) };
   }
 
   const features: Feature[] = [];
