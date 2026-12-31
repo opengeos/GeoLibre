@@ -8,6 +8,8 @@
  * shared `s3*.amazonaws.com` host) so a redirect cannot jump to another bucket.
  */
 export const HDX_CKAN_SEARCH_UPSTREAM = "https://data.humdata.org/api/3/action/package_search";
+export const CEMS_DASHBOARD = "https://rapidmapping.emergency.copernicus.eu/backend/dashboard-api";
+export const CEMS_ARCHIVE = "https://mapping.emergency.copernicus.eu/activations";
 // Prefer the reachable `z` backend instead of the round-robin hostname:
 // requests from Cloudflare's edge currently receive a synthetic 521 from the
 // latter. A second explicitly allowlisted public instance handles transient
@@ -124,6 +126,15 @@ export function isAllowedTilesUpstreamUrl(url: string): boolean {
     if (parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password) return false;
     const candidate = `${parsed.origin}${parsed.pathname}`;
+    // Archive details have a dynamic code. Never allow the entire activations subtree.
+    if (
+      candidate === `${CEMS_DASHBOARD}/public-activations-info/` ||
+      candidate === `${CEMS_DASHBOARD}/public-activations/` ||
+      candidate === `${CEMS_ARCHIVE}/api/activations/` ||
+      (parsed.origin === new URL(CEMS_ARCHIVE).origin &&
+        /^\/activations\/(?:api\/activations\/)?EMSR\d{1,8}\/$/.test(parsed.pathname))
+    )
+      return true;
     return TILES_ALLOWED_URL_PREFIXES.some((prefix) =>
       prefix.endsWith("/") ? candidate.startsWith(prefix) : candidate === prefix,
     );
@@ -169,6 +180,7 @@ export async function fetchAllowlistedUpstream(
         return response;
       }
       await response.body?.cancel().catch(() => {});
+      if (init.redirect === "error") throw new Error("Unexpected upstream redirect");
       const next = new URL(location, target).toString();
       if (!isAllowedTilesUpstreamUrl(next)) {
         throw new Error(`Refused redirect to non-allowlisted upstream: ${next}`);

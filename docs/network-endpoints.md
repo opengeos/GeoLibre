@@ -98,6 +98,7 @@ so and skips the relay; the table notes those cases.
 | `/opm/...` | `s3-eu-west-1.amazonaws.com/whereonmars.cartodb.net`, `s3.us-east-2.amazonaws.com/opmmarstiles`, `s3.amazonaws.com/opmbuilder` | Mars and Moon planetary basemaps (`packages/core/src/ellipsoids.ts`) | Relay |
 | `/overpass` (POST) | `z.overpass-api.de` (run by FOSSGIS e.V.), then `overpass.private.coffee` (run by Private.coffee, an Austrian non-profit association) on a 429, 5xx or network error. No other instance is tried; when both fail the relay answers 502 with an "Overpass is busy" message. Each instance that is tried sees the query and its area of interest, and the `x-overpass-upstream` response header names the one that answered. | OSM Downloader plugin, God's Eye View road layers | Relay |
 | `/oam/meta` | `api.openaerialmap.org` | OpenAerialMap search | Direct |
+| `/cems/...` | `rapidmapping.emergency.copernicus.eu` and `mapping.emergency.copernicus.eu` (European Commission Joint Research Centre, Copernicus Emergency Management Service) | Opt-in Rapid Mapping activation catalogs, activation metadata and archive pages for product links. Only pagination or a public EMSR code is sent. Product files are fetched separately. | Direct |
 | `/source-coop/...` | `source.coop` (API and feed) | Source Cooperative and Natural Earth plugins | Direct |
 | `/ckan/search` | `data.humdata.org` | CKAN plugin search | Relay |
 | `/odp/...` | `api.hubocean.earth` | Ocean Data Platform tiles and features | Features direct, tiles relay |

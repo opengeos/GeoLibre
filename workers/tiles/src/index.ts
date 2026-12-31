@@ -14,6 +14,7 @@ import {
   handleEarthdataDownload,
 } from "./earthdata";
 import { handleCatalogRoute } from "./routes/catalogs";
+import { handleCems } from "./routes/cems";
 import { handleCctvRoute } from "./routes/cctv";
 import { coalesceStreamedResponse } from "./routes/coalesce";
 import { handleLiveFeedRoute } from "./routes/live-feeds";
@@ -114,6 +115,7 @@ async function handleOpmTile(
 }
 
 export function rateLimitGroup(pathname: string): string | null {
+  if (pathname.startsWith("/cems/")) return "cems";
   if (pathname === OVERPASS_PATH) return "overpass";
   if (pathname.startsWith("/firms/viirs/")) return "firms";
   if (pathname === "/github-raw") return "github-raw";
@@ -189,6 +191,8 @@ export const tilesWorker = {
           "  Passthrough: /opm/<dataset>/<z>/<x>/<y>.png\n" +
           `    Datasets: ${Object.keys(DATASETS).join(", ")}\n` +
           "  OpenAerialMap search: /oam/meta?bbox=...&limit=...\n" +
+          "  Copernicus EMS: /cems/{catalog,archive-catalog}?limit=100&offset=0\n" +
+          "  Copernicus EMS: /cems/{activation,archive-activation,archive-page}?code=EMSR927\n" +
           "  NASA Earthdata granule download: /earthdata/download?url=... (Authorization: Bearer)\n" +
           "  CKAN search: /ckan/search?q=...&rows=...&start=...\n" +
           "  CelesTrak TLE groups: /celestrak/<group>\n" +
@@ -216,6 +220,8 @@ export const tilesWorker = {
       }
       return handleEarthdataDownload(request);
     }
+
+    if (url.pathname.startsWith("/cems/")) return handleCems(request, url);
 
     const catalogResponse = handleCatalogRoute(request, url);
     if (catalogResponse) return catalogResponse;
