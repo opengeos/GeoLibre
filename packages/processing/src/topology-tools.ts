@@ -732,7 +732,7 @@ function compareValues(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b));
 }
 
-/** Up to this many claimed polygons, the overlap fix scans them instead of searching the tree. */
+/** Max unindexed surviving claims scanned linearly before packing into a StaticRTree level. */
 const CLAIM_SCAN_LIMIT = 500;
 
 /**
@@ -795,41 +795,48 @@ export function resolvePolygonOverlaps(
     });
   }
 
-  // The tree holds each polygon's original box by its rank, built lazily once
-  // enough surviving claims exist to benefit from indexed lookup. Clipping only
-  // shrinks a polygon in exact arithmetic; queries are padded slightly to cover
-  // floating-point rounding at intersection vertices before the exact clipped
-  // box check filters candidates.
-  let tree: StaticRTree | null = null;
   type Claim = { geometry: Polygon | MultiPolygon; box: BBox };
-  /** What is left of the polygons already handled, in rank order. */
+  /** Surviving polygons already handled, in rank order. */
   const claimed: Claim[] = [];
-  const claimedByRank = new Map<number, Claim>();
+  // Disjoint, rank-ordered StaticRTree levels over `claimed[0..indexedCount)`.
+  // Indexing only surviving clipped boxes avoids both removed/unprocessed
+  // candidates and floating-point containment assumptions; geometric merging
+  // bounds the number of trees to O(log N) while keeping the tail <= limit.
+  const indexLevels: { start: number; count: number; tree: StaticRTree }[] = [];
+  let indexedCount = 0;
+
+  const indexTail = (): void => {
+    let start = indexedCount;
+    let count = claimed.length - indexedCount;
+    while (indexLevels.length > 0 && indexLevels[indexLevels.length - 1].count <= count) {
+      const prev = indexLevels.pop();
+      if (!prev) break;
+      start = prev.start;
+      count += prev.count;
+    }
+    const built = new StaticRTree(count);
+    for (let i = start; i < claimed.length; i += 1) {
+      const box = claimed[i].box;
+      built.add(box[0], box[1], box[2], box[3], i);
+    }
+    built.finish();
+    indexLevels.push({ start, count, tree: built });
+    indexedCount = claimed.length;
+  };
+
   const output = new Map<number, Feature | null>();
   let modified = 0;
   let removed = 0;
-  for (const [rank, entry] of order.entries()) {
+  for (const entry of order) {
     const blockers: Claim[] = [];
-    // Covered polygons are removed so `claimed` stays short on duplicate
-    // stacks; scanning it directly avoids querying removed or unprocessed boxes.
-    if (claimed.length <= CLAIM_SCAN_LIMIT) {
-      for (const c of claimed) {
-        if (bboxesIntersect(c.box, entry.box)) blockers.push(c);
+    const [minX, minY, maxX, maxY] = entry.box;
+    for (const level of indexLevels) {
+      for (const idx of level.tree.search(minX, minY, maxX, maxY, true)) {
+        blockers.push(claimed[idx]);
       }
-    } else {
-      if (!tree) {
-        const built = new StaticRTree(order.length);
-        order.forEach(({ box }, idx) => built.add(box[0], box[1], box[2], box[3], idx));
-        built.finish();
-        tree = built;
-      }
-      const [minX, minY, maxX, maxY] = entry.box;
-      const scale = Math.max(1, Math.abs(minX), Math.abs(minY), Math.abs(maxX), Math.abs(maxY));
-      const pad = Number.isFinite(scale) ? scale * 1e-12 : 0;
-      for (const id of tree.search(minX - pad, minY - pad, maxX + pad, maxY + pad, true)) {
-        const c = claimedByRank.get(id);
-        if (c && bboxesIntersect(c.box, entry.box)) blockers.push(c);
-      }
+    }
+    for (let i = indexedCount; i < claimed.length; i += 1) {
+      if (bboxesIntersect(claimed[i].box, entry.box)) blockers.push(claimed[i]);
     }
     let geometry: Polygon | MultiPolygon | null = entry.feature.geometry;
     if (blockers.length > 0) {
@@ -864,9 +871,8 @@ export function resolvePolygonOverlaps(
       continue;
     }
     output.set(entry.index, { ...entry.feature, geometry });
-    const claim: Claim = { geometry, box: geometryBBox(geometry) };
-    claimed.push(claim);
-    claimedByRank.set(rank, claim);
+    claimed.push({ geometry, box: geometryBBox(geometry) });
+    if (claimed.length - indexedCount >= CLAIM_SCAN_LIMIT) indexTail();
   }
 
   const features: Feature[] = [];
