@@ -22,11 +22,16 @@ import type {
  * When polyline strings are copied from JSON payloads, log files, or source code,
  * backslashes are frequently double-escaped as `\\` or formatted with escape sequences.
  *
+ * A backslash is also an ordinary polyline character, so two can follow each other in
+ * a string that was never escaped. Escaping doubles every one of them, so a backslash
+ * without a pair means the string is raw, and it is returned unchanged.
+ *
  * @param str - Input string with potentially escaped backslashes.
  * @returns Cleaned polyline string.
  */
 export function unescapePolyline(str: string): string {
   if (!str || typeof str !== "string") return "";
+  if (/\\(?!["'])/.test(str.replace(/\\\\/g, ""))) return str;
   return str.replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/\\'/g, "'");
 }
 
