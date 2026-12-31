@@ -212,6 +212,23 @@ describe("UTM grid helpers", () => {
     assert.equal(utmZoneDesignation(21, -33), "34H");
   });
 
+  it("uses the widened Norway zone in band V and regular zones past 64°N", () => {
+    assert.equal(utmZoneDesignation(5.3221, 60.3913), "32V");
+    assert.equal(utmZoneDesignation(3, 56), "32V");
+    assert.equal(utmZoneDesignation(12, 60), "33V");
+    assert.equal(utmZoneDesignation(5, 64), "31W");
+  });
+
+  it("skips the absent Svalbard zones without changing longitude-only results", () => {
+    assert.equal(utmZoneDesignation(8, 72), "31X");
+    assert.equal(utmZoneDesignation(8, 84), "31X");
+    assert.equal(utmZoneDesignation(20, 78), "33X");
+    assert.equal(utmZoneDesignation(32, 78), "35X");
+    assert.equal(utmZoneDesignation(34 + 360, 78), "37X");
+    assert.equal(utmZoneDesignation(8, 85), "32");
+    assert.equal(utmZoneForLon(8), 32);
+  });
+
   it("splits a latitude band at the Norway/Svalbard exception latitudes", () => {
     const band = { south: 50, north: 80, useSouth: false };
     const segments = splitAtLatitudes(band, [56, 64, 72]);
