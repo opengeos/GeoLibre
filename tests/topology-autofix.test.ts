@@ -242,6 +242,36 @@ describe("resolvePolygonOverlaps", () => {
     assert.ok(Math.abs(total - 24.5 ** 2) < 1e-9);
   });
 
+  it("matches the scan path across the 500-claim threshold", () => {
+    // 500 disjoint cells push the next feature onto the 500->501 boundary, so
+    // every subsequent polygon in the cluster runs through the R-tree path.
+    const filler = Array.from({ length: 500 }, (_, i) => {
+      const x = 100 + (i % 50) * 2;
+      const y = Math.floor(i / 50) * 2;
+      return rect(x, y, x + 1, y + 1, { name: `filler-${i}` });
+    });
+    const cluster = [
+      rect(0, 0, 2, 2, { name: "base" }), // rank 500 (scan path, becomes claim #501)
+      rect(2, 0, 3, 2, { name: "touching" }), // rank 501 (tree path, shares edge only)
+      rect(0.5, 0.5, 1.5, 1.5, { name: "covered" }), // rank 502 (tree path, fully removed)
+      rect(1, 0, 4, 2, { name: "overlapping" }), // rank 503 (tree path, clipped by base + touching)
+    ];
+
+    const scanResult = resolvePolygonOverlaps(fcOf(...cluster), { rule: "first" });
+    const treeResult = resolvePolygonOverlaps(fcOf(...filler, ...cluster), { rule: "first" });
+
+    assert.equal(treeResult.modified, scanResult.modified);
+    assert.equal(treeResult.removed, scanResult.removed);
+    assert.equal(treeResult.modified, 1);
+    assert.equal(treeResult.removed, 1);
+    assert.deepEqual(
+      treeResult.collection.features.slice(filler.length),
+      scanResult.collection.features,
+    );
+    assert.deepEqual(byName(treeResult.collection, "touching"), cluster[1]);
+    assert.equal(planarArea(byName(treeResult.collection, "overlapping")), 2);
+  });
+
   it("removes a polygon fully covered by a higher-priority one", () => {
     const inner = rect(1, 0.5, 2, 1.5, { name: "inner" });
     const { collection, removed } = resolvePolygonOverlaps(fcOf(B, inner), { rule: "largest" });

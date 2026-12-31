@@ -795,11 +795,12 @@ export function resolvePolygonOverlaps(
     });
   }
 
-  // The tree holds each polygon's original box by its rank. Clipping only ever
-  // shrinks a polygon, so its box after clipping is inside that one.
-  const tree = new StaticRTree(order.length);
-  order.forEach(({ box }, rank) => tree.add(box[0], box[1], box[2], box[3], rank));
-  tree.finish();
+  // The tree holds each polygon's original box by its rank, built lazily once
+  // enough surviving claims exist to benefit from indexed lookup. Clipping only
+  // shrinks a polygon in exact arithmetic; queries are padded slightly to cover
+  // floating-point rounding at intersection vertices before the exact clipped
+  // box check filters candidates.
+  let tree: StaticRTree | null = null;
   type Claim = { geometry: Polygon | MultiPolygon; box: BBox };
   /** What is left of the polygons already handled, in rank order. */
   const claimed: Claim[] = [];
@@ -808,13 +809,28 @@ export function resolvePolygonOverlaps(
   let modified = 0;
   let removed = 0;
   for (const [rank, entry] of order.entries()) {
-    // The tree also returns polygons that are gone or not handled yet, so a
-    // short list of claims is quicker to scan, as with a stack of duplicates.
-    const candidates =
-      claimed.length <= CLAIM_SCAN_LIMIT
-        ? claimed
-        : tree.search(...entry.box, true).flatMap((id) => claimedByRank.get(id) ?? []);
-    const blockers = candidates.filter((c) => bboxesIntersect(c.box, entry.box));
+    const blockers: Claim[] = [];
+    // Covered polygons are removed so `claimed` stays short on duplicate
+    // stacks; scanning it directly avoids querying removed or unprocessed boxes.
+    if (claimed.length <= CLAIM_SCAN_LIMIT) {
+      for (const c of claimed) {
+        if (bboxesIntersect(c.box, entry.box)) blockers.push(c);
+      }
+    } else {
+      if (!tree) {
+        const built = new StaticRTree(order.length);
+        order.forEach(({ box }, idx) => built.add(box[0], box[1], box[2], box[3], idx));
+        built.finish();
+        tree = built;
+      }
+      const [minX, minY, maxX, maxY] = entry.box;
+      const scale = Math.max(1, Math.abs(minX), Math.abs(minY), Math.abs(maxX), Math.abs(maxY));
+      const pad = Number.isFinite(scale) ? scale * 1e-12 : 0;
+      for (const id of tree.search(minX - pad, minY - pad, maxX + pad, maxY + pad, true)) {
+        const c = claimedByRank.get(id);
+        if (c && bboxesIntersect(c.box, entry.box)) blockers.push(c);
+      }
+    }
     let geometry: Polygon | MultiPolygon | null = entry.feature.geometry;
     if (blockers.length > 0) {
       const result = difference(
