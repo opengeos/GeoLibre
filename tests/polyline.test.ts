@@ -189,6 +189,22 @@ describe("polyline codec", () => {
       }
     });
 
+    it("falls back to raw decoding when a raw line has only paired backslashes", () => {
+      // Point 2 has delta (-15, -15) -> "\\", with no unpaired backslash elsewhere.
+      const line: [number, number][] = [
+        [0, 0],
+        [-0.00015, -0.00015],
+      ];
+      const encoded = encodePolyline(line);
+      assert.equal(encoded, "??\\\\");
+      const escaped = JSON.stringify(encoded).slice(1, -1);
+      for (const text of [encoded, escaped]) {
+        const fc = batchDecodePolylines(text, { precision: 5, unescape: true });
+        assert.equal(fc.features.length, 1);
+        assert.deepEqual(fc.features[0].geometry.coordinates, line);
+      }
+    });
+
     it("supports asMultiLine to merge into a single MultiLineString feature", () => {
       const text = "_p~iF~ps|U_ulLnnqC_mqNvxq`@\n_p~iF~ps|U_ulLnnqC_mqNvxq`@";
       const fc = batchDecodePolylines(text, { precision: 5, asMultiLine: true });

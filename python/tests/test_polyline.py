@@ -128,8 +128,44 @@ def test_unescape_polyline():
     assert unescape_polyline("abc\\rdef") == "abc\\rdef"
     assert unescape_polyline("abc\\tdef") == "abc\\tdef"
     assert unescape_polyline("a\\\"b\\'c\\\\d") == "a\"b'c\\d"
+    assert unescape_polyline("ab\\\\cd\\e") == "ab\\\\cd\\e"
+    assert unescape_polyline("ab\\\\\\c") == "ab\\\\\\c"
     coords = decode_polyline(escaped, precision=5, unescape=True)
     assert len(coords) == 3
+
+
+def test_polyline_to_geojson_raw_double_backslash_with_unescape():
+    line = [
+        (7.5, 46.5),
+        (7.49985, 46.49985),
+        (7.4999, 46.4999),
+        (7.5, 46.49975),
+    ]
+    encoded = encode_polyline(line, precision=5)
+    assert "\\\\" in encoded
+    escaped = encoded.replace("\\", "\\\\")
+    for text in (encoded, escaped):
+        fc = polyline_to_geojson(text, precision=5, unescape=True)
+        assert len(fc["features"]) == 1
+        coords = fc["features"][0]["geometry"]["coordinates"]
+        assert len(coords) == len(line)
+        for (olng, olat), (dlng, dlat) in zip(line, coords):
+            assert math.isclose(olng, dlng, abs_tol=1e-5)
+            assert math.isclose(olat, dlat, abs_tol=1e-5)
+
+
+def test_polyline_to_geojson_falls_back_to_raw_for_paired_backslashes():
+    line = [(0.0, 0.0), (-0.00015, -0.00015)]
+    encoded = encode_polyline(line, precision=5)
+    assert encoded == "??\\\\"
+    escaped = encoded.replace("\\", "\\\\")
+    for text in (encoded, escaped):
+        fc = polyline_to_geojson(text, precision=5, unescape=True)
+        assert len(fc["features"]) == 1
+        coords = fc["features"][0]["geometry"]["coordinates"]
+        assert len(coords) == 2
+        assert math.isclose(coords[1][0], -0.00015, abs_tol=1e-5)
+        assert math.isclose(coords[1][1], -0.00015, abs_tol=1e-5)
 
 
 def test_polyline_to_geojson_multiple():

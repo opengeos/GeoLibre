@@ -17,6 +17,16 @@ import type {
  */
 
 /**
+ * Returns true if `str` contains a backslash that is not part of a `\\` pair
+ * or a quote escape (`\"` / `\'`). Quotes are not valid polyline characters
+ * (ASCII 34 and 39 are below 63), so `\"` and `\'` only appear in escaped text
+ * and are still handled by `unescapePolyline`.
+ */
+function hasUnpairedBackslash(str: string): boolean {
+  return /\\(?!["'])/.test(str.replace(/\\\\/g, ""));
+}
+
+/**
  * Unescapes backslashes in a polyline string.
  *
  * When polyline strings are copied from JSON payloads, log files, or source code,
@@ -31,7 +41,7 @@ import type {
  */
 export function unescapePolyline(str: string): string {
   if (!str || typeof str !== "string") return "";
-  if (/\\(?!["'])/.test(str.replace(/\\\\/g, ""))) return str;
+  if (hasUnpairedBackslash(str)) return str;
   return str.replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/\\'/g, "'");
 }
 
@@ -303,7 +313,14 @@ export function batchDecodePolylines(
     const cleaned = raw.replace(/^["']|["']$/g, "").trim();
     if (!cleaned) continue;
 
-    const decodeResult = decodePolylineDetailed(cleaned, precision, unescape);
+    let decodeResult = decodePolylineDetailed(cleaned, precision, unescape);
+    // A raw polyline whose backslashes all happen to occur in pairs looks
+    // escaped to unescapePolyline, but collapsing `\\` drops a delta and
+    // leaves an incomplete coordinate stream. Retry raw in that case.
+    if (unescape && !decodeResult.complete && cleaned.includes("\\")) {
+      const rawResult = decodePolylineDetailed(cleaned, precision, false);
+      if (rawResult.complete) decodeResult = rawResult;
+    }
     if (decodeResult.complete && decodeResult.coordinates.length >= 2) {
       const coords = decodeResult.coordinates;
       validLineCoords.push(coords);
