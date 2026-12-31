@@ -44,7 +44,8 @@ export const TILE_SIGNING_CONCURRENCY = 8;
 
 /**
  * Map each value through an async function, running at most `limit` at a time, and keep the
- * order. The first rejection rejects the whole call, as `Promise.all` would.
+ * order. The first rejection rejects the whole call, as `Promise.all` would, and no further
+ * value is started after it.
  *
  * @param values - The values to map.
  * @param limit - Most calls in flight at once.
@@ -61,7 +62,12 @@ export async function mapWithLimit<T, R>(
   const worker = async (): Promise<void> => {
     while (next < values.length) {
       const index = next++;
-      results[index] = await map(values[index]);
+      try {
+        results[index] = await map(values[index]);
+      } catch (error) {
+        next = values.length;
+        throw error;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
