@@ -662,6 +662,23 @@
     "links": []
   },
   {
+    "id": "ecmwf-forecast-0p1",
+    "type": "Collection",
+    "title": "ECMWF Open Data (real-time, 0.1 degree)",
+    "description": "ECMWF Open Data real-time forecasts from the Integrated Forecasting System (IFS) at 0.1-degree resolution. This collection contains assets under the `ifs/0p1/` source path. The `ecmwf-forecast` collection remains the destination for 0.25-degree and legacy 0.4-degree forecasts. The data are provided…",
+    "keywords": ["ECMWF", "forecast", "weather"],
+    "license": "CC-BY-4.0",
+    "extent": {
+      "spatial": { "bbox": [[-180, -90, 180, 90]] },
+      "temporal": { "interval": [[null, null]] }
+    },
+    "item_assets": {
+      "data": { "type": "application/wmo-GRIB2" },
+      "index": { "type": "application/x-ndjson" }
+    },
+    "links": []
+  },
+  {
     "id": "era5-pds",
     "type": "Collection",
     "title": "ERA5 - PDS",
@@ -2196,6 +2213,33 @@
     "links": []
   },
   {
+    "id": "ms-globalbuildingfootprints",
+    "type": "Collection",
+    "title": "Global ML Building Footprints",
+    "description": "Building footprints with estimated heights, extracted by the Microsoft AI for Good Lab from high-resolution aerial imagery with deep learning. This is the Planetary Computer collection of the AI for Good Lab's [Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints),…",
+    "keywords": [
+      "Buildings",
+      "Building Footprints",
+      "Building Height",
+      "Machine Learning",
+      "Aerial Imagery",
+      "Vexcel",
+      "GeoParquet",
+      "AI for Good Lab"
+    ],
+    "license": "ODbL-1.0",
+    "extent": {
+      "spatial": { "bbox": [[-180, -90, 180, 90]] },
+      "temporal": { "interval": [["2014-01-01T00:00:00Z", null]] }
+    },
+    "item_assets": {
+      "buildings": { "type": "application/x-parquet" },
+      "buildings.tiles": { "type": "application/vnd.pmtiles" },
+      "buildings.original": { "type": "application/x-parquet" }
+    },
+    "links": []
+  },
+  {
     "id": "mtbs",
     "type": "Collection",
     "title": "MTBS: Monitoring Trends in Burn Severity",
@@ -2354,6 +2398,41 @@
       "temporal": { "interval": [["1972-03-01T00:00:00Z", "2022-03-31T23:59:59Z"]] }
     },
     "item_assets": { "netcdf": { "type": "application/netcdf" } },
+    "links": []
+  },
+  {
+    "id": "noaa-cdr-sea-ice-concentration",
+    "type": "Collection",
+    "title": "Sea Ice Concentration CDR",
+    "description": "The Sea Ice Concentration Climate Data Record (CDR) provides a consistent daily and monthly time series of sea ice concentrations for both the north and south Polar Regions on a 25 km x 25 km grid. These data can be used to estimate how much of the ocean surface is covered by ice, and monitor change…",
+    "keywords": ["Climate", "NOAA", "Sea ice", "Polar"],
+    "license": "proprietary",
+    "extent": {
+      "spatial": { "bbox": [[-180, -90, 180, 90]] },
+      "temporal": { "interval": [["1978-10-25T00:00:00Z", null]] }
+    },
+    "item_assets": {
+      "netcdf": { "type": "application/x-netcdf" },
+      "cdr_seaice_conc": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "nsidc_bt_seaice_conc": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      },
+      "nsidc_nt_seaice_conc": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      },
+      "qa_of_cdr_seaice_conc": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      },
+      "stdev_of_cdr_seaice_conc": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      },
+      "spatial_interpolation_flag": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      },
+      "temporal_interpolation_flag": {
+        "type": "image/tiff; application=geotiff; profile=cloud-optimized"
+      }
+    },
     "links": []
   },
   {
@@ -2587,6 +2666,44 @@
     "item_assets": {
       "cog": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
       "grib2": { "type": "application/wmo-GRIB2" }
+    },
+    "links": []
+  },
+  {
+    "id": "noaa-nclimgrid-daily-prelim",
+    "type": "Collection",
+    "title": "Preliminary Daily NOAA U.S. Climate Gridded Dataset (NClimGrid)",
+    "description": "The [NOAA U.S. Climate Gridded Dataset (NClimGrid)](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc:C00332) consists of four climate variables derived from the [Global Historical Climatology Network daily (GHCNd)](https://www.ncei.noaa.gov/products/land-based-station/…",
+    "keywords": ["United States", "NOAA", "NClimGrid", "Climate", "Precipitation", "Temperature"],
+    "license": "proprietary",
+    "extent": {
+      "spatial": { "bbox": [[-124.7083, 24.5417, -67, 49.375]] },
+      "temporal": { "interval": [["1951-01-01T00:00:00Z", null]] }
+    },
+    "item_assets": {
+      "prcp": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tavg": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tmax": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tmin": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" }
+    },
+    "links": []
+  },
+  {
+    "id": "noaa-nclimgrid-daily-scaled",
+    "type": "Collection",
+    "title": "Scaled Daily NOAA U.S. Climate Gridded Dataset (NClimGrid)",
+    "description": "The [NOAA U.S. Climate Gridded Dataset (NClimGrid)](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc:C00332) consists of four climate variables derived from the [Global Historical Climatology Network daily (GHCNd)](https://www.ncei.noaa.gov/products/land-based-station/…",
+    "keywords": ["United States", "NOAA", "NClimGrid", "Climate", "Precipitation", "Temperature"],
+    "license": "proprietary",
+    "extent": {
+      "spatial": { "bbox": [[-124.7083, 24.5417, -67, 49.375]] },
+      "temporal": { "interval": [["1951-01-01T00:00:00Z", null]] }
+    },
+    "item_assets": {
+      "prcp": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tavg": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tmax": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
+      "tmin": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" }
     },
     "links": []
   },
