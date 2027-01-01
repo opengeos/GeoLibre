@@ -2092,6 +2092,14 @@ output when a build actually runs. Rebuild, or delete the stale directory.
 
 ## Generated files and cross-file sync
 
+- **App icons.** Every icon (desktop, MSIX, iOS, Android, PWA, Chrome extension,
+  F-Droid, docs site) is drawn from
+  `apps/geolibre-desktop/src-tauri/icons/geolibre.svg`. Edit the SVG, then run
+  `scripts/generate-icons.sh` (needs `rsvg-convert`, ImageMagick 7, and
+  `npm install`); do not edit the PNG, ICO, or ICNS files, and do not commit
+  plain `tauri icon` output, which ignores the iOS and Android padding the script
+  applies.
+
 - **The network endpoints page.** [`network-endpoints.md`](network-endpoints.md)
   lists every external host the app contacts, by hand. A change that adds one
   (a basemap, plugin, relay route in `workers/tiles`, CDN asset, or default

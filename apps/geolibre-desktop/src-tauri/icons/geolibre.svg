@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>GeoLibre</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2F9BDB"/>
+      <stop offset="1" stop-color="#1F82C4"/>
+    </linearGradient>
+    <linearGradient id="sky2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2A7DB8"/>
+      <stop offset="1" stop-color="#2271AC"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2A69AC"/>
+      <stop offset="1" stop-color="#1D5596"/>
+    </linearGradient>
+    <linearGradient id="lime" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#90C846"/>
+      <stop offset="1" stop-color="#79B236"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#56A84B"/>
+      <stop offset="1" stop-color="#3F8F3A"/>
+    </linearGradient>
+    <linearGradient id="or" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F39A3B"/>
+      <stop offset="1" stop-color="#E67F22"/>
+    </linearGradient>
+    <linearGradient id="cog" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2F8FD6"/>
+      <stop offset="1" stop-color="#1B4F8F"/>
+    </linearGradient>
+  </defs>
+  <!-- Cog: same geometry as the RustGIS logo -->
+  <path d="M201.13,51.22 L221.74,46.79 L229.01,11.49 L282.99,11.49 L290.26,46.79 L310.87,51.22 L330.94,57.69 L354.88,30.75 L401.64,57.74 L390.28,91.95 L405.91,106.09 L420.05,121.72 L454.26,110.36 L481.25,157.12 L454.31,181.06 L460.78,201.13 L465.21,221.74 L500.51,229.01 L500.51,282.99 L465.21,290.26 L460.78,310.87 L454.31,330.94 L481.25,354.88 L454.26,401.64 L420.05,390.28 L405.91,405.91 L390.28,420.05 L401.64,454.26 L354.88,481.25 L330.94,454.31 L310.87,460.78 L290.26,465.21 L282.99,500.51 L229.01,500.51 L221.74,465.21 L201.13,460.78 L181.06,454.31 L157.12,481.25 L110.36,454.26 L121.72,420.05 L106.09,405.91 L91.95,390.28 L57.74,401.64 L30.75,354.88 L57.69,330.94 L51.22,310.87 L46.79,290.26 L11.49,282.99 L11.49,229.01 L46.79,221.74 L51.22,201.13 L57.69,181.06 L30.75,157.12 L57.74,110.36 L91.95,121.72 L106.09,106.09 L121.72,91.95 L110.36,57.74 L157.12,30.75 L181.06,57.69 Z" fill="url(#cog)"/>
+  <circle cx="256" cy="256" r="184" fill="#FFFFFF"/>
+  <!-- OpenGeos globe -->
+  <g transform="translate(256 256) scale(0.8469) translate(-256 -231)">
+    <path d="M212.74,39.83 A196,196 0 0,1 365.18,68.22 C343,73 319,81 297,89 C272,69 243,53 212.74,39.83 Z" fill="url(#or)"/>
+    <path d="M442.43,170.51 A196,196 0 0,1 438.05,303.62 C432,276 422,250 409,226 C422,209 434,190 442.43,170.51 Z" fill="url(#or)"/>
+    <path d="M176.49,51.85 C252,85 313,132 357,193 C332,224 305,251 276,276 C222,212 155,172 76.00,153.43 A196,196 0 0,1 176.49,51.85 Z" fill="url(#sky)"/>
+    <path d="M105.84,105.03 C184,137 246,190 293,261 L276,276 C222,212 155,172 76.00,153.43 A196,196 0 0,1 105.84,105.03 Z" fill="url(#sky2)"/>
+    <path d="M66.45,181.12 C106,190 143,206 177,230 C146,270 123,313 107.75,359.21 A196,196 0 0,1 66.45,181.12 Z" fill="url(#navy)"/>
+    <path d="M200,246 C219,259 237,276 253,297 C214,329 172,357 129,381 C143,331 168,285 200,246 Z" fill="url(#lime)"/>
+    <path d="M272,320 C294,349 312,381 324.27,414.73 A196,196 0 0,1 150.77,396.36 C194,374 235,349 272,320 Z" fill="url(#green)"/>
+    <path d="M373,220 C396,256 412,295 420.90,336.94 A196,196 0 0,1 352.38,401.67 C340,363 321,329 295,299 C324,275 350,249 373,220 Z" fill="url(#lime)"/>
+    <path d="M310,287 C330,322 344,360 352.38,401.67 C340,363 321,329 295,299 Z" fill="url(#green)"/>
+    <path d="M318,107 C341,98 364,91 386.40,84.67 A196,196 0 0,1 429.47,139.76 L395,199 C374,162 349,132 318,107 Z" fill="url(#or)"/>
+  </g>
+</svg>
