@@ -12,6 +12,8 @@
  * project never carries a signature or a session token.
  */
 
+import { decodeXmlEntities } from "./xml-entities";
+
 /** A bucket and object key, with the endpoint the URL named, if any. */
 export interface S3ObjectLocation {
   bucket: string;
@@ -575,30 +577,9 @@ export interface S3ListPage {
   nextContinuationToken?: string;
 }
 
-function decodeXmlText(value: string): string {
-  return value
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (match, raw: string) => {
-      const code = Number(raw);
-      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (match, raw: string) => {
-      const code = parseInt(raw, 16);
-      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
-    })
-    .replace(/&amp;/g, "&");
-}
-
 function xmlTag(block: string, tag: string): string | undefined {
   const match = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
-  return match ? decodeXmlText(match[1]) : undefined;
+  return match ? decodeXmlEntities(match[1]) : undefined;
 }
 
 function xmlBlocks(xml: string, tag: string): string[] {
