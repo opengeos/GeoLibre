@@ -489,6 +489,12 @@ describe("buildSld", () => {
     assert.ok(sld.includes(String(Number(minAtZoom12.toFixed(6)))));
   });
 
+  it("measures scale on MapLibre's 512px world, not the 256px tile grid", () => {
+    const worldMeters = 2 * Math.PI * 6378137;
+    const scaleAtZoom0 = worldMeters / 512 / 0.00028;
+    assert.ok(Math.abs(OGC_SCALE_DENOMINATOR_AT_ZOOM_0 - scaleAtZoom0) < 1e-3);
+  });
+
   it("warns for meters-scaled and proportional (data-driven) sizing", () => {
     const meters = buildSld(layer({ style: style({ strokeWidthUnit: "meters" }) }), polygons());
     assert.ok(meters.warnings.some((w) => /map units \(meters\)/.test(w)));
