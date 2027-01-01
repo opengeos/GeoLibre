@@ -1,6 +1,7 @@
 import { getLayerFeatureCount, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import { fetchSqlStatus, runSedonaSql } from "@geolibre/processing";
-import { tableFromIPC } from "apache-arrow";
+import { tableFromIPC, type Table } from "apache-arrow";
+import { arrowTableToJsonRows } from "./arrow-json-rows";
 import { IS_MAS_BUILD } from "./build-flags";
 import { loadCereusDb, type CereusInstance } from "./cereus-loader";
 import { buildGeometryProjectionQuery } from "./pglite-sql";
@@ -247,14 +248,16 @@ function flattenProperties(
 interface DescribedQuery {
   columnNames: string[];
   geometryColumnIndex: number;
+  /** The statement's full result. */
+  table: Table;
 }
 
 /**
  * Describe the user's statement to learn its result columns and find the
  * geometry column. The schema is read from the Arrow IPC of the statement
  * itself: CereusDB short-circuits a `LIMIT 0` probe to an empty stream with no
- * field schema, so it is run in full and the Arrow result discarded (the rows
- * are re-fetched as JSON afterwards). The geometry column is detected from the
+ * field schema, so it is run in full and the Arrow result returned for the
+ * caller to read the rows from. The geometry column is detected from the
  * Arrow schema's GeoArrow extension metadata, falling back to a column-name
  * heuristic. Returns null when the statement cannot be described as a query
  * (e.g. DDL).
@@ -268,7 +271,8 @@ async function describeQuery(
     // than a `LIMIT 0` probe: CereusDB short-circuits `LIMIT 0` to an empty
     // stream with no field schema, which would lose every column name.
     const ipc = await db.sql(statement);
-    const fields = tableFromIPC(ipc).schema.fields;
+    const table = tableFromIPC(ipc);
+    const fields = table.schema.fields;
     const columnNames = fields.map((field) => String(field.name));
     const byExtensionIndex = fields.findIndex((field) => {
       const ext = field.metadata?.get?.("ARROW:extension:name");
@@ -281,8 +285,20 @@ async function describeQuery(
     return {
       columnNames,
       geometryColumnIndex,
+      table,
     };
   } catch {
+    return null;
+  }
+}
+
+/** Read the rows of an Arrow result, or null when they must come from `sqlJSON`. */
+function readArrowRows(table: Table): Record<string, unknown>[] | null {
+  try {
+    return arrowTableToJsonRows(table);
+  } catch (error) {
+    // A cell Arrow cannot decode must not fail a query the engine can answer.
+    console.warn("[GeoLibre] Could not read a Sedona result from Arrow", error);
     return null;
   }
 }
@@ -347,7 +363,10 @@ async function runCereusQuery(statement: string, layers: GeoLibreLayer[]): Promi
       } satisfies SqlQueryResult;
     }
 
-    const queryRows = await db.sqlJSON(statement);
+    // The statement already ran in full above. Run it again only when it could
+    // not be described or its result has a type the Arrow reader does not cover.
+    const queryRows =
+      (described && readArrowRows(described.table)) ?? (await db.sqlJSON(statement));
     const baseColumns = described?.columnNames?.length
       ? described.columnNames
       : queryRows[0]
