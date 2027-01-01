@@ -336,10 +336,9 @@ credentials with every request. For multi-user or SSO needs, put an auth proxy
 such as `oauth2-proxy` or Authelia in front of the unmodified image instead (see
 [Self-Hosting & Private Data](self-hosting.md#putting-both-behind-one-auth-layer)
 for a worked example that also covers the data behind it).
-Also see the note in
-[`docker/nginx.conf`](https://github.com/opengeos/GeoLibre/blob/main/docker/nginx.conf)
-about dropping the `localhost` CSP allowances before exposing the image
-publicly.
+Before exposing the image publicly, also set `GEOLIBRE_CSP_ALLOW_LOOPBACK=0`, so
+the page cannot connect to services on a visitor's own computer (see
+[Self-Hosting & Private Data](self-hosting.md)).
 
 #### Clerk sign-in gate (optional)
 

@@ -189,7 +189,7 @@ RUN groupadd --gid 1000 geolibre \
 # (and ws:// equivalents) in connect-src for local-dev data sources (PMTiles/COGs
 # from a dev server on another port). This image is intended for local/single-user
 # use; on a public host those allowances let the served JS probe each visitor's
-# loopback. Drop them from the CSP before publishing publicly.
+# loopback. Run it with GEOLIBRE_CSP_ALLOW_LOOPBACK=0 there to drop them.
 # Ship nginx.conf as an immutable template (not loaded directly). entrypoint.sh
 # renders it to /etc/nginx/conf.d/default.conf on every boot, substituting the
 # per-launch sidecar token, so a container restart never keeps a stale token.

@@ -559,6 +559,10 @@ case "$(trim "${GEOLIBRE_DISABLE_REGIONAL_BASEMAPS:-}" | tr '[:upper:]' '[:lower
   0 | false) echo "Regional basemaps (served from mainland China): enabled" ;;
 esac
 
+case "$(trim "${GEOLIBRE_CSP_ALLOW_LOOPBACK:-}" | tr '[:upper:]' '[:lower:]')" in
+  0 | false) echo "Content-Security-Policy: loopback connections blocked (GEOLIBRE_CSP_ALLOW_LOOPBACK)." ;;
+esac
+
 if [ -n "$(trim "${GEOLIBRE_CLERK_PUBLISHABLE_KEY:-}")" ]; then
   # Lower-cased to match the Python validator above, which compares after
   # `.lower()` — so a spelling like `TRue` enables the screen and must not then
@@ -665,6 +669,17 @@ if auth0_domain:
         )
     auth0_frame_src = f" https://{auth0_host}"
 
+# Loopback in connect-src lets local development read data from a dev server on
+# another port. On a shared host loopback is the machine of each visitor, so an
+# operator can leave it out. An unrecognized value stops the boot: an operator
+# who meant to close this must not get it open.
+loopback_setting = os.environ.get("GEOLIBRE_CSP_ALLOW_LOOPBACK", "").strip().lower()
+if loopback_setting not in ("", "0", "1", "false", "true"):
+    raise SystemExit("ERROR: GEOLIBRE_CSP_ALLOW_LOOPBACK must be 1, true, 0, or false.")
+loopback_src = ""
+if loopback_setting not in ("0", "false"):
+    loopback_src = " http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*"
+
 def _trusted_header_value(env_name, example, allow_underscores=True):
     header = os.environ.get(env_name, "").strip()
     if not header:
@@ -699,6 +714,8 @@ rendered = (
         "__GEOLIBRE_USER_HEADER_VALUE__", user_header_value
     ).replace(
         "__GEOLIBRE_ROLES_HEADER_VALUE__", roles_header_value
+    ).replace(
+        "__GEOLIBRE_LOOPBACK_CONNECT_SRC__", loopback_src
     ).replace(
         "__GEOLIBRE_COLLAB_CONNECT_SRC__", collab_src
     ).replace(

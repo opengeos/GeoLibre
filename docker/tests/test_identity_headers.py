@@ -117,6 +117,59 @@ def test_entrypoint_enables_trusted_header_mode_only_when_user_header_configured
     assert "export GEOLIBRE_TRUST_IDENTITY_HEADERS=1" in text
 
 
+LOOPBACK_SOURCES = {
+    "http://127.0.0.1:*",
+    "http://localhost:*",
+    "ws://127.0.0.1:*",
+    "ws://localhost:*",
+}
+
+
+def _app_connect_src(rendered: str) -> list[str]:
+    """Return the connect-src sources of the app policy, the one that names the relay."""
+    policies = re.findall(r'add_header Content-Security-Policy "([^"]*)" always;', rendered)
+    (policy,) = [policy for policy in policies if "wss://collab.geolibre.app" in policy]
+    (connect_src,) = [
+        directive.split()[1:]
+        for directive in policy.split(";")
+        if directive.split()[:1] == ["connect-src"]
+    ]
+    return connect_src
+
+
+@pytest.mark.parametrize("value", [None, "", "1", " True "])
+def test_nginx_allows_loopback_connections_by_default(tmp_path: Path, value: str | None) -> None:
+    env = {} if value is None else {"GEOLIBRE_CSP_ALLOW_LOOPBACK": value}
+    proc = _render_nginx_conf(tmp_path, env)
+    assert proc.returncode == 0, proc.stderr
+    connect_src = _app_connect_src((tmp_path / "default.conf").read_text(encoding="utf-8"))
+    assert LOOPBACK_SOURCES <= set(connect_src)
+
+
+@pytest.mark.parametrize("value", ["0", " False "])
+def test_nginx_drops_loopback_connections_when_disabled(tmp_path: Path, value: str) -> None:
+    allowed = _render_nginx_conf(tmp_path, {})
+    assert allowed.returncode == 0, allowed.stderr
+    before = _app_connect_src((tmp_path / "default.conf").read_text(encoding="utf-8"))
+
+    proc = _render_nginx_conf(tmp_path, {"GEOLIBRE_CSP_ALLOW_LOOPBACK": value})
+    assert proc.returncode == 0, proc.stderr
+    rendered = (tmp_path / "default.conf").read_text(encoding="utf-8")
+    assert _app_connect_src(rendered) == [
+        source for source in before if source not in LOOPBACK_SOURCES
+    ]
+    for policy in re.findall(r"add_header Content-Security-Policy .*", rendered):
+        assert "localhost" not in policy
+        assert "127.0.0.1" not in policy
+
+
+def test_entrypoint_rejects_unknown_loopback_setting(tmp_path: Path) -> None:
+    proc = _render_nginx_conf(tmp_path, {"GEOLIBRE_CSP_ALLOW_LOOPBACK": "off"})
+    assert proc.returncode != 0
+    assert "ERROR: GEOLIBRE_CSP_ALLOW_LOOPBACK must be 1, true, 0, or false." in proc.stderr
+    assert not (tmp_path / "default.conf").exists()
+
+
 def test_nginx_rendered_config_has_0640_permissions(tmp_path: Path) -> None:
     proc = _render_nginx_conf(tmp_path, {})
     assert proc.returncode == 0, proc.stderr
