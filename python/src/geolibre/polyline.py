@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Sequence
+
+_UNPAIRED_BACKSLASH_RE = re.compile(r'\\(?![\'"])')
+
+
+def _has_unpaired_backslash(encoded: str) -> bool:
+    """Return True if ``encoded`` has a backslash outside a ``\\\\`` pair or quote escape.
+
+    Quotes are not valid polyline characters (ASCII 34 and 39 are below 63), so
+    ``\\"`` and ``\\'`` only occur in escaped text and are still unescaped below.
+    """
+    return bool(_UNPAIRED_BACKSLASH_RE.search(encoded.replace("\\\\", "")))
 
 
 def unescape_polyline(encoded: str) -> str:
     """Unescape double-escaped backslashes in a polyline string.
+
+    A backslash is also an ordinary polyline character, so two can follow each
+    other in a string that was never escaped. Escaping doubles every backslash,
+    so an unpaired backslash means the string is raw and returned unchanged.
 
     Args:
         encoded: Polyline string containing escaped characters like `\\\\`.
@@ -17,6 +33,8 @@ def unescape_polyline(encoded: str) -> str:
     """
     if not encoded or not isinstance(encoded, str):
         return ""
+    if _has_unpaired_backslash(encoded):
+        return encoded
     return encoded.replace("\\\\", "\\").replace('\\"', '"').replace("\\'", "'")
 
 
@@ -198,6 +216,10 @@ def polyline_to_geojson(
         if not clean_str:
             continue
         coords, complete = _decode_polyline_detailed(clean_str, precision, unescape)
+        if unescape and not complete and "\\" in clean_str:
+            raw_coords, raw_complete = _decode_polyline_detailed(clean_str, precision, False)
+            if raw_complete:
+                coords, complete = raw_coords, raw_complete
         if complete and len(coords) >= 2:
             feature_props = dict(props)
             if len(lines) > 1 and "name" not in feature_props:

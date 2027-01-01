@@ -32,6 +32,7 @@ import {
   type GeoLensFeatureUpdate,
   type GeoLensFetch,
 } from "@geolibre/plugins/geolens-api";
+import { mapWithLimit } from "@geolibre/plugins/lidar-tiles";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   buildChangeSet,
@@ -209,6 +210,9 @@ class RunStop extends Error {
 /** How many rows past the download limit the lost-insert search reads. */
 const RECOVERY_EXTRA_FEATURES = 10_000;
 
+/** How many features are read from the server at once. Writes stay one at a time. */
+const FEATURE_READ_CONCURRENCY = 6;
+
 /** A live GeoLens connection for syncing. */
 export interface GeoLensConnection {
   client: GeoLensClientOptions;
@@ -254,13 +258,11 @@ export function createGeoLensSyncAdapter(
       const byKey = new Map<string, Feature | null>();
       const insertMatches = new Map<string, string>();
       try {
-        for (const key of keys) {
-          const theirs = await fetchDatasetFeature(
-            client,
-            target.datasetId,
-            Number(key),
-            fetchImpl,
-          );
+        const versions = await mapWithLimit(keys, FEATURE_READ_CONCURRENCY, (key) =>
+          fetchDatasetFeature(client, target.datasetId, Number(key), fetchImpl),
+        );
+        for (const [index, key] of keys.entries()) {
+          const theirs = versions[index];
           const mine = updates.get(key)?.feature;
           if (theirs && mine) {
             theirs.properties = sharedProperties(theirs.properties, mine.properties);
@@ -427,21 +429,20 @@ export async function reconcileGeoLensLayerAfterSync(
   // save still sees them as differing and they come back for review.
   const unread = new Set<string>(theirsKeys);
   if (deps.connection && theirsKeys.size) {
-    for (const key of theirsKeys) {
+    const { client, fetchImpl } = deps.connection;
+    const reads = await mapWithLimit([...theirsKeys], FEATURE_READ_CONCURRENCY, async (key) => {
       try {
-        theirs.set(
-          key,
-          await fetchDatasetFeature(
-            deps.connection.client,
-            target.datasetId,
-            Number(key),
-            deps.connection.fetchImpl,
-          ),
-        );
-        unread.delete(key);
+        const feature = await fetchDatasetFeature(client, target.datasetId, Number(key), fetchImpl);
+        return { key, feature };
       } catch {
         // Leave that feature and its base as they are.
+        return null;
       }
+    });
+    for (const read of reads) {
+      if (!read) continue;
+      theirs.set(read.key, read.feature);
+      unread.delete(read.key);
     }
   }
   const next: GeoLensFeatureBaseline = new Map(baseline);

@@ -149,6 +149,11 @@ describe("polyline codec", () => {
       assert.equal(unescapePolyline("abc\\tdef"), "abc\\tdef");
       assert.equal(unescapePolyline("a\\\"b\\'c\\\\d"), "a\"b'c\\d");
     });
+
+    it("leaves a string with an unpaired backslash alone, since it was never escaped", () => {
+      assert.equal(unescapePolyline("ab\\\\cd\\e"), "ab\\\\cd\\e");
+      assert.equal(unescapePolyline("ab\\\\\\c"), "ab\\\\\\c");
+    });
   });
 
   describe("batchDecodePolylines", () => {
@@ -164,6 +169,40 @@ describe("polyline codec", () => {
       const text = "_p~iF~ps|U_ulLnnqC_mqNvxq`@;_p~iF~ps|U_ulLnnqC_mqNvxq`@";
       const fc = batchDecodePolylines(text, { precision: 5, delimiter: ";" });
       assert.equal(fc.features.length, 2);
+    });
+
+    it("reads back an encoded line that has two backslashes in a row", () => {
+      // A step of -15 units encodes to a single backslash.
+      const line: [number, number][] = [
+        [7.5, 46.5],
+        [7.49985, 46.49985],
+        [7.4999, 46.4999],
+        [7.5, 46.49975],
+      ];
+      const encoded = encodePolyline(line);
+      assert.ok(encoded.includes("\\\\"));
+      const escaped = JSON.stringify(encoded).slice(1, -1);
+      for (const text of [encoded, escaped]) {
+        const fc = batchDecodePolylines(text);
+        assert.equal(fc.features.length, 1);
+        assert.deepEqual(fc.features[0].geometry.coordinates, line);
+      }
+    });
+
+    it("falls back to raw decoding when a raw line has only paired backslashes", () => {
+      // Point 2 has delta (-15, -15) -> "\\", with no unpaired backslash elsewhere.
+      const line: [number, number][] = [
+        [0, 0],
+        [-0.00015, -0.00015],
+      ];
+      const encoded = encodePolyline(line);
+      assert.equal(encoded, "??\\\\");
+      const escaped = JSON.stringify(encoded).slice(1, -1);
+      for (const text of [encoded, escaped]) {
+        const fc = batchDecodePolylines(text, { precision: 5, unescape: true });
+        assert.equal(fc.features.length, 1);
+        assert.deepEqual(fc.features[0].geometry.coordinates, line);
+      }
     });
 
     it("supports asMultiLine to merge into a single MultiLineString feature", () => {

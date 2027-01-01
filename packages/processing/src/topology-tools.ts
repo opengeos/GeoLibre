@@ -31,6 +31,7 @@ import type {
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { geodesicDistance, geodesicRingArea, isLonLat } from "@geolibre/core/geodesic";
+import { StaticRTree } from "./spatial-index";
 import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 // Mirrors the same helper in vector-tools.ts, h3-tools.ts and registry.ts;
@@ -731,6 +732,9 @@ function compareValues(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b));
 }
 
+/** Max unindexed surviving claims scanned linearly before packing into a StaticRTree level. */
+const CLAIM_SCAN_LIMIT = 500;
+
 /**
  * Resolve overlaps in a polygon layer: every area covered by more than one
  * polygon is kept by exactly one of them, chosen by `rule`, and cut out of the
@@ -791,12 +795,49 @@ export function resolvePolygonOverlaps(
     });
   }
 
-  const claimed: { geometry: Polygon | MultiPolygon; box: BBox }[] = [];
+  type Claim = { geometry: Polygon | MultiPolygon; box: BBox };
+  /** Surviving polygons already handled, in rank order. */
+  const claimed: Claim[] = [];
+  // Disjoint, rank-ordered StaticRTree levels over `claimed[0..indexedCount)`.
+  // Indexing only surviving clipped boxes avoids both removed/unprocessed
+  // candidates and floating-point containment assumptions; geometric merging
+  // bounds the number of trees to O(log N) while keeping the tail <= limit.
+  const indexLevels: { start: number; count: number; tree: StaticRTree }[] = [];
+  let indexedCount = 0;
+
+  const indexTail = (): void => {
+    let start = indexedCount;
+    let count = claimed.length - indexedCount;
+    while (indexLevels.length > 0 && indexLevels[indexLevels.length - 1].count <= count) {
+      const prev = indexLevels.pop();
+      if (!prev) break;
+      start = prev.start;
+      count += prev.count;
+    }
+    const built = new StaticRTree(count);
+    for (let i = start; i < claimed.length; i += 1) {
+      const box = claimed[i].box;
+      built.add(box[0], box[1], box[2], box[3], i);
+    }
+    built.finish();
+    indexLevels.push({ start, count, tree: built });
+    indexedCount = claimed.length;
+  };
+
   const output = new Map<number, Feature | null>();
   let modified = 0;
   let removed = 0;
   for (const entry of order) {
-    const blockers = claimed.filter((c) => bboxesIntersect(c.box, entry.box));
+    const blockers: Claim[] = [];
+    const [minX, minY, maxX, maxY] = entry.box;
+    for (const level of indexLevels) {
+      for (const idx of level.tree.search(minX, minY, maxX, maxY, true)) {
+        blockers.push(claimed[idx]);
+      }
+    }
+    for (let i = indexedCount; i < claimed.length; i += 1) {
+      if (bboxesIntersect(claimed[i].box, entry.box)) blockers.push(claimed[i]);
+    }
     let geometry: Polygon | MultiPolygon | null = entry.feature.geometry;
     if (blockers.length > 0) {
       const result = difference(
@@ -831,6 +872,7 @@ export function resolvePolygonOverlaps(
     }
     output.set(entry.index, { ...entry.feature, geometry });
     claimed.push({ geometry, box: geometryBBox(geometry) });
+    if (claimed.length - indexedCount >= CLAIM_SCAN_LIMIT) indexTail();
   }
 
   const features: Feature[] = [];

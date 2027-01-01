@@ -275,10 +275,19 @@ function encodeUtf8Truncated(text: string, maxBytes: number): Uint8Array {
 
 function decimalPlaces(value: number): number {
   if (Number.isInteger(value)) return 0;
-  const text = String(value);
-  const dot = text.indexOf(".");
-  if (dot < 0) return 0;
-  return Math.min(15, text.length - dot - 1);
+  // Below 1e-6 String() switches to an exponent: 1.2e-7 has eight decimals.
+  const [mantissa, exponent = "0"] = String(value).split("e");
+  const fraction = mantissa.split(".")[1]?.length ?? 0;
+  return Math.min(15, Math.max(0, fraction - Number(exponent)));
+}
+
+/** The text of a number in a column with `decimals` decimals. */
+function numberText(value: number, decimals: number): string {
+  const text = decimals > 0 ? value.toFixed(decimals) : String(value);
+  // Below 1e-6, rounding to the column's decimals could lose most or all of the
+  // digits, so keep the exponent (GDAL and shpjs read it). Larger values are
+  // rounded, so that they have no more decimals than the field header declares.
+  return Math.abs(value) < 1e-6 && Number(text) !== value ? String(value) : text;
 }
 
 function planField(key: string, name: string, values: unknown[]): DbfField {
@@ -314,9 +323,11 @@ function planField(key: string, name: string, values: unknown[]): DbfField {
     let length = 1;
     for (const value of values) {
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
-      const text = decimals > 0 ? value.toFixed(decimals) : String(value);
-      length = Math.max(length, text.length);
+      length = Math.max(length, numberText(value, decimals).length);
     }
+    // An exponent text can be shorter than the decimals (1e-16 in a column with
+    // 15), but a field must be wide enough for its decimals, a digit and the dot.
+    if (decimals > 0) length = Math.max(length, decimals + 2);
     return { key, name, type: "N", length: Math.min(length, 33), decimals };
   }
 
@@ -341,7 +352,7 @@ function encodeDbfValue(value: unknown, field: DbfField): Uint8Array {
 
   if (field.type === "N") {
     if (typeof value !== "number" || !Number.isFinite(value)) return cell;
-    let text = field.decimals > 0 ? value.toFixed(field.decimals) : String(value);
+    let text = numberText(value, field.decimals);
     if (text.length > field.length) text = text.slice(0, field.length);
     // Numbers are right-justified in DBF.
     const bytes = TEXT_ENCODER.encode(text);

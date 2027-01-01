@@ -25,9 +25,14 @@ export function utmLatBand(lat: number): string {
   return bands[idx];
 }
 
-/** UTM zone designation such as "37T" for a longitude/latitude. */
+/**
+ * UTM zone designation such as "37T" for a longitude/latitude, applying the
+ * Norway/Svalbard exceptions inside the UTM latitude bands (-80° to 84°).
+ * Outside those bands, returns the regular 6°-wide zone number without a band
+ * letter.
+ */
 export function utmZoneDesignation(lon: number, lat: number): string {
-  return `${utmZoneForLon(lon)}${utmLatBand(lat)}`;
+  return `${utmZoneNumber(lon, lat)}${utmLatBand(lat)}`;
 }
 
 /** proj4 definition string for a WGS84 UTM zone (northern or southern). */

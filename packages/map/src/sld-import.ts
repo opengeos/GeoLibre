@@ -794,6 +794,14 @@ function renderRuleColor(paint: RulePaint): string | undefined {
   return paint.fillColor ?? paint.strokeColor;
 }
 
+/** A shape marker's Size sets markerSize, not a circle radius (see applyPaint). */
+function ruleCircleRadius(paint: RulePaint, base: RulePaint): number | undefined {
+  if (paint.pointSize === undefined || paint.pointSize === base.pointSize) return undefined;
+  const name = paint.hasPointMark ? paint.wellKnownName : undefined;
+  if (name && name !== "circle" && WELL_KNOWN_NAME_TO_SHAPE[name]) return undefined;
+  return paint.pointSize / 2;
+}
+
 /** Classify the render rules and write the renderer fields onto the patch. */
 function classifyRenderRules(
   renderRules: RenderRule[],
@@ -966,15 +974,7 @@ function classifyRenderRules(
       paint.fillOpacity !== undefined && paint.fillOpacity !== basePaint.fillOpacity
         ? paint.fillOpacity
         : undefined;
-    // Size is a circle radius only for a plain circle mark (mirrors applyPaint,
-    // where a shape marker's Size is the marker size instead).
-    const markName = paint.hasPointMark ? paint.wellKnownName : undefined;
-    const isShapeMarker =
-      !!markName && markName !== "circle" && !!WELL_KNOWN_NAME_TO_SHAPE[markName];
-    const circleRadius =
-      !isShapeMarker && paint.pointSize !== undefined && paint.pointSize !== basePaint.pointSize
-        ? paint.pointSize / 2
-        : undefined;
+    const circleRadius = ruleCircleRadius(paint, basePaint);
     vectorRules.push({
       id: `sld-rule-${index}`,
       // The exporter writes each rule's label as its Title; recover it so the
@@ -1010,6 +1010,7 @@ function classifyRenderRules(
     elsePaint?.fillOpacity !== undefined && elsePaint.fillOpacity !== basePaint.fillOpacity
       ? elsePaint.fillOpacity
       : undefined;
+  const elseCircleRadius = elsePaint && ruleCircleRadius(elsePaint, basePaint);
   vectorRules.push({
     id: "sld-rule-else",
     label: elseRule ? (readTitle(elseRule.node) ?? "") : "",
@@ -1023,6 +1024,7 @@ function classifyRenderRules(
     ...(elseStrokeColor !== undefined ? { strokeColor: elseStrokeColor } : {}),
     ...(elseStrokeWidth !== undefined ? { strokeWidth: elseStrokeWidth } : {}),
     ...(elseFillOpacity !== undefined ? { fillOpacity: elseFillOpacity } : {}),
+    ...(elseCircleRadius !== undefined ? { circleRadius: elseCircleRadius } : {}),
   });
   patch.vectorStyleMode = "rule-based";
   patch.vectorRules = vectorRules;

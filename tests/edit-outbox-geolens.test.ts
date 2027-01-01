@@ -395,6 +395,101 @@ describe("GeoLens columns added after the layer was loaded", () => {
   });
 });
 
+describe("GeoLens reads in parallel", () => {
+  /** A server of `count` rows that answers item reads late, the first ones last. */
+  function slowServer(count: number) {
+    const server = new FakeGeoLens();
+    for (let gid = 1; gid <= count; gid++) server.rows.set(gid, building(gid, gid * 10));
+    const loaded = [...server.rows.values()].map((f) => structuredClone(f));
+    const load = { reads: 0, peakReads: 0, writes: 0, peakWrites: 0 };
+    const answer = server.fetch;
+    server.fetch = async (url, init) => {
+      const read = (init?.method ?? "GET") === "GET";
+      const gid = Number(url.split("/").pop());
+      if (read) load.peakReads = Math.max(load.peakReads, ++load.reads);
+      else load.peakWrites = Math.max(load.peakWrites, ++load.writes);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, read ? 2 * (count - gid) : 1));
+        return await answer(url, init);
+      } finally {
+        if (read) load.reads -= 1;
+        else load.writes -= 1;
+      }
+    };
+    return { server, load, baseline: captureFeatureBaseline(fc(loaded)) };
+  }
+  const fc = (features: Feature[]): FeatureCollection => ({ type: "FeatureCollection", features });
+
+  it("reads several features at once, in order, and still writes one at a time", async () => {
+    const { server, load, baseline } = slowServer(20);
+    const edited = Array.from({ length: 20 }, (_, i) => building(i + 1, 1000 + i));
+    const entry = entryFor(edited, baseline);
+    const adapter = createGeoLensSyncAdapter(entry, server.connection());
+    const keys = entry.ops.map((op) => op.key!);
+    const { byKey } = await adapter.fetchRemote(entry, keys, []);
+    assert.deepEqual([...byKey.keys()], keys);
+    for (const [key, theirs] of byKey) assert.equal(theirs!.properties!.height, Number(key) * 10);
+    assert.equal(load.peakReads, 6);
+
+    const outcome = await syncOutboxEntry(entry, adapter);
+    assert.equal(outcome.entry, null);
+    assert.equal(server.rows.get(20)!.properties!.height, 1019);
+    assert.equal(load.peakWrites, 1);
+  });
+
+  it("brings kept-theirs features back in order and leaves an unread one alone", async () => {
+    const { server, load, baseline } = slowServer(10);
+    // All ten were deleted here; the server's versions are kept.
+    const entry = entryFor([], baseline);
+    const keys = entry.ops.map((op) => op.key!);
+    const answer = server.fetch;
+    server.fetch = async (url, init) => {
+      const result = await answer(url, init);
+      return url.endsWith("/4") ? { ok: false, status: 500, json: async () => ({}) } : result;
+    };
+    server.rows.set(5, building(5, 555));
+    let layer = {
+      id: "geolens-layer",
+      geojson: fc([]),
+      metadata: {},
+    } as unknown as GeoLibreLayer;
+    let base = baseline;
+    await reconcileGeoLensLayerAfterSync(
+      entry,
+      {
+        kind: "synced",
+        entry: null,
+        inserted: 0,
+        updated: 0,
+        deleted: 0,
+        alreadyApplied: 0,
+        keptTheirs: keys.length,
+        insertedKeys: new Map(),
+        touchedKeys: [],
+        theirsKeys: keys,
+      },
+      {
+        getLayer: () => layer,
+        updateLayer: (_id, patch) => {
+          layer = { ...layer, ...patch } as GeoLibreLayer;
+        },
+        getBaseline: () => base,
+        setBaseline: (_id, next) => {
+          base = next;
+        },
+        connection: server.connection(),
+      },
+    );
+    assert.deepEqual(
+      layer.geojson!.features.map((f) => f.id),
+      [1, 2, 3, 5, 6, 7, 8, 9, 10],
+    );
+    assert.equal(base.get("5")!.properties.height, 555);
+    assert.equal(base.get("4")!.properties.height, 40, "the unread one keeps its old base");
+    assert.equal(load.peakReads, 6);
+  });
+});
+
 describe("reconcileGeoLensLayerAfterSync", () => {
   it("stamps gids, applies kept-theirs versions, and re-bases settled features", async () => {
     const { server, baseline } = seed();

@@ -149,4 +149,18 @@ describe("mapWithLimit", () => {
       /two/,
     );
   });
+
+  it("starts nothing more after a failure", async () => {
+    const started: number[] = [];
+    await assert.rejects(
+      mapWithLimit([1, 2, 3, 4, 5, 6], 2, async (value) => {
+        started.push(value);
+        if (value === 1) throw new Error("one");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }),
+      /one/,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(started, [1, 2]);
+  });
 });
