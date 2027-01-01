@@ -281,6 +281,13 @@ function decimalPlaces(value: number): number {
   return Math.min(15, Math.max(0, fraction - Number(exponent)));
 }
 
+/** The text of a number in a column with `decimals` decimals. */
+function numberText(value: number, decimals: number): string {
+  const text = decimals > 0 ? value.toFixed(decimals) : String(value);
+  // Too small for the decimals of the column: keep the exponent, not a zero.
+  return value !== 0 && Number(text) === 0 ? String(value) : text;
+}
+
 function planField(key: string, name: string, values: unknown[]): DbfField {
   let sawNumber = false;
   let sawNonNumber = false;
@@ -314,8 +321,7 @@ function planField(key: string, name: string, values: unknown[]): DbfField {
     let length = 1;
     for (const value of values) {
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
-      const text = decimals > 0 ? value.toFixed(decimals) : String(value);
-      length = Math.max(length, text.length);
+      length = Math.max(length, numberText(value, decimals).length);
     }
     return { key, name, type: "N", length: Math.min(length, 33), decimals };
   }
@@ -341,11 +347,7 @@ function encodeDbfValue(value: unknown, field: DbfField): Uint8Array {
 
   if (field.type === "N") {
     if (typeof value !== "number" || !Number.isFinite(value)) return cell;
-    let text = field.decimals > 0 ? value.toFixed(field.decimals) : String(value);
-    // Too small for the decimals of the column: keep the exponent, not a zero.
-    if (value !== 0 && Number(text) === 0 && String(value).length <= field.length) {
-      text = String(value);
-    }
+    let text = numberText(value, field.decimals);
     if (text.length > field.length) text = text.slice(0, field.length);
     // Numbers are right-justified in DBF.
     const bytes = TEXT_ENCODER.encode(text);

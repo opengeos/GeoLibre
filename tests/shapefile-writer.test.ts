@@ -154,7 +154,7 @@ describe("writeShapefile", () => {
   });
 
   it("does not write a nonzero number as zero when it needs over 15 decimals", () => {
-    for (const values of [[1e-16], [0.5, 1e-16, -2.5e-20, 0]]) {
+    for (const values of [[1e-16], [1e-16 / 3], [0.5, 1e-16, -2.5e-20, 0]]) {
       const output = roundTrip({
         type: "FeatureCollection",
         features: values.map((k, i) => ({
