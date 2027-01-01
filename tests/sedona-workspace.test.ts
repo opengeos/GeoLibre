@@ -10,6 +10,7 @@ import {
   registerVectorDataset,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import { tableFromIPC } from "apache-arrow";
 import type { Feature, FeatureCollection } from "geojson";
 import * as viteHooks from "./helpers/vite-hooks";
 
@@ -73,6 +74,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 const { runSedonaQuery } = await import("../apps/geolibre-desktop/src/lib/sedona-workspace");
+const { arrowTableToJsonRows } = await import("../apps/geolibre-desktop/src/lib/arrow-json-rows");
+const { loadCereusDb } = await import("../apps/geolibre-desktop/src/lib/cereus-loader");
+const { CereusDB } = await import("@cereusdb/standard");
 
 afterEach(() => {
   clearVectorDatasets();
@@ -195,6 +199,48 @@ describe("runSedonaQuery", () => {
     assert.equal(result.rows[0].answer, 42);
   });
 
+  it("runs a non-geometry query once", async (t) => {
+    const sql = t.mock.method(CereusDB.prototype, "sql");
+    const sqlJSON = t.mock.method(CereusDB.prototype, "sqlJSON");
+    const layer = makeLayer("l-once", "sites", {
+      geojson: {
+        type: "FeatureCollection",
+        features: [pointFeature({ name: "a" }, [0, 0]), pointFeature({ name: "b" }, [1, 1])],
+      },
+    });
+    const statement = "SELECT properties, 1.5 AS score FROM sites";
+    const result = await runSedonaQuery(statement, [layer]);
+
+    assert.deepEqual(result.columns, ["name", "score"]);
+    assert.deepEqual(result.rows, [
+      { name: "a", score: 1.5 },
+      { name: "b", score: 1.5 },
+    ]);
+    const runs = [...sql.mock.calls, ...sqlJSON.mock.calls].filter(
+      (call) => call.arguments[0] === statement,
+    );
+    assert.equal(runs.length, 1);
+  });
+
+  it("creates a table without failing on a second run of the statement", async () => {
+    const result = await runSedonaQuery("CREATE TABLE made_once AS SELECT 1 AS n", []);
+    assert.equal(result.rowCount, 0);
+    assert.deepEqual(result.columns, []);
+  });
+
+  it("falls back to the engine's JSON for types the Arrow reader does not cover", async () => {
+    const result = await runSedonaQuery(
+      "SELECT named_struct('a', 1) AS s, INTERVAL '1 day' AS i",
+      [],
+    );
+    assert.deepEqual(result.rows, [{ s: { a: 1 }, i: "1 days" }]);
+  });
+
+  it("keeps every digit of a BIGINT past the safe integer range", async () => {
+    const result = await runSedonaQuery("SELECT CAST(9007199254740993 AS BIGINT) AS id", []);
+    assert.equal(result.rows[0].id, "9007199254740993");
+  });
+
   it("materializes GeoArrow-backed datasetId layers when dispatching to the sidecar", async () => {
     const fc: FeatureCollection = {
       type: "FeatureCollection",
@@ -243,5 +289,72 @@ describe("runSedonaQuery", () => {
     assert.equal(receivedBody.layers[0].name, "cities");
     assert.equal(receivedBody.layers[0].geojson?.features.length, 1);
     assert.equal(receivedBody.layers[0].geojson?.features[0].properties?.city, "Knoxville");
+  });
+});
+
+describe("arrowTableToJsonRows", () => {
+  it("returns the rows sqlJSON returns for the same statement", async () => {
+    const db = await loadCereusDb();
+    const statements = [
+      "SELECT 1 AS a, 2 AS b WHERE false",
+      "SELECT * FROM (VALUES (1, NULL, 'x'), (NULL, 2.5, NULL)) t(a, b, c)",
+      "SELECT NULL AS n, true AS t, CAST(7 AS SMALLINT) AS s, 'é' AS u",
+      "SELECT CAST('NaN' AS DOUBLE) AS n, CAST('inf' AS DOUBLE) AS i, 0.1 + 0.2 AS d",
+      "SELECT CAST(1.1 AS REAL) AS a, CAST(16777216 AS REAL) AS b, CAST(1e-30 AS REAL) AS c, CAST(-0.3333333333 AS REAL) AS d, CAST('NaN' AS REAL) AS e",
+      "SELECT CAST(0.1 AS DECIMAL(10,2)) AS a, CAST(-12345.678 AS DECIMAL(12,3)) AS b, CAST(5 AS DECIMAL(5,0)) AS c",
+      "SELECT DATE '2024-01-02' AS a, DATE '1950-12-31' AS b, DATE '0099-03-04' AS c",
+      "SELECT TIMESTAMP '2024-01-02T03:04:05' AS a, TIMESTAMP '2024-01-02T03:04:05.120' AS b, TIMESTAMP '2024-01-02T03:04:05.123456' AS c, TIMESTAMP '1969-12-31T23:59:59.123456789' AS d",
+      "SELECT arrow_cast(-1, 'Timestamp(Second, None)') AS a, arrow_cast(-1, 'Timestamp(Millisecond, None)') AS b, arrow_cast(1000001, 'Timestamp(Microsecond, None)') AS c",
+      "SELECT arrow_cast('z', 'Dictionary(Int32, Utf8)') AS a, arrow_cast('v', 'Utf8View') AS b, arrow_cast('l', 'LargeUtf8') AS c",
+      "SELECT x.v, y.v FROM (SELECT 1 AS v) x, (SELECT 2 AS v) y",
+      "SELECT x.v, y.v FROM (SELECT 1 AS v) x, (SELECT CAST(NULL AS INT) AS v) y",
+      "SHOW TABLES",
+    ];
+    for (const statement of statements) {
+      const rows = arrowTableToJsonRows(tableFromIPC(await db.sql(statement)));
+      assert.ok(rows, statement);
+      const plain = JSON.parse(
+        JSON.stringify(rows, (_key, value) => (typeof value === "bigint" ? Number(value) : value)),
+      );
+      const byText = (list: unknown[]) => list.map((row) => JSON.stringify(row)).sort();
+      assert.deepEqual(byText(plain), byText(await db.sqlJSON(statement)), statement);
+    }
+  });
+
+  it("reads results that arrive in several batches", async () => {
+    const db = await loadCereusDb();
+    const batch = async (values: string) =>
+      tableFromIPC(
+        await db.sql(
+          `SELECT id, CAST(at AS TIMESTAMP) AS at FROM (VALUES ${values}) t(id, at) ORDER BY id`,
+        ),
+      );
+    const table = (await batch("(1, '2024-01-02T03:04:05'), (2, NULL)")).concat(
+      await batch("(3, '2024-01-02T03:04:05.5'), (4, '2025-06-07T08:09:10')"),
+    );
+    assert.equal(table.batches.length, 2);
+    assert.deepEqual(arrowTableToJsonRows(table), [
+      { id: 1n, at: "2024-01-02T03:04:05" },
+      { id: 2n },
+      { id: 3n, at: "2024-01-02T03:04:05.500" },
+      { id: 4n, at: "2025-06-07T08:09:10" },
+    ]);
+  });
+
+  it("returns null for a type or value it does not cover", async () => {
+    const db = await loadCereusDb();
+    for (const expression of [
+      "named_struct('a', 1)",
+      "arrow_cast('abc', 'Binary')",
+      "INTERVAL '1 day'",
+      "TIME '03:04:05'",
+      "arrow_cast(1, 'Float16')",
+      "arrow_cast('2024-01-02', 'Date64')",
+      "arrow_cast(1704164645, 'Timestamp(Second, Some(\"+02:00\"))')",
+      "arrow_cast(4000000, 'Date32')",
+    ]) {
+      const table = tableFromIPC(await db.sql(`SELECT ${expression} AS c`));
+      assert.equal(arrowTableToJsonRows(table), null, expression);
+    }
   });
 });
