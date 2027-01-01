@@ -10,7 +10,7 @@ import {
   registerVectorDataset,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { tableFromIPC } from "apache-arrow";
+import { tableFromIPC, Vector } from "apache-arrow";
 import type { Feature, FeatureCollection } from "geojson";
 import * as viteHooks from "./helpers/vite-hooks";
 
@@ -236,6 +236,14 @@ describe("runSedonaQuery", () => {
     assert.deepEqual(result.rows, [{ s: { a: 1 }, i: "1 days" }]);
   });
 
+  it("falls back to the engine's JSON when an Arrow cell cannot be read", async (t) => {
+    t.mock.method(Vector.prototype, "get", () => {
+      throw new Error("unreadable cell");
+    });
+    const result = await runSedonaQuery("SELECT 42 AS answer", []);
+    assert.deepEqual(result.rows, [{ answer: 42 }]);
+  });
+
   it("keeps every digit of a BIGINT past the safe integer range", async () => {
     const result = await runSedonaQuery("SELECT CAST(9007199254740993 AS BIGINT) AS id", []);
     assert.equal(result.rows[0].id, "9007199254740993");
@@ -316,8 +324,7 @@ describe("arrowTableToJsonRows", () => {
       const plain = JSON.parse(
         JSON.stringify(rows, (_key, value) => (typeof value === "bigint" ? Number(value) : value)),
       );
-      const byText = (list: unknown[]) => list.map((row) => JSON.stringify(row)).sort();
-      assert.deepEqual(byText(plain), byText(await db.sqlJSON(statement)), statement);
+      assert.deepEqual(plain, await db.sqlJSON(statement), statement);
     }
   });
 
@@ -339,6 +346,11 @@ describe("arrowTableToJsonRows", () => {
       { id: 3n, at: "2024-01-02T03:04:05.500" },
       { id: 4n, at: "2025-06-07T08:09:10" },
     ]);
+    assert.deepEqual(arrowTableToJsonRows(table.slice(2)), [
+      { id: 3n, at: "2024-01-02T03:04:05.500" },
+      { id: 4n, at: "2025-06-07T08:09:10" },
+    ]);
+    assert.deepEqual(arrowTableToJsonRows(table.slice(3)), [{ id: 4n, at: "2025-06-07T08:09:10" }]);
   });
 
   it("returns null for a type or value it does not cover", async () => {

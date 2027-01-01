@@ -82,7 +82,8 @@ function cellReader(type: DataType): CellReader | null {
   if (DataType.isTimestamp(type) && !type.timezone) {
     const unitsPerSecond = UNITS_PER_SECOND[type.unit];
     // Read the stored integer: the vector's own getter returns milliseconds as
-    // a double, which drops the nanoseconds.
+    // a double, which drops the nanoseconds. Arrow trims `values` when it slices
+    // a chunk, so the index needs no `chunk.offset`.
     return (chunk, index) =>
       formatTimestamp((chunk.values as BigInt64Array)[index], unitsPerSecond);
   }

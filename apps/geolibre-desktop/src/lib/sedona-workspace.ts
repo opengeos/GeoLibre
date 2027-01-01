@@ -292,6 +292,16 @@ async function describeQuery(
   }
 }
 
+/** Read the rows of an Arrow result, or null when they must come from `sqlJSON`. */
+function readArrowRows(table: Table): Record<string, unknown>[] | null {
+  try {
+    return arrowTableToJsonRows(table);
+  } catch {
+    // A cell Arrow cannot decode must not fail a query the engine can answer.
+    return null;
+  }
+}
+
 /**
  * Run a single statement against the in-browser CereusDB engine with every
  * GeoJSON-backed layer registered as a table.
@@ -355,7 +365,7 @@ async function runCereusQuery(statement: string, layers: GeoLibreLayer[]): Promi
     // The statement already ran in full above. Run it again only when it could
     // not be described or its result has a type the Arrow reader does not cover.
     const queryRows =
-      (described && arrowTableToJsonRows(described.table)) ?? (await db.sqlJSON(statement));
+      (described && readArrowRows(described.table)) ?? (await db.sqlJSON(statement));
     const baseColumns = described?.columnNames?.length
       ? described.columnNames
       : queryRows[0]
