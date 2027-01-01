@@ -159,7 +159,7 @@ export function lngLatToUsng(lng: number, lat: number, precision = 5): string | 
 export function utmZoneNumber(lng: number, lat: number): number {
   const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
   if (lat >= 56 && lat < 64 && wrapped >= 3 && wrapped < 12) return 32;
-  if (lat >= 72 && wrapped >= 0 && wrapped < 42) {
+  if (lat >= 72 && lat <= 84 && wrapped >= 0 && wrapped < 42) {
     if (wrapped < 9) return 31;
     if (wrapped < 21) return 33;
     if (wrapped < 33) return 35;

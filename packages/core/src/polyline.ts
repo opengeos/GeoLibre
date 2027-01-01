@@ -17,16 +17,31 @@ import type {
  */
 
 /**
+ * Returns true if `str` contains a backslash that is not part of a `\\` pair
+ * or a quote escape (`\"` / `\'`). Quotes are not valid polyline characters
+ * (ASCII 34 and 39 are below 63), so `\"` and `\'` only appear in escaped text
+ * and are still handled by `unescapePolyline`.
+ */
+function hasUnpairedBackslash(str: string): boolean {
+  return /\\(?!["'])/.test(str.replace(/\\\\/g, ""));
+}
+
+/**
  * Unescapes backslashes in a polyline string.
  *
  * When polyline strings are copied from JSON payloads, log files, or source code,
  * backslashes are frequently double-escaped as `\\` or formatted with escape sequences.
+ *
+ * A backslash is also an ordinary polyline character, so two can follow each other in
+ * a string that was never escaped. Escaping doubles every one of them, so a backslash
+ * without a pair means the string is raw, and it is returned unchanged.
  *
  * @param str - Input string with potentially escaped backslashes.
  * @returns Cleaned polyline string.
  */
 export function unescapePolyline(str: string): string {
   if (!str || typeof str !== "string") return "";
+  if (hasUnpairedBackslash(str)) return str;
   return str.replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/\\'/g, "'");
 }
 
@@ -298,7 +313,14 @@ export function batchDecodePolylines(
     const cleaned = raw.replace(/^["']|["']$/g, "").trim();
     if (!cleaned) continue;
 
-    const decodeResult = decodePolylineDetailed(cleaned, precision, unescape);
+    let decodeResult = decodePolylineDetailed(cleaned, precision, unescape);
+    // A raw polyline whose backslashes all happen to occur in pairs looks
+    // escaped to unescapePolyline, but collapsing `\\` drops a delta and
+    // leaves an incomplete coordinate stream. Retry raw in that case.
+    if (unescape && !decodeResult.complete && cleaned.includes("\\")) {
+      const rawResult = decodePolylineDetailed(cleaned, precision, false);
+      if (rawResult.complete) decodeResult = rawResult;
+    }
     if (decodeResult.complete && decodeResult.coordinates.length >= 2) {
       const coords = decodeResult.coordinates;
       validLineCoords.push(coords);

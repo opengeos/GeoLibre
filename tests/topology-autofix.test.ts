@@ -221,6 +221,69 @@ describe("resolvePolygonOverlaps", () => {
     assert.equal(total, 12); // the union of the three: 4x3
   });
 
+  it("clips every neighbour in a layer large enough to use the index", () => {
+    // 24 x 24 squares of side 1.5, one unit apart: each overlaps all its neighbours.
+    const size = 24;
+    const squares = Array.from({ length: size * size }, (_, i) => {
+      const [x, y] = [i % size, Math.floor(i / size)];
+      return rect(x, y, x + 1.5, y + 1.5, { name: `${x},${y}` });
+    });
+    const { collection, modified, removed } = resolvePolygonOverlaps(fcOf(...squares), {
+      rule: "first",
+    });
+    assert.equal(modified, squares.length - 1);
+    assert.equal(removed, 0);
+    // The first keeps all of its square, those on its row and column lose a
+    // strip, and the rest keep one unit square.
+    assert.equal(planarArea(byName(collection, "0,0")), 2.25);
+    assert.equal(planarArea(byName(collection, "5,0")), 1.5);
+    assert.equal(planarArea(byName(collection, "0,5")), 1.5);
+    const total = collection.features.reduce((sum, f) => sum + planarArea(f), 0);
+    assert.ok(Math.abs(total - 24.5 ** 2) < 1e-9);
+  });
+
+  it("matches the scan path across multi-level index merges and tail scans", () => {
+    const disjoint = (count: number, xOffset: number) =>
+      Array.from({ length: count }, (_, i) => {
+        const x = xOffset + (i % 50) * 2;
+        const y = Math.floor(i / 50) * 2;
+        return rect(x, y, x + 1, y + 1, { name: `filler-${xOffset}-${i}` });
+      });
+    // Pack `base` into level 0 (merged 500 + 500 = 1000), `mid` into level 1
+    // (500), and leave `touching` in the unindexed tail so `overlapping` draws
+    // blockers from both tree levels and the tail in rank order.
+    const base = rect(0, 0, 2, 2, { name: "base" });
+    const mid = rect(1, 1, 3, 2, { name: "mid" });
+    const touching = rect(3, 0, 4, 2, { name: "touching" });
+    const covered = rect(0.5, 0.5, 1.5, 1.5, { name: "covered" });
+    const overlapping = rect(0, 0, 4, 2, { name: "overlapping" });
+
+    const cluster = [base, mid, touching, covered, overlapping];
+    const withIndex = [
+      base,
+      ...disjoint(999, 100),
+      mid,
+      ...disjoint(499, 300),
+      touching,
+      covered,
+      overlapping,
+    ];
+
+    const scanResult = resolvePolygonOverlaps(fcOf(...cluster), { rule: "first" });
+    const treeResult = resolvePolygonOverlaps(fcOf(...withIndex), { rule: "first" });
+
+    assert.equal(treeResult.modified, scanResult.modified);
+    assert.equal(treeResult.removed, scanResult.removed);
+    assert.equal(treeResult.modified, 2);
+    assert.equal(treeResult.removed, 1);
+    const treeCluster = treeResult.collection.features.filter(
+      (f) => !String(f.properties?.name).startsWith("filler-"),
+    );
+    assert.deepEqual(treeCluster, scanResult.collection.features);
+    assert.deepEqual(byName(treeResult.collection, "touching"), touching);
+    assert.equal(planarArea(byName(treeResult.collection, "overlapping")), 1);
+  });
+
   it("removes a polygon fully covered by a higher-priority one", () => {
     const inner = rect(1, 0.5, 2, 1.5, { name: "inner" });
     const { collection, removed } = resolvePolygonOverlaps(fcOf(B, inner), { rule: "largest" });

@@ -18,6 +18,16 @@ const SAMPLE = readFileSync(
   "utf8",
 );
 
+function tinSurface(faces: string) {
+  return `<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+    <Surfaces><Surface name="Ground"><Definition surfType="TIN">
+      <Pnts><P id="1">0 0 10</P><P id="2">0 1 10</P>
+        <P id="3">1 0 10</P><P id="4">1 1 10</P></Pnts>
+      <Faces>${faces}</Faces>
+    </Definition></Surface></Surfaces>
+  </LandXML>`;
+}
+
 describe("LandXML parser", () => {
   it("parses TIN faces, alignments, profiles, points, and coordinate metadata", () => {
     const result = parseLandXml(SAMPLE);
@@ -85,6 +95,33 @@ describe("LandXML parser", () => {
       type: "Point",
       coordinates: [-71.06, 42.36, 18],
     });
+  });
+
+  it("skips invisible faces but keeps faces with hidden edges", () => {
+    const result = parseLandXml(tinSurface('<F i="0">-1 2 3</F><F i="1">2 4 3</F>'));
+    const feature = result.layers[0].features.features[0];
+    assert.equal(feature.properties?.face_count, 1);
+    assert.deepEqual(feature.geometry, {
+      type: "MultiPolygon",
+      coordinates: [
+        [
+          [
+            [0, 0, 10],
+            [1, 0, 10],
+            [0, 1, 10],
+            [0, 0, 10],
+          ],
+        ],
+      ],
+    });
+    assert.deepEqual(result.warnings, []);
+  });
+
+  it("does not create a visible surface when every face is invisible", () => {
+    assert.throws(
+      () => parseLandXml(tinSurface('<F i="1">1 2 3</F>')),
+      /No supported LandXML surfaces/,
+    );
   });
 
   it("smoothly approximates spiral alignments without using the PI as a vertex", () => {

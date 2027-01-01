@@ -185,12 +185,12 @@ describe("parseSld", () => {
   it("recovers a zoom window from scale denominators", () => {
     const result = parseSld(
       sld(`<Rule>
-        <MinScaleDenominator>136494.69</MinScaleDenominator>
-        <MaxScaleDenominator>34952466.0</MaxScaleDenominator>
+        <MinScaleDenominator>68247.35</MinScaleDenominator>
+        <MaxScaleDenominator>17471320.75</MaxScaleDenominator>
         <PolygonSymbolizer><Fill><CssParameter name="fill">#ffffff</CssParameter></Fill></PolygonSymbolizer>
       </Rule>`),
     );
-    // 559082264 / 2^12 ≈ 136494.7 → maxZoom 12; / 2^4 ≈ 34942641 → minZoom 4.
+    // Levels 13 and 5 of GeoServer's 256px grid, which are MapLibre zooms 12 and 4.
     assert.equal(result.style.maxZoom, 12);
     assert.equal(result.style.minZoom, 4);
   });

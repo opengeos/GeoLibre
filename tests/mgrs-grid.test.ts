@@ -75,6 +75,8 @@ describe("utmZoneNumber", () => {
     assert.equal(utmZoneNumber(25, 78), 35);
     assert.equal(utmZoneNumber(40, 78), 37);
     assert.equal(utmZoneNumber(42, 78), 38);
+    assert.equal(utmZoneNumber(8, 84), 31);
+    assert.equal(utmZoneNumber(8, 85), 32);
   });
 
   it("agrees with the mgrs package's zone everywhere it is sampled", () => {

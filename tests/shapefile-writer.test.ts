@@ -137,6 +137,59 @@ describe("writeShapefile", () => {
     assert.equal(out.features[0].properties?.road, "Main");
   });
 
+  it("keeps the digits of numbers below one millionth", () => {
+    const conductivity = [2.5e-5, 4.1e-7, 1e-9, -3.25e-8, 0];
+    const output = roundTrip({
+      type: "FeatureCollection",
+      features: conductivity.map((k, i) => ({
+        type: "Feature",
+        properties: { k },
+        geometry: { type: "Point", coordinates: [i, 0] },
+      })),
+    });
+    assert.deepEqual(
+      output.features.map((feature) => feature.properties?.k),
+      conductivity,
+    );
+  });
+
+  it("keeps small numbers that need more than 15 decimals", () => {
+    for (const values of [
+      [1e-16],
+      [1e-16 / 3],
+      [2.5e-15, -1.23456e-15],
+      [0.5, 1e-16, -2.5e-20, 0],
+    ]) {
+      const output = roundTrip({
+        type: "FeatureCollection",
+        features: values.map((k, i) => ({
+          type: "Feature",
+          properties: { k },
+          geometry: { type: "Point", coordinates: [i, 0] },
+        })),
+      });
+      assert.deepEqual(
+        output.features.map((feature) => feature.properties?.k),
+        values,
+      );
+    }
+  });
+
+  it("rounds numbers from one millionth up to 15 decimals", () => {
+    const output = roundTrip({
+      type: "FeatureCollection",
+      features: [1.2345678901234567e-6, 1 / 3].map((k, i) => ({
+        type: "Feature",
+        properties: { k },
+        geometry: { type: "Point", coordinates: [i, 0] },
+      })),
+    });
+    assert.deepEqual(
+      output.features.map((feature) => feature.properties?.k),
+      [0.00000123456789, 0.333333333333333],
+    );
+  });
+
   it("truncates long field names to 10 characters and de-duplicates", () => {
     const out = roundTrip({
       type: "FeatureCollection",
