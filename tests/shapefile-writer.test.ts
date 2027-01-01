@@ -175,6 +175,21 @@ describe("writeShapefile", () => {
     }
   });
 
+  it("rounds numbers from one millionth up to 15 decimals", () => {
+    const output = roundTrip({
+      type: "FeatureCollection",
+      features: [1.2345678901234567e-6, 1 / 3].map((k, i) => ({
+        type: "Feature",
+        properties: { k },
+        geometry: { type: "Point", coordinates: [i, 0] },
+      })),
+    });
+    assert.deepEqual(
+      output.features.map((feature) => feature.properties?.k),
+      [0.00000123456789, 0.333333333333333],
+    );
+  });
+
   it("truncates long field names to 10 characters and de-duplicates", () => {
     const out = roundTrip({
       type: "FeatureCollection",

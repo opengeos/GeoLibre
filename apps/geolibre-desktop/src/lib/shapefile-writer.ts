@@ -284,7 +284,9 @@ function decimalPlaces(value: number): number {
 /** The text of a number in a column with `decimals` decimals. */
 function numberText(value: number, decimals: number): string {
   const text = decimals > 0 ? value.toFixed(decimals) : String(value);
-  // Needs more decimals than the column can have: keep the exponent, and with it the value.
+  // Below 1e-6, rounding to the column's decimals could lose most or all of the
+  // digits, so keep the exponent (GDAL and shpjs read it). Larger values are
+  // rounded, so that they have no more decimals than the field header declares.
   return Math.abs(value) < 1e-6 && Number(text) !== value ? String(value) : text;
 }
 
@@ -323,7 +325,8 @@ function planField(key: string, name: string, values: unknown[]): DbfField {
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
       length = Math.max(length, numberText(value, decimals).length);
     }
-    // Room for a digit and the dot beside the decimals, as the field header promises.
+    // An exponent text can be shorter than the decimals (1e-16 in a column with
+    // 15), but a field must be wide enough for its decimals, a digit and the dot.
     if (decimals > 0) length = Math.max(length, decimals + 2);
     return { key, name, type: "N", length: Math.min(length, 33), decimals };
   }
