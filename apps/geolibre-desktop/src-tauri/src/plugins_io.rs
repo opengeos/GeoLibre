@@ -263,17 +263,7 @@ fn read_external_plugin_archive_manifest_checked(
     is_allowed_path: impl Fn(&Path) -> bool,
 ) -> Result<ExternalPluginManifest, String> {
     let canonical_source = resolve_checked_archive_path(source_path, is_allowed_path)?;
-    let file =
-        File::open(&canonical_source).map_err(|error| format!("Could not open zip: {error}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
-    let manifest_path = find_zip_manifest_path(&archive)
-        .ok_or_else(|| "Plugin archive is missing a plugin.json".to_string())?;
-    let manifest_text = read_zip_text_entry(&mut archive, &manifest_path, "plugin manifest")?;
-    let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
-        .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
-    validate_external_plugin_manifest(&manifest)?;
-    Ok(manifest)
+    read_plugin_archive_manifest(&canonical_source)
 }
 
 #[cfg(not(feature = "mas"))]
@@ -359,9 +349,8 @@ fn cleanup_legacy_plugin_archive(
     {
         return;
     }
-    let label = canonical_legacy.to_string_lossy().into_owned();
-    if let Ok(bundle) = load_external_plugin_archive(&canonical_legacy, &label) {
-        if bundle.manifest.id == expected_plugin_id {
+    if let Ok(manifest) = read_plugin_archive_manifest(&canonical_legacy) {
+        if manifest.id == expected_plugin_id {
             let _ = fs::remove_file(&canonical_legacy);
         }
     }
@@ -386,10 +375,20 @@ fn list_installed_plugin_archives_blocking(
         .app_data_dir()
         .map_err(|error| format!("Could not resolve app data directory: {error}"))?
         .join("plugins");
+    list_plugin_archives_in_dir(&plugins_dir)
+}
+
+/// Describe each plugin archive in `plugins_dir` from its manifest alone. An
+/// archive whose entry or style is missing or unreadable is still listed, so
+/// the user can uninstall it.
+#[cfg(not(feature = "mas"))]
+fn list_plugin_archives_in_dir(
+    plugins_dir: &Path,
+) -> Result<Vec<InstalledExternalPluginArchive>, String> {
     if !plugins_dir.exists() {
         return Ok(Vec::new());
     }
-    let entries = fs::read_dir(&plugins_dir)
+    let entries = fs::read_dir(plugins_dir)
         .map_err(|error| format!("Could not read plugins directory: {error}"))?;
     let mut installed = Vec::new();
     for entry in entries.flatten() {
@@ -404,8 +403,8 @@ fn list_installed_plugin_archives_blocking(
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| path.to_string_lossy().to_string());
-        if let Ok(bundle) = load_external_plugin_archive(&path, &archive_name) {
-            let capabilities = bundle.manifest.capabilities.map(|caps| {
+        if let Ok(manifest) = read_plugin_archive_manifest(&path) {
+            let capabilities = manifest.capabilities.map(|caps| {
                 caps.into_iter()
                     .filter(|cap| {
                         matches!(
@@ -416,9 +415,9 @@ fn list_installed_plugin_archives_blocking(
                     .collect()
             });
             installed.push(InstalledExternalPluginArchive {
-                id: bundle.manifest.id,
-                name: bundle.manifest.name,
-                version: bundle.manifest.version,
+                id: manifest.id,
+                name: manifest.name,
+                version: manifest.version,
                 archive_name,
                 capabilities,
             });
@@ -454,6 +453,45 @@ pub(crate) async fn uninstall_external_plugin_archive(
     .map_err(|error| format!("Plugin uninstall task failed: {error}"))?
 }
 
+/// The archives in `plugins_dir` whose manifest declares `plugin_id`.
+#[cfg(not(feature = "mas"))]
+fn plugin_archives_with_id(plugins_dir: &Path, plugin_id: &str) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = Vec::new();
+    let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
+    let direct = plugins_dir.join(plugin_archive_file_name(plugin_id));
+    if direct.is_file() {
+        if let Ok(manifest) = read_plugin_archive_manifest(&direct) {
+            if manifest.id == plugin_id {
+                if let Ok(canonical) = fs::canonicalize(&direct) {
+                    if seen_canonical.insert(canonical) {
+                        targets.push(direct);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !is_zip_path(&path) {
+                continue;
+            }
+            let Ok(canonical) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if seen_canonical.contains(&canonical) {
+                continue;
+            }
+            if let Ok(manifest) = read_plugin_archive_manifest(&path) {
+                if manifest.id == plugin_id && seen_canonical.insert(canonical) {
+                    targets.push(path);
+                }
+            }
+        }
+    }
+    targets
+}
+
 #[cfg(not(feature = "mas"))]
 fn uninstall_external_plugin_archive_blocking(
     app: &tauri::AppHandle,
@@ -479,41 +517,7 @@ fn uninstall_external_plugin_archive_blocking(
         .map_err(|error| format!("Could not resolve plugins directory: {error}"))?;
     let plugins_dir_str = canonical_dir.to_string_lossy().into_owned();
 
-    let mut targets: Vec<PathBuf> = Vec::new();
-    let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
-    let direct = plugins_dir.join(plugin_archive_file_name(plugin_id));
-    if direct.is_file() {
-        let label = direct.to_string_lossy().to_string();
-        if let Ok(bundle) = load_external_plugin_archive(&direct, &label) {
-            if bundle.manifest.id == plugin_id {
-                if let Ok(canonical) = fs::canonicalize(&direct) {
-                    if seen_canonical.insert(canonical) {
-                        targets.push(direct);
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(entries) = fs::read_dir(&plugins_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() || !is_zip_path(&path) {
-                continue;
-            }
-            let Ok(canonical) = fs::canonicalize(&path) else {
-                continue;
-            };
-            if seen_canonical.contains(&canonical) {
-                continue;
-            }
-            let label = path.to_string_lossy().to_string();
-            if let Ok(bundle) = load_external_plugin_archive(&path, &label) {
-                if bundle.manifest.id == plugin_id && seen_canonical.insert(canonical) {
-                    targets.push(path);
-                }
-            }
-        }
-    }
+    let targets = plugin_archives_with_id(&plugins_dir, plugin_id);
 
     // Preflight-validate every target before deleting any archive so a symlink
     // or non-zip target cannot leave a partial deletion behind.
@@ -1359,11 +1363,13 @@ fn is_zip_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
 }
 
+/// Open a plugin archive and read its validated manifest, leaving the entry and
+/// style compressed. Also returns the folder inside the archive that holds
+/// `plugin.json` (empty, or ending in `/`), which asset paths resolve against.
 #[cfg(not(feature = "mas"))]
-fn load_external_plugin_archive(
+fn open_plugin_archive(
     path: &Path,
-    archive_name: &str,
-) -> Result<ExternalPluginBundle, String> {
+) -> Result<(zip::ZipArchive<File>, ExternalPluginManifest, String), String> {
     let file = File::open(path).map_err(|error| format!("Could not open zip: {error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
@@ -1380,6 +1386,22 @@ fn load_external_plugin_archive(
     let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
         .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
     validate_external_plugin_manifest(&manifest)?;
+    Ok((archive, manifest, prefix))
+}
+
+/// Read only the manifest, for callers that need to identify an archive rather
+/// than load it. The entry and style can be up to 50 MiB each.
+#[cfg(not(feature = "mas"))]
+fn read_plugin_archive_manifest(path: &Path) -> Result<ExternalPluginManifest, String> {
+    open_plugin_archive(path).map(|(_, manifest, _)| manifest)
+}
+
+#[cfg(not(feature = "mas"))]
+fn load_external_plugin_archive(
+    path: &Path,
+    archive_name: &str,
+) -> Result<ExternalPluginBundle, String> {
+    let (mut archive, manifest, prefix) = open_plugin_archive(path)?;
 
     let entry_source = read_zip_text_entry(
         &mut archive,
@@ -1942,6 +1964,57 @@ mod tests {
         super::install_external_plugin_archive_to_dir(&installed.to_string_lossy(), &plugins_dir)
             .unwrap();
         assert_eq!(fs::read(&installed).unwrap(), v2_bytes);
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn lists_and_finds_plugin_archives_from_the_manifest_alone() {
+        let root = crate::test_support::ScratchDir::new("plugin-manifest-only");
+        let plugins_dir = root.path();
+        let manifest = |id: &str, name: &str| {
+            format!(
+                r#"{{"id":"{id}","name":"{name}","version":"1.0.0","entry":"index.js","capabilities":["network","future"]}}"#
+            )
+        };
+        let beta = manifest("beta", "Beta");
+        let alpha = manifest("alpha", "alpha");
+        fs::write(
+            plugins_dir.join("beta.zip"),
+            zip_with_contents(&[
+                ("beta/plugin.json", beta.as_bytes()),
+                ("beta/index.js", b"export default {};"),
+            ]),
+        )
+        .unwrap();
+        // An entry that is not valid UTF-8 fails a full load, so these calls
+        // succeed only when they leave the entry unread.
+        let unreadable = zip_with_contents(&[
+            ("plugin.json", alpha.as_bytes()),
+            ("index.js", &[0xff, 0xfe]),
+        ]);
+        let renamed = plugins_dir.join("renamed.zip");
+        fs::write(plugins_dir.join("alpha.zip"), &unreadable).unwrap();
+        fs::write(&renamed, &unreadable).unwrap();
+        fs::write(plugins_dir.join("broken.zip"), b"not a zip").unwrap();
+        fs::write(plugins_dir.join("notes.txt"), b"alpha").unwrap();
+        assert!(super::load_external_plugin_archive(&renamed, "renamed.zip").is_err());
+
+        let listed = super::list_plugin_archives_in_dir(plugins_dir).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|plugin| plugin.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "alpha", "beta"]);
+        assert_eq!(listed[2].archive_name, "beta.zip");
+        assert_eq!(
+            listed[2].capabilities.as_deref(),
+            Some(["network".to_string()].as_slice())
+        );
+
+        assert_eq!(
+            super::plugin_archives_with_id(plugins_dir, "alpha"),
+            [plugins_dir.join("alpha.zip"), renamed]
+        );
+        assert!(super::plugin_archives_with_id(plugins_dir, "gamma").is_empty());
+        let missing = super::list_plugin_archives_in_dir(&plugins_dir.join("none")).unwrap();
+        assert!(missing.is_empty());
     }
 
     #[cfg(all(unix, not(feature = "mas")))]
