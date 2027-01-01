@@ -334,6 +334,8 @@ function parseSurface(
   const triangles: Position[][][] = [];
   let skippedFaceCount = 0;
   for (const face of descendants(definition, "F")) {
+    // Invisible faces pad holes and the outer boundary of a TIN.
+    if (Number(face.getAttribute("i")) === 1) continue;
     const ids = tokens(face.textContent).slice(0, 3);
     if (ids.length !== 3) {
       skippedFaceCount += 1;
