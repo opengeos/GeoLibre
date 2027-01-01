@@ -275,10 +275,10 @@ function encodeUtf8Truncated(text: string, maxBytes: number): Uint8Array {
 
 function decimalPlaces(value: number): number {
   if (Number.isInteger(value)) return 0;
-  const text = String(value);
-  const dot = text.indexOf(".");
-  if (dot < 0) return 0;
-  return Math.min(15, text.length - dot - 1);
+  // Below 1e-6 String() switches to an exponent: 1.2e-7 has eight decimals.
+  const [mantissa, exponent = "0"] = String(value).split("e");
+  const fraction = mantissa.split(".")[1]?.length ?? 0;
+  return Math.min(15, Math.max(0, fraction - Number(exponent)));
 }
 
 function planField(key: string, name: string, values: unknown[]): DbfField {

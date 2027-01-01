@@ -137,6 +137,22 @@ describe("writeShapefile", () => {
     assert.equal(out.features[0].properties?.road, "Main");
   });
 
+  it("keeps the digits of numbers below one millionth", () => {
+    const conductivity = [2.5e-5, 4.1e-7, 1e-9, -3.25e-8, 0];
+    const output = roundTrip({
+      type: "FeatureCollection",
+      features: conductivity.map((k, i) => ({
+        type: "Feature",
+        properties: { k },
+        geometry: { type: "Point", coordinates: [i, 0] },
+      })),
+    });
+    assert.deepEqual(
+      output.features.map((feature) => feature.properties?.k),
+      conductivity,
+    );
+  });
+
   it("truncates long field names to 10 characters and de-duplicates", () => {
     const out = roundTrip({
       type: "FeatureCollection",
