@@ -737,3 +737,38 @@ def test_admin_reauth_covers_admin_org_project_mutations_not_reads_or_creator_ed
     )
     assert stale_pub.status_code == 401
     assert stale_pub.json() == {"error": "reauthentication_required"}
+
+
+def test_admin_ip_allowlist_applies_per_organization_in_listings(oauth_client):
+    app = oauth_client.app
+    with (
+        TestClient(app, base_url=PUBLIC_URL, client=("203.0.113.9", 5000)) as allowed_client,
+        TestClient(app, base_url=PUBLIC_URL, client=("198.51.100.7", 5000)) as excluded_client,
+    ):
+        alice_token = _full_admin_token(allowed_client, username="alice")
+        ensure_account(allowed_client, username="bob")
+        bob_token = sign_in(
+            allowed_client, username="bob", scope="read:projects write:projects share:public"
+        )["access_token"]
+        org_ids = {}
+        project_ids = {}
+        for slug in ("open", "limited"):
+            org_id = create_org(allowed_client, alice_token, slug=slug, name=slug.title())
+            org_ids[slug] = org_id
+            add_member(allowed_client, alice_token, org_id, "bob", role="publisher")
+            project = _create_org_project(
+                allowed_client, bob_token, org_id, title=f"Bob {slug}", visibility="public"
+            )
+            project_ids[slug] = project["id"]
+        policy = set_policy(
+            allowed_client, alice_token, org_ids["limited"], adminIpAllowlist=["203.0.113.0/24"]
+        )
+        assert policy.status_code == 200
+
+        def can_edit(client) -> dict[str, bool]:
+            listed = client.get("/api/projects", headers=auth(alice_token)).json()["projects"]
+            by_id = {project["id"]: project["canEdit"] for project in listed}
+            return {slug: by_id[project_id] for slug, project_id in project_ids.items()}
+
+        assert can_edit(allowed_client) == {"open": True, "limited": True}
+        assert can_edit(excluded_client) == {"open": True, "limited": False}

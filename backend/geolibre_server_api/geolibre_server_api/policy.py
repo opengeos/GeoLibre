@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -95,10 +96,16 @@ def admin_ip_allowed(session: Session, organization_id: str, request: Request) -
 
 
 def allowed_admin_organization_ids(
-    session: Session, account_id: str, request: Request
+    session: Session,
+    account_id: str,
+    request: Request,
+    organization_ids: Collection[str] | None = None,
 ) -> list[str]:
-    """Return organization IDs where ``account_id`` is an admin allowed from this network."""
-    rows = session.execute(
+    """Return organization IDs where ``account_id`` is an admin allowed from this network.
+
+    ``organization_ids`` limits the answer to those organizations.
+    """
+    query = (
         select(OrganizationMember.organization_id, OrganizationSecurityPolicy)
         .outerjoin(
             OrganizationSecurityPolicy,
@@ -108,7 +115,10 @@ def allowed_admin_organization_ids(
             OrganizationMember.account_id == account_id,
             OrganizationMember.role == "administrator",
         )
-    ).all()
+    )
+    if organization_ids is not None:
+        query = query.where(OrganizationMember.organization_id.in_(organization_ids))
+    rows = session.execute(query).all()
     return [org_id for org_id, org_policy in rows if _ip_in_allowlist(org_policy, request)]
 
 

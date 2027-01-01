@@ -187,16 +187,27 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
         organization = require_organization_admin(
             session, organization_id, principal, request, mutation=True
         )
-        project_rows = session.execute(
-            select(Project.id, Project.delete_protected)
+        # Everything a project's delete cascades to is loaded up front, so the
+        # number of queries does not grow with the number of projects.
+        # ``populate_existing`` keeps ``delete_protected`` as read under the row lock,
+        # even for a project this session already holds.
+        projects = session.scalars(
+            select(Project)
             .where(Project.organization_id == organization.id)
+            .options(
+                selectinload(Project.versions),
+                selectinload(Project.group_shares),
+                selectinload(Project.transfers),
+                selectinload(Project.redirects),
+            )
             .with_for_update()
+            .execution_options(populate_existing=True)
         ).all()
-        if any(delete_protected for _, delete_protected in project_rows):
+        if any(project.delete_protected for project in projects):
             raise HTTPException(409, DELETE_PROTECTED)
-        project_ids = [project_id for project_id, _ in project_rows]
-        for project_id in project_ids:
-            session.delete(session.get(Project, project_id))
+        project_ids = [project.id for project in projects]
+        for project in projects:
+            session.delete(project)
         thumbnail_group_ids = ctx.delete_group_rows(
             session,
             list(session.scalars(select(Group.id).where(Group.organization_id == organization.id))),

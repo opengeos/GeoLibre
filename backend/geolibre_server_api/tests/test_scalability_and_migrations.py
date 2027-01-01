@@ -10,8 +10,8 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from geolibre_server_api.main import _build_engine_kwargs, create_app
-from helpers import account, auth, configure_idp, create_org, create_project
-from sqlalchemy import create_engine, event, inspect
+from helpers import account, auth, configure_idp, create_org, create_project, set_policy
+from sqlalchemy import create_engine, event, inspect, text
 
 
 @contextmanager
@@ -101,6 +101,61 @@ def test_list_projects_and_shares_query_count_stays_constant(client) -> None:
         assert body["offset"] == 2
         assert len(body["shares"]) == 3
     assert len(q8_shares) == len(q1_shares)
+
+
+def _project_in_org(client, headers, org_id: str, idx: int) -> None:
+    res = client.post(
+        "/api/projects",
+        headers=headers,
+        json={
+            "filename": f"map-{org_id}-{idx}.geolibre.json",
+            "content": json.dumps({"version": "0.2.0", "name": f"Map {idx}", "layers": []}),
+            "visibility": "public",
+            "organizationId": org_id,
+        },
+    )
+    assert res.status_code == 201, res.text
+
+
+def test_listing_projects_of_many_administered_orgs_batches_policies(client) -> None:
+    ada = account(client, "ada")
+    engine = client.app.state.engine
+
+    def _create_org(idx: int) -> None:
+        org_id = create_org(client, ada, slug=f"org-{idx}", name=f"Org {idx}")
+        policy = set_policy(client, ada, org_id, passwordMinLength=10)
+        assert policy.status_code == 200, policy.text
+        _project_in_org(client, auth(ada), org_id, idx)
+
+    _create_org(0)
+    with count_queries(engine) as q1:
+        assert len(client.get("/api/projects", headers=auth(ada)).json()["projects"]) == 1
+    for i in range(1, 5):
+        _create_org(i)
+    with count_queries(engine) as q5:
+        projects = client.get("/api/projects", headers=auth(ada)).json()["projects"]
+    assert len(projects) == 5
+    assert all(project["canEdit"] is True for project in projects)
+    assert len(q5) == len(q1)
+
+
+def test_delete_organization_query_count_stays_constant(client) -> None:
+    ada = account(client, "ada")
+    engine = client.app.state.engine
+
+    def _delete_org_with(count: int) -> int:
+        org_id = create_org(client, ada, slug=f"org-{count}", name=f"Org {count}")
+        for i in range(count):
+            _project_in_org(client, auth(ada), org_id, i)
+        with count_queries(engine) as queries:
+            res = client.delete(f"/api/organizations/{org_id}", headers=auth(ada))
+        assert res.status_code == 204, res.text
+        return len(queries)
+
+    assert _delete_org_with(1) == _delete_org_with(6)
+    with engine.connect() as connection:
+        for table in ("projects", "versions"):
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
 
 
 def test_transfer_listings_paginate_and_avoid_n_plus_one(client) -> None:

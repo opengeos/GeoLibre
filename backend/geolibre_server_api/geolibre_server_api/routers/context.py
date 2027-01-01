@@ -43,6 +43,7 @@ from geolibre_server_api.org_models import (
 )
 from geolibre_server_api.policy import (
     admin_ip_allowed,
+    allowed_admin_organization_ids,
     organization_role,
     require_organization_admin,
 )
@@ -541,11 +542,11 @@ class AppContext:
                 )
             ).all()
             org_roles = {org_id: role for org_id, role in rows}
-            allowed_admin_orgs = {
-                org_id
-                for org_id, role in org_roles.items()
-                if role == "administrator" and admin_ip_allowed(session, org_id, request)
-            }
+            administered = [org_id for org_id, role in org_roles.items() if role == "administrator"]
+            if administered:
+                allowed_admin_orgs = set(
+                    allowed_admin_organization_ids(session, account.id, request, administered)
+                )
         shared_group_ids = {
             share.group_id
             for project in projects
