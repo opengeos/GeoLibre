@@ -658,3 +658,58 @@ describe("SLD round-trip of a switched-off else rule (#1312)", () => {
     );
   });
 });
+
+describe("SLD else point size", () => {
+  it("preserves explicit and inherited circle radii for unmatched points", () => {
+    for (const [firstRadius, elseRadius] of [
+      [6, 12],
+      [14, undefined],
+      [6, 3.5],
+      [6, 6],
+    ]) {
+      const input = style({
+        vectorStyleMode: "rule-based",
+        circleRadius: 6,
+        vectorRules: [
+          {
+            id: "a",
+            label: "Selected",
+            filter: '[">", ["get", "value"], 10]',
+            color: "#ff0000",
+            isElse: false,
+            circleRadius: firstRadius,
+          },
+          {
+            id: "e",
+            label: "Other",
+            filter: "",
+            color: "#cccccc",
+            isElse: true,
+            ...(elseRadius !== undefined ? { circleRadius: elseRadius } : {}),
+          },
+        ],
+      });
+      const out = roundTrip(input, "point");
+      const other = out.vectorRules.find((rule) => rule.isElse);
+      assert.ok(other);
+      assert.equal(other.circleRadius ?? out.circleRadius, elseRadius ?? 6);
+      assert.equal(out.circleRadius, firstRadius);
+    }
+  });
+
+  it("does not treat a shape marker's else size as a circle radius", () => {
+    const point = (size: number) => `<PointSymbolizer><Graphic><Mark>
+      <WellKnownName>star</WellKnownName>
+      <Fill><CssParameter name="fill">#ff0000</CssParameter></Fill>
+      </Mark><Size>${size}</Size></Graphic></PointSymbolizer>`;
+    const result = parseSld(`<StyledLayerDescriptor version="1.0.0">
+      <NamedLayer><UserStyle><FeatureTypeStyle>
+        <Rule><Filter><PropertyIsGreaterThan><PropertyName>value</PropertyName>
+          <Literal>10</Literal></PropertyIsGreaterThan></Filter>${point(10)}</Rule>
+        <Rule><ElseFilter/>${point(30)}</Rule>
+      </FeatureTypeStyle></UserStyle></NamedLayer></StyledLayerDescriptor>`);
+    const other = result.style.vectorRules?.find((rule) => rule.isElse);
+    assert.ok(other);
+    assert.equal(other.circleRadius, undefined);
+  });
+});
