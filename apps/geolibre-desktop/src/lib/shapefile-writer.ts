@@ -284,8 +284,8 @@ function decimalPlaces(value: number): number {
 /** The text of a number in a column with `decimals` decimals. */
 function numberText(value: number, decimals: number): string {
   const text = decimals > 0 ? value.toFixed(decimals) : String(value);
-  // Too small for the decimals of the column: keep the exponent, not a zero.
-  return value !== 0 && Number(text) === 0 ? String(value) : text;
+  // Needs more decimals than the column can have: keep the exponent, and with it the value.
+  return Math.abs(value) < 1e-6 && Number(text) !== value ? String(value) : text;
 }
 
 function planField(key: string, name: string, values: unknown[]): DbfField {
@@ -323,6 +323,8 @@ function planField(key: string, name: string, values: unknown[]): DbfField {
       if (typeof value !== "number" || !Number.isFinite(value)) continue;
       length = Math.max(length, numberText(value, decimals).length);
     }
+    // Room for a digit and the dot beside the decimals, as the field header promises.
+    if (decimals > 0) length = Math.max(length, decimals + 2);
     return { key, name, type: "N", length: Math.min(length, 33), decimals };
   }
 
