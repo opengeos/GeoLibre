@@ -342,6 +342,10 @@ function encodeDbfValue(value: unknown, field: DbfField): Uint8Array {
   if (field.type === "N") {
     if (typeof value !== "number" || !Number.isFinite(value)) return cell;
     let text = field.decimals > 0 ? value.toFixed(field.decimals) : String(value);
+    // Too small for the decimals of the column: keep the exponent, not a zero.
+    if (value !== 0 && Number(text) === 0 && String(value).length <= field.length) {
+      text = String(value);
+    }
     if (text.length > field.length) text = text.slice(0, field.length);
     // Numbers are right-justified in DBF.
     const bytes = TEXT_ENCODER.encode(text);

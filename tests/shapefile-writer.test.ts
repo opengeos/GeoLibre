@@ -153,6 +153,23 @@ describe("writeShapefile", () => {
     );
   });
 
+  it("does not write a nonzero number as zero when it needs over 15 decimals", () => {
+    for (const values of [[1e-16], [0.5, 1e-16, -2.5e-20, 0]]) {
+      const output = roundTrip({
+        type: "FeatureCollection",
+        features: values.map((k, i) => ({
+          type: "Feature",
+          properties: { k },
+          geometry: { type: "Point", coordinates: [i, 0] },
+        })),
+      });
+      assert.deepEqual(
+        output.features.map((feature) => feature.properties?.k),
+        values,
+      );
+    }
+  });
+
   it("truncates long field names to 10 characters and de-duplicates", () => {
     const out = roundTrip({
       type: "FeatureCollection",
