@@ -13,6 +13,13 @@
 # (the Tauri CLI writes icon.ico and icon.icns).
 set -euo pipefail
 
+for tool in rsvg-convert magick; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "error: $tool is required (see the top of this script)" >&2
+    exit 1
+  fi
+done
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 icons=apps/geolibre-desktop/src-tauri/icons
 public=apps/geolibre-desktop/public
@@ -44,8 +51,8 @@ for f in "$icons"/ios/*.png "$public/apple-touch-icon.png"; do
 done
 for f in "$icons"/android/mipmap-*/*.png; do
   case "$f" in
-    # The launcher's mask keeps only the middle 66 of 108 dp.
-    *_foreground.png) render "$f" 64 none PNG32 ;;
+    # Keep the cog's tips inside the 66 dp safe circle of the 108 dp canvas.
+    *_foreground.png) render "$f" 62 none PNG32 ;;
     *) render "$f" 100 none PNG32 ;;
   esac
 done
