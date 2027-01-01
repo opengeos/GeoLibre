@@ -296,8 +296,9 @@ async function describeQuery(
 function readArrowRows(table: Table): Record<string, unknown>[] | null {
   try {
     return arrowTableToJsonRows(table);
-  } catch {
+  } catch (error) {
     // A cell Arrow cannot decode must not fail a query the engine can answer.
+    console.warn("[GeoLibre] Could not read a Sedona result from Arrow", error);
     return null;
   }
 }

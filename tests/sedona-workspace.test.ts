@@ -10,7 +10,7 @@ import {
   registerVectorDataset,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { tableFromIPC, Vector } from "apache-arrow";
+import { Table, tableFromIPC } from "apache-arrow";
 import type { Feature, FeatureCollection } from "geojson";
 import * as viteHooks from "./helpers/vite-hooks";
 
@@ -222,26 +222,43 @@ describe("runSedonaQuery", () => {
     assert.equal(runs.length, 1);
   });
 
-  it("creates a table without failing on a second run of the statement", async () => {
+  it("creates a table without failing on a second run of the statement", async (t) => {
+    const sql = t.mock.method(CereusDB.prototype, "sql");
     const result = await runSedonaQuery("CREATE TABLE made_once AS SELECT 1 AS n", []);
     assert.equal(result.rowCount, 0);
     assert.deepEqual(result.columns, []);
+    // The next runSedonaQuery drops the table, so look at the engine directly.
+    const db = sql.mock.calls[0].this as Awaited<ReturnType<typeof loadCereusDb>>;
+    assert.deepEqual(await db.sqlJSON("SELECT n FROM made_once"), [{ n: 1 }]);
   });
 
-  it("falls back to the engine's JSON for types the Arrow reader does not cover", async () => {
-    const result = await runSedonaQuery(
-      "SELECT named_struct('a', 1) AS s, INTERVAL '1 day' AS i",
-      [],
-    );
-    assert.deepEqual(result.rows, [{ s: { a: 1 }, i: "1 days" }]);
+  it("falls back to the engine's JSON for types the Arrow reader does not cover", async (t) => {
+    const sqlJSON = t.mock.method(CereusDB.prototype, "sqlJSON");
+    const cases: [string, Record<string, unknown>][] = [
+      ["SELECT named_struct('a', 1) AS s, INTERVAL '1 day' AS i", { s: { a: 1 }, i: "1 days" }],
+      ["SELECT CAST(38679552 AS REAL) AS n", { n: 38679552 }],
+      ["SELECT CAST('42' AS DECIMAL(76,0)) AS n", { n: 42 }],
+    ];
+    for (const [statement, row] of cases) {
+      const result = await runSedonaQuery(statement, []);
+      assert.deepEqual(result.rows, [row], statement);
+      const runs = sqlJSON.mock.calls.filter((call) => call.arguments[0] === statement);
+      assert.equal(runs.length, 1, statement);
+    }
   });
 
-  it("falls back to the engine's JSON when an Arrow cell cannot be read", async (t) => {
-    t.mock.method(Vector.prototype, "get", () => {
-      throw new Error("unreadable cell");
+  it("falls back to the engine's JSON when the Arrow result cannot be read", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const sqlJSON = t.mock.method(CereusDB.prototype, "sqlJSON");
+    t.mock.method(Table.prototype, "getChildAt", () => {
+      throw new Error("unreadable column");
     });
-    const result = await runSedonaQuery("SELECT 42 AS answer", []);
+    const statement = "SELECT 42 AS answer";
+    const result = await runSedonaQuery(statement, []);
     assert.deepEqual(result.rows, [{ answer: 42 }]);
+    const runs = sqlJSON.mock.calls.filter((call) => call.arguments[0] === statement);
+    assert.equal(runs.length, 1);
+    assert.equal(warn.mock.callCount(), 1);
   });
 
   it("keeps every digit of a BIGINT past the safe integer range", async () => {
@@ -308,8 +325,7 @@ describe("arrowTableToJsonRows", () => {
       "SELECT * FROM (VALUES (1, NULL, 'x'), (NULL, 2.5, NULL)) t(a, b, c)",
       "SELECT NULL AS n, true AS t, CAST(7 AS SMALLINT) AS s, 'é' AS u",
       "SELECT CAST('NaN' AS DOUBLE) AS n, CAST('inf' AS DOUBLE) AS i, 0.1 + 0.2 AS d",
-      "SELECT CAST(1.1 AS REAL) AS a, CAST(16777216 AS REAL) AS b, CAST(1e-30 AS REAL) AS c, CAST(-0.3333333333 AS REAL) AS d, CAST('NaN' AS REAL) AS e",
-      "SELECT CAST(0.1 AS DECIMAL(10,2)) AS a, CAST(-12345.678 AS DECIMAL(12,3)) AS b, CAST(5 AS DECIMAL(5,0)) AS c",
+      "SELECT CAST(0.1 AS DECIMAL(10,2)) AS a, CAST(-12345.678 AS DECIMAL(12,3)) AS b, CAST(5 AS DECIMAL(5,0)) AS c, CAST('42' AS DECIMAL(38,0)) AS d",
       "SELECT DATE '2024-01-02' AS a, DATE '1950-12-31' AS b, DATE '0099-03-04' AS c",
       "SELECT TIMESTAMP '2024-01-02T03:04:05' AS a, TIMESTAMP '2024-01-02T03:04:05.120' AS b, TIMESTAMP '2024-01-02T03:04:05.123456' AS c, TIMESTAMP '1969-12-31T23:59:59.123456789' AS d",
       "SELECT arrow_cast(-1, 'Timestamp(Second, None)') AS a, arrow_cast(-1, 'Timestamp(Millisecond, None)') AS b, arrow_cast(1000001, 'Timestamp(Microsecond, None)') AS c",
@@ -361,6 +377,8 @@ describe("arrowTableToJsonRows", () => {
       "INTERVAL '1 day'",
       "TIME '03:04:05'",
       "arrow_cast(1, 'Float16')",
+      "CAST(1.1 AS REAL)",
+      "CAST('42' AS DECIMAL(76,0))",
       "arrow_cast('2024-01-02', 'Date64')",
       "arrow_cast(1704164645, 'Timestamp(Second, Some(\"+02:00\"))')",
       "arrow_cast(4000000, 'Date32')",

@@ -38,15 +38,6 @@ function formatTimestamp(epoch: bigint, unitsPerSecond: bigint): string | undefi
   return `${iso}.${nanos.replace(/^(\d{3}|\d{6})0+$/, "$1")}`;
 }
 
-/** Widen a FLOAT without exposing its rounding: 1.1, not 1.100000023841858. */
-function shortestFloat32(value: number): number {
-  for (let digits = 1; digits < 9; digits += 1) {
-    const candidate = Number(value.toPrecision(digits));
-    if (Math.fround(candidate) === value) return candidate;
-  }
-  return Number(value.toPrecision(9));
-}
-
 /** The reader for a column type, or null when the type is not covered. */
 function cellReader(type: DataType): CellReader | null {
   if (DataType.isDictionary(type)) {
@@ -62,21 +53,18 @@ function cellReader(type: DataType): CellReader | null {
   ) {
     return (_chunk, _index, value) => value;
   }
-  if (DataType.isFloat(type)) {
+  // Only DOUBLE. The engine picks its own shortest digits for a 32-bit float
+  // (38679552, where 38679550 is the same float), which JS cannot reproduce.
+  if (DataType.isFloat(type) && type.ArrayType === Float64Array) {
     // JSON has no NaN or Infinity, so the engine writes null for them.
-    if (type.ArrayType === Float64Array) {
-      return (_chunk, _index, value) => (Number.isFinite(value) ? value : null);
-    }
-    if (type.ArrayType === Float32Array) {
-      return (_chunk, _index, value) =>
-        Number.isFinite(value) ? shortestFloat32(value as number) : null;
-    }
-    return null;
+    return (_chunk, _index, value) => (Number.isFinite(value) ? value : null);
   }
-  if (DataType.isDecimal(type) && type.scale >= 0) {
+  // Arrow's getter returns wrong digits for a 256-bit decimal, without throwing.
+  if (DataType.isDecimal(type) && type.bitWidth === 128 && type.scale >= 0) {
     return (_chunk, _index, value) => decodeArrowDecimal(value, type.scale);
   }
   if (DataType.isDate(type) && type.ArrayType === Int32Array) {
+    // The vector returns epoch milliseconds here, not the stored day count.
     return (_chunk, _index, value) => isoString(Number(value))?.slice(0, 10);
   }
   if (DataType.isTimestamp(type) && !type.timezone) {
@@ -94,13 +82,14 @@ function cellReader(type: DataType): CellReader | null {
  * Read an Arrow result into the row objects CereusDB's `sqlJSON` returns for the
  * same statement, so the statement does not have to run a second time.
  *
- * Nulls are left out of a row, and a repeated column name keeps its last
- * non-null value, both as in `sqlJSON`. 64-bit integers come back as `bigint`,
+ * SQL nulls are left out of a row, a NaN or infinite DOUBLE is kept as `null`,
+ * and a repeated column name keeps its last non-null value, all as in
+ * `sqlJSON`. 64-bit integers come back as `bigint`,
  * with the digits that JSON numbers lose.
  *
  * @param table The decoded Arrow result.
  * @returns One object per row, or null when a column holds a type or value this
- *   reader does not cover (nested, binary, interval, time zone, ...).
+ *   reader does not cover (nested, binary, REAL, interval, time zone, ...).
  */
 export function arrowTableToJsonRows(table: Table): Record<string, unknown>[] | null {
   const readers: CellReader[] = [];
