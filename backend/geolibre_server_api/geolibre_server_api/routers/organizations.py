@@ -189,6 +189,8 @@ def build_organizations_router(ctx: AppContext) -> APIRouter:
         )
         # Everything a project's delete cascades to is loaded up front, so the
         # number of queries does not grow with the number of projects.
+        # ``populate_existing`` keeps ``delete_protected`` as read under the row lock,
+        # even for a project this session already holds.
         projects = session.scalars(
             select(Project)
             .where(Project.organization_id == organization.id)

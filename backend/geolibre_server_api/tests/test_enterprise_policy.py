@@ -750,17 +750,18 @@ def test_admin_ip_allowlist_applies_per_organization_in_listings(oauth_client):
         bob_token = sign_in(
             allowed_client, username="bob", scope="read:projects write:projects share:public"
         )["access_token"]
+        org_ids = {}
         project_ids = {}
         for slug in ("open", "limited"):
             org_id = create_org(allowed_client, alice_token, slug=slug, name=slug.title())
+            org_ids[slug] = org_id
             add_member(allowed_client, alice_token, org_id, "bob", role="publisher")
             project = _create_org_project(
                 allowed_client, bob_token, org_id, title=f"Bob {slug}", visibility="public"
             )
             project_ids[slug] = project["id"]
-        # ``org_id`` is the "limited" organization here.
         policy = set_policy(
-            allowed_client, alice_token, org_id, adminIpAllowlist=["203.0.113.0/24"]
+            allowed_client, alice_token, org_ids["limited"], adminIpAllowlist=["203.0.113.0/24"]
         )
         assert policy.status_code == 200
 
