@@ -20,6 +20,7 @@ import {
   LAYER_TYPES,
   getBuildEnvironment,
   hasRestorableLayerSource,
+  compareDateEndpoints,
   normalizeAppParameters,
   validateMapExpression,
 } from "@geolibre/core";
@@ -798,6 +799,14 @@ export function requireEmbedLayer(layers: GeoLibreLayer[], layerId: string): Geo
   return layer;
 }
 
+function isIsoDate(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
 /** Why an app parameter cannot hold `value`, or null when it can. */
 function appParameterValueProblem(parameter: AppParameter, value: unknown): string | null {
   switch (parameter.type) {
@@ -814,11 +823,14 @@ function appParameterValueProblem(parameter: AppParameter, value: unknown): stri
     case "boolean":
       return typeof value === "boolean" ? null : "expected true or false";
     case "date-range":
+      // `minDate` and `maxDate` are hints for a date picker. The store does not
+      // enforce them, but it does swap a reversed pair.
       return Array.isArray(value) &&
         value.length === 2 &&
-        value.every((date) => typeof date === "string" && Number.isFinite(Date.parse(date)))
+        value.every(isIsoDate) &&
+        compareDateEndpoints(value[0], value[1]) <= 0
         ? null
-        : "expected a [start, end] pair of ISO 8601 dates";
+        : "expected a [start, end] pair of ISO 8601 dates, the earlier one first";
     case "aoi": {
       if (value === null) return null;
       // The store falls back to the default area for a geometry it cannot read,

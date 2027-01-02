@@ -722,6 +722,7 @@ page can hold the controls instead, and the same layers recompute.
 `getAppParameters` returns each parameter's `id`, `label`, `type`, `value`, and
 `defaultValue`, plus what its control needs: `min`, `max`, `step`, and `unit` for
 a number, `options` for a select list, `minDate` and `maxDate` for a date range.
+The two dates are hints for your date picker, and a value outside them is accepted.
 The array is empty when the project declares none, so call it after
 `projectLoaded` if you switch projects.
 
@@ -732,7 +733,7 @@ The array is empty when the project declares none, so call it after
 | `number`     | A number from `min` to `max`.                               |
 | `select`     | The `value` of one of the `options`.                        |
 | `boolean`    | `true` or `false`.                                          |
-| `date-range` | A `[start, end]` pair of ISO 8601 dates.                    |
+| `date-range` | A `[start, end]` pair of ISO 8601 dates, earlier one first. |
 | `aoi`        | A GeoJSON `Polygon` or `MultiPolygon`, or `null` to clear it. |
 
 An unknown `id` or any other value is rejected and changes nothing. The `ack`

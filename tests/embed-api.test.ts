@@ -536,6 +536,7 @@ describe("requireAppParameterValue", () => {
       ["class", "rail"],
       ["labels", true],
       ["period", ["2025-03-01", "2025-04-01"]],
+      ["period", ["2025-03-01T00:00:00Z", "2025-03-01T00:00:00Z"]],
       ["area", { type: "MultiPolygon", coordinates: [[ring]] }],
       ["area", null],
     ] as const) {
@@ -549,7 +550,14 @@ describe("requireAppParameterValue", () => {
     }
     assert.throws(() => check("class", "river"), /expected one of "road", "rail"/);
     assert.throws(() => check("labels", "true"), /expected true or false/);
-    for (const value of ["2025-01-01", ["2025-01-01"], ["soon", "later"], null]) {
+    for (const value of [
+      "2025-01-01",
+      ["2025-01-01"],
+      ["soon", "later"],
+      ["March 1 2025", "March 2 2025"],
+      ["2025-03-01", "2025-01-01"],
+      null,
+    ]) {
       assert.throws(() => check("period", value), /expected a \[start, end\] pair/);
     }
     for (const value of [
