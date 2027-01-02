@@ -69,6 +69,8 @@ export interface AddDataOptions extends RequestOptions {
   fit?: boolean;
 }
 
+export type StreamingStatus = "idle" | "connecting" | "connected" | "error" | "closed";
+
 export type EmbedEventMap = {
   ready: {
     version: string;
@@ -101,6 +103,28 @@ export type EmbedEventMap = {
    * grants `export:data`. Read the features with `getLayerFeatures(layerId)`.
    */
   featuresChanged: { layerId: string; featureCount: number; removed?: boolean };
+  /**
+   * The connection of a live streaming layer changed, or the user paused or
+   * resumed it. A stream from a loaded project starts paused until the user
+   * resumes it.
+   */
+  streamingStatusChanged: { layerId: string; status: StreamingStatus; paused: boolean };
+  /**
+   * A tracked entity entered or left a geofence of a streaming layer. Only sent
+   * when the deployment grants `export:data`, because it carries a position.
+   */
+  geofenceAlert: {
+    layerId: string;
+    layerName: string;
+    geofenceId: string;
+    geofenceName: string;
+    entityId: string;
+    transition: "enter" | "exit";
+    lon: number;
+    lat: number;
+    /** Time of the position, in milliseconds since the epoch. */
+    timestampMs: number;
+  };
 };
 
 type EventName = keyof EmbedEventMap;

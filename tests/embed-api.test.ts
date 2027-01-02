@@ -17,6 +17,7 @@ import {
   buildEmbedEvent,
   buildEmbedLayer,
   createFeaturesChangeTracker,
+  diffEmbedStreamingState,
   embedEventTargets,
   embedEventVersions,
   embedLayerSummaries,
@@ -29,6 +30,7 @@ import {
   resolveHighlightIds,
   type EmbedHighlightTarget,
 } from "../apps/geolibre-desktop/src/lib/embed-api";
+import { useStreamingRuntimeStore } from "../apps/geolibre-desktop/src/lib/streaming-runtime";
 
 /** A tile template that satisfies the addLayer renderable-source check. */
 const XYZ_TILE_URL = "https://tiles.example.com/{z}/{x}/{y}.png";
@@ -507,6 +509,69 @@ describe("requireEmbedLayer", () => {
     // report when the host names a layer the project no longer has.
     assert.throws(() => requireEmbedLayer([layer()], "missing"), /No layer with id "missing"/);
     assert.throws(() => requireEmbedLayer([], "roads"), /No layer with id "roads"/);
+  });
+});
+
+describe("diffEmbedStreamingState", () => {
+  const nothing = { layers: {}, alerts: [] };
+  const alert = (entityId: string) => ({
+    geofenceId: "yard",
+    geofenceName: "Yard",
+    entityId,
+    transition: "enter" as const,
+    lon: 1,
+    lat: 2,
+    timestampMs: 3,
+  });
+
+  it("reports a connection once, without its counters or error text", () => {
+    useStreamingRuntimeStore.getState().reset();
+    const store = useStreamingRuntimeStore.getState();
+    store.setLayerPaused("ships", true);
+    const paused = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(paused, nothing).statuses, [
+      { layerId: "ships", status: "idle", paused: true },
+    ]);
+
+    const metrics = { entityCount: 4, eventsPerSecond: 2, totalEvents: 9, nowMs: 1 };
+    store.recordLayerSnapshot("ships", metrics);
+    const counted = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(counted, paused), { statuses: [], alerts: [] });
+
+    store.setLayerStatus("ships", "error", "The URL 'wss://feed.test/?token=x' is invalid");
+    const failed = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(failed, counted).statuses, [
+      { layerId: "ships", status: "error", paused: true },
+    ]);
+
+    store.removeLayer("ships");
+    const removed = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(removed, failed).statuses, []);
+    // The same layer id in the next project is reported again.
+    assert.equal(diffEmbedStreamingState(failed, removed).statuses.length, 1);
+  });
+
+  it("reports each new alert once, oldest first", () => {
+    useStreamingRuntimeStore.getState().reset();
+    const store = useStreamingRuntimeStore.getState();
+    store.pushAlert("ships", "Ships", alert("a"));
+    const first = useStreamingRuntimeStore.getState();
+    store.pushAlert("ships", "Ships", alert("b"));
+    store.pushAlert("trucks", "Trucks", alert("c"));
+    const all = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(all, first).alerts, [
+      { layerId: "ships", layerName: "Ships", ...alert("b") },
+      { layerId: "trucks", layerName: "Trucks", ...alert("c") },
+    ]);
+
+    // Dropping a layer's alerts or clearing the list is not news.
+    store.removeLayer("ships");
+    store.setLayerPaused("ships", false);
+    store.removeLayer("ships");
+    const fewer = useStreamingRuntimeStore.getState();
+    assert.deepEqual(diffEmbedStreamingState(fewer, all).alerts, []);
+    store.clearAlerts();
+    assert.deepEqual(diffEmbedStreamingState(useStreamingRuntimeStore.getState(), all).alerts, []);
   });
 });
 

@@ -6,6 +6,7 @@ import {
   assertEmbedCapability,
   buildEmbedEvent,
   createFeaturesChangeTracker,
+  diffEmbedStreamingState,
   embedEventTargets,
   embedEventVersions,
   embedLayerSummaries,
@@ -17,6 +18,7 @@ import {
   resolveHighlightIds,
   type EmbedCommand,
   type EmbedEventType,
+  type EmbedStreamingState,
 } from "../lib/embed-api";
 import { readDrawnFeatures, readLayerFeatures } from "../lib/plugin-layer-queries";
 import { fetchProjectFromUrl, projectUrlFromLocation } from "../lib/project-url";
@@ -71,7 +73,8 @@ function readyPayload(): {
  * Host → app: `loadProject`, `setView`, `highlightFeature`, `openTool`,
  * `getLayerFeatures`, `getDrawnFeatures`.
  * App → host: `ready`, `ack`, `projectLoaded`, `selectionChanged`,
- * `viewChanged`, `toolCompleted`, `serverFileWritten`, `featuresChanged`.
+ * `viewChanged`, `toolCompleted`, `serverFileWritten`, `featuresChanged`,
+ * `streamingStatusChanged`, `geofenceAlert`.
  *
  * The hook is an inert no-op unless the app is framed AND the deployment
  * configured an origin allowlist (see {@link readEmbedOrigins}); a public build
@@ -93,6 +96,9 @@ export function useEmbedApi(
   // never forgets the host's pinned origin/version.
   const hostOriginRef = useRef<string | null>(null);
   const hostVersionRef = useRef<1 | 2 | null>(null);
+  // What the host was last told about live streams, so a re-run of the effect
+  // does not send old alerts again.
+  const streamingToldRef = useRef<EmbedStreamingState>({ layers: {}, alerts: [] });
   const emitRef = useRef<
     ((type: EmbedEventType, payload: Record<string, unknown>, version?: 1 | 2) => void) | null
   >(null);
@@ -450,8 +456,30 @@ export function useEmbedApi(
       }
     });
 
+    // Loaded on demand: only a framed app needs it here, and the first view
+    // leaves the streaming code out. Comparing with the last told state also
+    // reports whatever happened while it loaded.
+    let unsubscribeStreaming: (() => void) | null = null;
+    void import("../lib/streaming-runtime").then(
+      ({ useStreamingRuntimeStore }) => {
+        if (disposed) return;
+        const tell = (state: EmbedStreamingState) => {
+          const { statuses, alerts } = diffEmbedStreamingState(state, streamingToldRef.current);
+          streamingToldRef.current = { layers: state.layers, alerts: state.alerts };
+          for (const status of statuses) emit("streamingStatusChanged", status);
+          // An alert carries a position from the layer's data.
+          if (!useAppStore.getState().deploymentCapabilities.has("export:data")) return;
+          for (const alert of alerts) emit("geofenceAlert", alert);
+        };
+        unsubscribeStreaming = useStreamingRuntimeStore.subscribe(tell);
+        tell(useStreamingRuntimeStore.getState());
+      },
+      (error: unknown) => console.error("[GeoLibre] Failed to load streaming events", error),
+    );
+
     return () => {
       disposed = true;
+      unsubscribeStreaming?.();
       if (emitRef.current === emit) emitRef.current = null;
       window.removeEventListener("message", handleMessage);
       unsubscribe();

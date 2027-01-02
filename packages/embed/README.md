@@ -79,7 +79,8 @@ timeout. Call `disconnect()` when the iframe goes away, so a pending promise
 cannot hang for the life of the page.
 
 Events: `ready`, `ack`, `projectLoaded`, `selectionChanged`, `viewChanged`,
-`toolCompleted`, `serverFileWritten`, `featuresChanged`.
+`toolCompleted`, `serverFileWritten`, `featuresChanged`,
+`streamingStatusChanged`, `geofenceAlert`.
 
 A host that wants users to draw loads the app with `layout=viewer&draw`, which
 lets the geometry editor run in the otherwise read-only viewer (add
