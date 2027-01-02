@@ -331,3 +331,13 @@ for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
 assert found, "uvicorn process not found"
 ' || fail "broker: nginx-only broker secrets leaked to uvicorn"
 ok "credential broker nginx config validates and enforces guards"
+
+# 10. loopback sources leave the web CSP on request ---------------------------
+start no-loopback -e GEOLIBRE_CSP_ALLOW_LOOPBACK=0
+csp_of() { exec_container "$1" curl -fsSI http://127.0.0.1/ | grep -i '^content-security-policy:'; }
+grep -qF 'http://localhost:*' <<<"$(csp_of defaults)" || fail "defaults: loopback missing from CSP"
+csp="$(csp_of no-loopback)"
+grep -qF 'wss://collab.geolibre.app' <<<"$csp" || fail "no-loopback: CSP missing"
+! grep -qE 'localhost|127\.0\.0\.1' <<<"$csp" || fail "no-loopback: loopback left in CSP"
+expect_fail "GEOLIBRE_CSP_ALLOW_LOOPBACK must be" -e GEOLIBRE_CSP_ALLOW_LOOPBACK=off
+ok "loopback sources leave the web CSP on request"
