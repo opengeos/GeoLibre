@@ -285,7 +285,8 @@ impl RenderingTiles {
         }
     }
 
-    /// Ignores an unknown id: the tile finished before the cancel arrived.
+    /// Ignores an unknown id: the tile finished before the cancel arrived, or
+    /// has not started yet, in which case it is rendered to the end.
     fn cancel(&self, request_id: &str) {
         if let Ok(tiles) = self.0.lock() {
             if let Some(sender) = tiles.get(request_id) {
@@ -386,6 +387,9 @@ struct PoolEntry {
     pool: Pool,
     /// For the separate connection that cancels a query; None without TLS.
     tls: Option<MakeRustlsConnect>,
+    /// Whether queries time out after [`TILE_STATEMENT_TIMEOUT_MS`], and not
+    /// after a time that the connection string sets.
+    default_timeout: bool,
     /// Tile SQL per source, built once: concurrent first tiles wait on the
     /// same cell instead of each running the (possibly full-scan) build.
     plans: Mutex<HashMap<SourceKey, Arc<OnceCell<Arc<TilePlan>>>>>,
@@ -612,6 +616,7 @@ pub async fn postgis_tiles_tile(
             None => cancel_token.cancel_query(NoTls).await,
         };
     };
+    let started = Instant::now();
     let (result, stopped) = run_cancellable(
         query_tile(&client, &plan.sql, &params),
         rendering.cancelled(),
@@ -621,8 +626,11 @@ pub async fn postgis_tiles_tile(
     if stopped {
         // The server handles a cancel on its own time. Unless this query was the
         // one it hit, it could still hit the connection's next query, so that
-        // connection must not go back to the pool.
-        let hit = matches!(&result, Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED));
+        // connection must not go back to the pool. The statement timeout reports
+        // the same error code, but cannot end a query before its time is up.
+        let hit = matches!(&result, Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED))
+            && entry.default_timeout
+            && started.elapsed() < Duration::from_millis(u64::from(TILE_STATEMENT_TIMEOUT_MS));
         if !hit {
             drop(deadpool_postgres::Object::take(client));
         }
@@ -824,6 +832,7 @@ fn build_pool_from_validated(
     Ok(PoolEntry {
         pool,
         tls: connector,
+        default_timeout: set_timeout,
         plans: Mutex::new(HashMap::new()),
     })
 }
