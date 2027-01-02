@@ -1057,7 +1057,10 @@ function SettingsTab({
           {installedFromFile.length > 0 ? (
             <div className="space-y-2">
               {installedFromFile.map((plugin) => (
-                <div key={plugin.id} className="flex items-center gap-2 rounded-md border p-2">
+                <div
+                  key={`${plugin.id}/${plugin.archiveName}`}
+                  className="flex items-center gap-2 rounded-md border p-2"
+                >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-xs font-medium">
