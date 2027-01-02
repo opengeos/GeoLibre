@@ -20,7 +20,7 @@ import {
   postgisTilesConnectionLabels,
   type PostgisTileSourceRef,
 } from "./postgis-tiles-url";
-import { createRequestLimiter, type RequestLimiter } from "./request-limiter";
+import { createRequestLimiter, runCancellable, type RequestLimiter } from "./request-limiter";
 import {
   savedPostgresConnectionLabel,
   savedPostgresConnectionsWithLabel,
@@ -159,17 +159,25 @@ export function registerPostgisTilesProtocol(): void {
         i18next.t("addData.postgres.errorNoMatchingConnection", { label: tile.connectionLabel }),
       );
     }
-    // The command returns a raw tauri::ipc::Response, which arrives as an
-    // ArrayBuffer rather than a JSON number array.
+    const { signal } = abortController;
+    const requestId = crypto.randomUUID();
     const data = await tileLimiter(tile.connectionLabel)(
       () =>
-        invoke<ArrayBuffer>("postgis_tiles_tile", {
-          source: sourceRequest(connection, tile),
-          z: tile.z,
-          x: tile.x,
-          y: tile.y,
-        }),
-      abortController.signal,
+        runCancellable(
+          // The command returns a raw tauri::ipc::Response, which arrives as an
+          // ArrayBuffer rather than a JSON number array.
+          () =>
+            invoke<ArrayBuffer>("postgis_tiles_tile", {
+              source: sourceRequest(connection, tile),
+              requestId,
+              z: tile.z,
+              x: tile.x,
+              y: tile.y,
+            }),
+          () => void invoke("postgis_tiles_cancel_tile", { requestId }).catch(() => {}),
+          signal,
+        ),
+      signal,
     );
     return { data };
   });
