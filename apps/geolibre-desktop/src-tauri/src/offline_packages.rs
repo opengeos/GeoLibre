@@ -1,13 +1,15 @@
 //! Device-owned offline archives. Catalog entries live beside immutable data,
 //! so browser storage eviction does not lose the native package inventory.
 //! Callers serialize operations for one root, including recovery of abandoned
-//! stages. No operation accepts a user-controlled filesystem path.
+//! stages; only `generate` works without the lock until it publishes. No operation accepts a user-controlled filesystem path.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::fs_util::{write_file_atomic, AtomicWriteOptions};
@@ -196,13 +198,41 @@ fn create_directory_synced(path: &Path) -> Result<(), String> {
     sync_directory(parent)
 }
 
+/// Stages that a `generate` call in this process is still writing. It writes
+/// without the operation lock, so a store opened meanwhile must not take its
+/// stage for an interrupted one.
+static ACTIVE_STAGES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn active_stages() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    ACTIVE_STAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Lists a stage in `ACTIVE_STAGES` until dropped.
+struct ActiveStage(PathBuf);
+
+impl ActiveStage {
+    fn register(stage: &Path) -> Self {
+        active_stages().insert(stage.to_path_buf());
+        Self(stage.to_path_buf())
+    }
+}
+
+impl Drop for ActiveStage {
+    fn drop(&mut self) {
+        active_stages().remove(&self.0);
+    }
+}
+
 pub(crate) struct PackageStore {
     root: PathBuf,
 }
 
 impl PackageStore {
     /// Open an app-owned root and synchronize newly created ancestors, recovering only this
-    /// module's interrupted stages. The caller holds the root's operation lock.
+    /// module's interrupted stages and leaving those still being generated. The caller holds
+    /// the root's operation lock.
     pub fn open(root: &Path) -> Result<Self, String> {
         create_directory_synced(root)?;
         let metadata = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
@@ -219,6 +249,7 @@ impl PackageStore {
             if (name.strip_prefix(".pending-").is_some_and(valid_id)
                 || name.strip_prefix(".deleting-").is_some_and(valid_id))
                 && entry.file_type().map_err(|e| e.to_string())?.is_dir()
+                && !active_stages().contains(&entry.path())
             {
                 if let Err(error) = fs::remove_dir_all(entry.path()) {
                     eprintln!("Offline package cleanup deferred: {error}");
@@ -345,11 +376,15 @@ impl PackageStore {
     /// and atomically publish it. The producer must close all database handles
     /// before returning. No archive-sized buffer or frontend byte transfer is
     /// required. Cancellation before the publication point removes the stage.
+    ///
+    /// Takes `operation_lock` only to publish, so the caller must not hold it and
+    /// other operations stay available while the archive is produced and hashed.
     pub fn generate(
         &self,
         format: &str,
         producer: impl FnOnce(&Path) -> Result<PackageDetails, String>,
         cancelled: impl Fn() -> bool,
+        operation_lock: &Mutex<()>,
     ) -> Result<OfflinePackage, String> {
         if !["mbtiles", "pmtiles"].contains(&format) {
             return Err("Unsupported generated archive format".into());
@@ -360,6 +395,8 @@ impl PackageStore {
         let id = random_id()?;
         let stage = self.root.join(format!(".pending-{id}"));
         let published = self.root.join(&id);
+        // Registered before it exists and until it is published or removed.
+        let _active = ActiveStage::register(&stage);
         fs::create_dir(&stage).map_err(|e| e.to_string())?;
         let result = (|| {
             let archive = stage.join(format!("archive.{format}"));
@@ -412,6 +449,9 @@ impl PackageStore {
             }
             file.sync_all().map_err(|e| e.to_string())?;
             drop(file);
+            let _guard = operation_lock
+                .lock()
+                .map_err(|_| "Offline package storage is unavailable")?;
             if cancelled() {
                 return Err("Offline package generation canceled".into());
             }
@@ -864,6 +904,7 @@ mod tests {
                     Ok(details())
                 },
                 || false,
+                &Mutex::new(()),
             )
             .unwrap();
         assert_eq!(
@@ -877,6 +918,7 @@ mod tests {
                 Err("producer failed".into())
             },
             || false,
+            &Mutex::new(()),
         );
         assert!(result.unwrap_err().contains("producer failed"));
         assert_eq!(fs::read_dir(&store.root).unwrap().count(), 1);
@@ -889,11 +931,78 @@ mod tests {
                 Ok(details())
             },
             || cancelled.get(),
+            &Mutex::new(()),
         );
         assert!(result.unwrap_err().contains("canceled"));
         assert_eq!(fs::read_dir(&store.root).unwrap().count(), 1);
         assert_eq!(store.list().unwrap().packages.len(), 1);
     }
+    #[test]
+    fn other_operations_work_while_an_archive_is_generated() {
+        let root = TestRoot::new();
+        let store = root.store();
+        let saved = store.save(details(), &archive()).unwrap();
+        let abandoned = store
+            .root
+            .join(format!(".pending-{}", random_id().unwrap()));
+        fs::create_dir(&abandoned).unwrap();
+        let lock = Mutex::new(());
+        let generated = store
+            .generate(
+                "pmtiles",
+                |path| {
+                    fs::write(path, archive()).unwrap();
+                    let _guard = lock.try_lock().expect("the lock is free while generating");
+                    // Opening the store recovers interrupted stages, not this one.
+                    let other = root.store();
+                    assert!(path.exists());
+                    assert!(!abandoned.exists());
+                    assert_eq!(other.list().unwrap().packages.len(), 1);
+                    other.delete(saved.id()).unwrap();
+                    Ok(details())
+                },
+                || false,
+                &lock,
+            )
+            .unwrap();
+        let packages = root.store().list().unwrap().packages;
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].id(), generated.id());
+    }
+
+    #[test]
+    fn publishing_needs_the_operation_lock() {
+        let root = TestRoot::new();
+        let store = root.store();
+        // A poisoned lock cannot be taken, so nothing may be published.
+        let lock = Mutex::new(());
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _guard = lock.lock().unwrap();
+                panic!("poison the lock");
+            });
+            assert!(holder.join().is_err());
+        });
+        let error = store
+            .generate(
+                "pmtiles",
+                |path| {
+                    fs::write(path, archive()).unwrap();
+                    Ok(details())
+                },
+                || false,
+                &lock,
+            )
+            .unwrap_err();
+        assert!(error.contains("unavailable"));
+        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 0);
+        let active = active_stages()
+            .iter()
+            .filter(|stage| stage.starts_with(&store.root))
+            .count();
+        assert_eq!(active, 0);
+    }
+
     #[test]
     fn generated_archives_reject_wrong_signatures_formats_and_oversized_sparse_files() {
         let root = TestRoot::new();
@@ -923,6 +1032,7 @@ mod tests {
                         Ok(metadata)
                     },
                     || false,
+                    &Mutex::new(()),
                 )
                 .unwrap_err();
             assert!(error.contains(match mode {
@@ -952,6 +1062,7 @@ mod tests {
                     checks.set(checks.get() + 1);
                     checks.get() >= 3
                 },
+                &Mutex::new(()),
             )
             .unwrap_err();
         assert!(error.contains("canceled"));

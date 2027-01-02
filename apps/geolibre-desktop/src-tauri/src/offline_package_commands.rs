@@ -284,10 +284,14 @@ pub(crate) async fn extract_native_mbtiles_package(
             archive_format: "mbtiles".into(),
         };
         crate::offline_packages::validate_details(&details)?;
-        let _guard = lock
-            .lock()
-            .map_err(|_| "Offline package storage is unavailable")?;
-        let store = open_store(&app)?;
+        // Copying and hashing can take minutes, so `generate` takes the lock again
+        // only to publish and the other package commands stay responsive.
+        let store = {
+            let _guard = lock
+                .lock()
+                .map_err(|_| "Offline package storage is unavailable")?;
+            open_store(&app)?
+        };
         let mut stats = None;
         let mut last_progress = Instant::now();
         let target = tauri::EventTarget::webview_window(window.label());
@@ -333,6 +337,7 @@ pub(crate) async fn extract_native_mbtiles_package(
                 Ok(details)
             },
             || _job.cancelled.load(Ordering::Relaxed),
+            &lock,
         )?;
         if let Err(error) = authorize(&app, &mut package) {
             return Err(format!(
