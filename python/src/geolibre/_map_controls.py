@@ -75,7 +75,8 @@ class _MapControlsMixin:
     ) -> None:
         """Show the overview map, a small locator map in a corner, or hide it.
 
-        Settings left at ``None`` keep their saved value.
+        Each call shows the map unless ``visible`` is ``False``. Settings left at
+        ``None`` keep their saved value.
 
         Args:
             visible: ``False`` hides the overview map and keeps its settings.

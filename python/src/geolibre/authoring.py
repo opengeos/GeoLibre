@@ -1394,8 +1394,9 @@ def set_overview_map(
 ) -> dict[str, Any]:
     """Configure the overview map, the small locator map in a corner of the map.
 
-    Settings left at ``None`` keep their saved value, or the app's default when
-    the project has no overview map yet.
+    Each call shows the map unless ``visible`` is ``False``. Settings left at
+    ``None`` keep their saved value, or the app's default when the project has no
+    overview map yet.
 
     Args:
         project: The project dict (mutated in place).

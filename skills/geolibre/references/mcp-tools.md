@@ -426,8 +426,8 @@ add_swipe(path, left_layers, right_layers, orientation="vertical",
 - `set_view`: `zoom` is clamped to 0–24. `bbox` is `[west, south, east, north]`
   and is resolved to a camera approximately — see the SKILL's gotcha list.
 - `set_overview_map`: `layers` is `"same"`, `"none"`, or a list of layer ids or
-  names; `basemap="same"` follows the project's basemap. Settings left out keep
-  their saved value.
+  names; `basemap="same"` follows the project's basemap. Each call shows the map
+  unless `visible=False`; other settings left out keep their saved value.
 - `set_basemap` takes a named basemap or a MapLibre style JSON URL. An XYZ
   raster basemap (OpenStreetMap, Esri imagery) is **not** a basemap style — add
   it with `add_tile_layer` at `index=0`.

@@ -1523,6 +1523,10 @@ def test_set_overview_map_keeps_unspecified_settings(server, tmp_path):
     assert (saved["position"], saved["width"], saved["zoomOffset"]) == ("top-right", 300, -6)
     assert saved["datasetMode"] == "basemap"
     assert "No layer" in call_error(server, "set_overview_map", path=path, layers=["missing"])
+    url = "https://tiles.example.com/style.json?key=secret-value"
+    result = call(server, "set_overview_map", path=path, basemap=url)
+    assert "secret-value" not in json.dumps(result)
+    assert json.loads(Path(path).read_text())["overviewMap"]["basemapStyleUrl"] == url
 
 
 def test_add_spaceborne_lidar_layer_reads_a_workspace_granule(server, project_path, tmp_path):

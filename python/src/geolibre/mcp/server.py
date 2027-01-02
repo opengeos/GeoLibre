@@ -1923,7 +1923,9 @@ def build_server(workspace: Workspace) -> MCPServer:
     ) -> dict[str, Any]:
         """Show a small locator map in a corner of the main map, or hide it.
 
-        Settings left out keep their saved value.
+        Each call shows the map unless `visible` is false. Other settings left
+        out keep their saved value; the defaults below are for a project that
+        has none.
 
         Args:
             path: Path to the `.geolibre.json` file.
@@ -1942,7 +1944,8 @@ def build_server(workspace: Workspace) -> MCPServer:
                 follow the project's basemap.
 
         Returns:
-            The overview map configuration that was written.
+            The overview map configuration that was written, with credentials in
+            the basemap URL redacted.
         """
         with edit(path) as (file, project):
             config = authoring.set_overview_map(
@@ -1956,7 +1959,10 @@ def build_server(workspace: Workspace) -> MCPServer:
                 layers=layers,
                 basemap=basemap,
             )
-        return _summarize(file, project, overviewMap=config)
+        shown = dict(config)
+        if isinstance(shown.get("basemapStyleUrl"), str):
+            shown["basemapStyleUrl"] = _project.redact_url(shown["basemapStyleUrl"])
+        return _summarize(file, project, overviewMap=shown)
 
     @tool(kind="update")
     def set_view(
