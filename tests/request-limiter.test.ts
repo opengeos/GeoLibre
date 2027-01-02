@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createRequestLimiter } from "../apps/geolibre-desktop/src/lib/request-limiter";
+import {
+  createRequestLimiter,
+  runCancellable,
+} from "../apps/geolibre-desktop/src/lib/request-limiter";
 
 function deferred() {
   let resolve!: () => void;
@@ -69,5 +72,38 @@ describe("createRequestLimiter", () => {
       /boom/,
     );
     assert.equal(await run(async () => 1), 1);
+  });
+});
+
+describe("runCancellable", () => {
+  it("cancels a running request and waits for it to end", async () => {
+    const abort = new AbortController();
+    const gate = deferred();
+    const calls: string[] = [];
+    const request = async () => {
+      await gate.promise;
+      calls.push("ended");
+      throw "canceled by the backend";
+    };
+    const result = runCancellable(request, () => calls.push("cancel"), abort.signal);
+    abort.abort();
+    await tick();
+    assert.deepEqual(calls, ["cancel"]);
+    gate.resolve();
+    await assert.rejects(result, { name: "AbortError" });
+    assert.deepEqual(calls, ["cancel", "ended"]);
+  });
+
+  it("leaves a finished request alone and passes its error on", async () => {
+    const abort = new AbortController();
+    const cancel = () => assert.fail("nothing is running");
+    assert.equal(await runCancellable(async () => 1, cancel, abort.signal), 1);
+    const failing = async () => {
+      throw new Error("boom");
+    };
+    await assert.rejects(runCancellable(failing, cancel, abort.signal), /boom/);
+    abort.abort();
+    const unused = async () => assert.fail("must not start");
+    await assert.rejects(runCancellable(unused, cancel, abort.signal), { name: "AbortError" });
   });
 });

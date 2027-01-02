@@ -567,6 +567,7 @@ pub fn run() {
             postgis_tiles::postgis_tiles_list_sources,
             postgis_tiles::postgis_tiles_source_info,
             postgis_tiles::postgis_tiles_tile,
+            postgis_tiles::postgis_tiles_cancel_tile,
             postgis_tiles::postgis_tiles_disconnect,
             gnss_tcp::gnss_tcp_connect,
             gnss_tcp::gnss_tcp_disconnect,

@@ -14,6 +14,7 @@
 //! project's layers resolve again after a restart without any server state.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -28,8 +29,9 @@ use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{watch, Mutex, OnceCell};
 use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::NoTls;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -252,6 +254,8 @@ const MVT_BUFFER: u32 = 64;
 const WEB_MERCATOR_WORLD: f64 = 40_075_016.685_578_49;
 const WEB_MERCATOR_HALF: f64 = WEB_MERCATOR_WORLD / 2.0;
 const MAX_ZOOM: u32 = 30;
+/// The frontend asked for the cancel, so no user sees this.
+const TILE_CANCELLED: &str = "The tile request was canceled.";
 
 #[derive(Default)]
 pub struct PostgisTilesState {
@@ -260,6 +264,89 @@ pub struct PostgisTilesState {
     /// or unreachable host never stalls tiles from other databases, and the
     /// parallel first tiles of one database share a single connect.
     pools: Mutex<HashMap<String, Arc<PoolSlot>>>,
+    /// Tiles being rendered, by the frontend's request id.
+    rendering: RenderingTiles,
+}
+
+/// Lets [`postgis_tiles_cancel_tile`] reach a tile that is being rendered.
+#[derive(Default)]
+struct RenderingTiles(std::sync::Mutex<HashMap<String, watch::Sender<bool>>>);
+
+impl RenderingTiles {
+    fn start(&self, request_id: String) -> RenderingTile<'_> {
+        let (sender, cancelled) = watch::channel(false);
+        if let Ok(mut tiles) = self.0.lock() {
+            tiles.insert(request_id.clone(), sender);
+        }
+        RenderingTile {
+            tiles: self,
+            request_id,
+            cancelled,
+        }
+    }
+
+    /// Ignores an unknown id: the tile finished before the cancel arrived.
+    fn cancel(&self, request_id: &str) {
+        if let Ok(tiles) = self.0.lock() {
+            if let Some(sender) = tiles.get(request_id) {
+                let _ = sender.send(true);
+            }
+        }
+    }
+}
+
+/// One entry of [`RenderingTiles`], removed however the request ends.
+struct RenderingTile<'a> {
+    tiles: &'a RenderingTiles,
+    request_id: String,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl RenderingTile<'_> {
+    fn check(&self) -> Result<(), String> {
+        if *self.cancelled.borrow() {
+            return Err(TILE_CANCELLED.to_string());
+        }
+        Ok(())
+    }
+
+    async fn cancelled(&self) {
+        let mut cancelled = self.cancelled.clone();
+        // An error means that nobody can cancel this request any more.
+        if cancelled.wait_for(|cancelled| *cancelled).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Drop for RenderingTile<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut tiles) = self.tiles.0.lock() {
+            tiles.remove(&self.request_id);
+        }
+    }
+}
+
+/// Run `query`, and run `stop` beside it once `cancelled` resolves. `query` is
+/// always awaited to its end, so its connection is idle afterwards. Returns the
+/// query's result and whether `stop` was started.
+async fn run_cancellable<T>(
+    query: impl Future<Output = T>,
+    cancelled: impl Future<Output = ()>,
+    stop: impl Future<Output = ()>,
+) -> (T, bool) {
+    tokio::pin!(query);
+    tokio::select! {
+        biased;
+        result = &mut query => return (result, false),
+        () = cancelled => {}
+    }
+    let result = tokio::select! {
+        biased;
+        result = &mut query => result,
+        () = stop => query.await,
+    };
+    (result, true)
 }
 
 struct PoolSlot {
@@ -297,6 +384,8 @@ impl PoolSlot {
 /// removed while it was still connecting.
 struct PoolEntry {
     pool: Pool,
+    /// For the separate connection that cancels a query; None without TLS.
+    tls: Option<MakeRustlsConnect>,
     /// Tile SQL per source, built once: concurrent first tiles wait on the
     /// same cell instead of each running the (possibly full-scan) build.
     plans: Mutex<HashMap<SourceKey, Arc<OnceCell<Arc<TilePlan>>>>>,
@@ -492,50 +581,87 @@ pub async fn postgis_tiles_source_info(
 }
 
 /// Render one vector tile. Returns raw protobuf bytes (empty for an empty
-/// tile) without JSON-encoding them through the IPC layer.
+/// tile) without JSON-encoding them through the IPC layer. `request_id` is the
+/// frontend's own id for [`postgis_tiles_cancel_tile`].
 #[tauri::command]
 pub async fn postgis_tiles_tile(
     state: tauri::State<'_, PostgisTilesState>,
     source: PostgisTileSourceRequest,
+    request_id: String,
     z: u32,
     x: u32,
     y: u32,
 ) -> Result<tauri::ipc::Response, String> {
     validate_tile(z, x, y)?;
+    let rendering = state.rendering.start(request_id);
     let (connection, key) = source.into_key()?;
     let entry = pool_for(&state, &connection).await?;
     let plan = tile_plan(&entry, &key).await?;
     let client = entry.pool.get().await.map_err(pool_error)?;
+    // Canceled while it waited for the connection or the shared tile plan.
+    rendering.check()?;
     let margin =
         WEB_MERCATOR_WORLD / f64::from(1_u32 << z) * f64::from(MVT_BUFFER) / f64::from(MVT_EXTENT);
     let params: [&(dyn tokio_postgres::types::ToSql + Sync); 4] =
         [&(z as i32), &(x as i32), &(y as i32), &margin];
-    let row = match client.prepare_cached(&plan.sql).await {
-        Ok(stmt) => match client.query_one(&stmt, &params).await {
-            Ok(row) => row,
+    let cancel_token = client.cancel_token();
+    let stop = async {
+        // Best effort: if it fails, the query runs to its end as before.
+        let _ = match entry.tls.clone() {
+            Some(tls) => cancel_token.cancel_query(tls).await,
+            None => cancel_token.cancel_query(NoTls).await,
+        };
+    };
+    let (result, stopped) = run_cancellable(
+        query_tile(&client, &plan.sql, &params),
+        rendering.cancelled(),
+        stop,
+    )
+    .await;
+    if stopped {
+        // The server handles a cancel on its own time. Unless this query was the
+        // one it hit, it could still hit the connection's next query, so that
+        // connection must not go back to the pool.
+        let hit = matches!(&result, Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED));
+        if !hit {
+            drop(deadpool_postgres::Object::take(client));
+        }
+        return Err(TILE_CANCELLED.to_string());
+    }
+    let row = result.map_err(|error| query_error("render the tile", &error))?;
+    let bytes: Option<Vec<u8>> = row.get(0);
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
+/// Stop rendering a tile the map no longer needs, so the database does not
+/// finish it and its connection is free for the tiles now in view.
+#[tauri::command]
+pub fn postgis_tiles_cancel_tile(state: tauri::State<'_, PostgisTilesState>, request_id: String) {
+    state.rendering.cancel(&request_id);
+}
+
+async fn query_tile(
+    client: &deadpool_postgres::ClientWrapper,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
+    match client.prepare_cached(sql).await {
+        Ok(stmt) => match client.query_one(&stmt, params).await {
             Err(error) if is_prepared_statement_error(&error) => {
                 // Evict stale or unsupported named statements (e.g. PgBouncer
                 // transaction pooling or post-DDL cached-plan invalidation) and
                 // retry once via an unnamed statement.
-                client.statement_cache.remove(&plan.sql, &[]);
-                client
-                    .query_one(&plan.sql, &params)
-                    .await
-                    .map_err(|err| query_error("render the tile", &err))?
+                client.statement_cache.remove(sql, &[]);
+                client.query_one(sql, params).await
             }
-            Err(error) => return Err(query_error("render the tile", &error)),
+            result => result,
         },
         Err(error) if is_prepared_statement_error(&error) => {
-            client.statement_cache.remove(&plan.sql, &[]);
-            client
-                .query_one(&plan.sql, &params)
-                .await
-                .map_err(|err| query_error("render the tile", &err))?
+            client.statement_cache.remove(sql, &[]);
+            client.query_one(sql, params).await
         }
-        Err(error) => return Err(query_error("render the tile", &error)),
-    };
-    let bytes: Option<Vec<u8>> = row.get(0);
-    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+        Err(error) => Err(error),
+    }
 }
 
 /// Release a connection's pool (or every pool) once no layer uses it. See
@@ -670,10 +796,14 @@ fn build_pool_from_validated(
     let manager_config = ManagerConfig {
         recycling_method: RecyclingMethod::Fast,
     };
-    let manager = if config.get_ssl_mode() == SslMode::Disable {
-        Manager::from_config(config, NoTls, manager_config)
+    let connector = if config.get_ssl_mode() == SslMode::Disable {
+        None
     } else {
-        Manager::from_config(config, tls.connector()?, manager_config)
+        Some(tls.connector()?)
+    };
+    let manager = match &connector {
+        None => Manager::from_config(config, NoTls, manager_config),
+        Some(connector) => Manager::from_config(config, connector.clone(), manager_config),
     };
     let mut builder = Pool::builder(manager).max_size(POOL_SIZE);
     if set_timeout {
@@ -693,6 +823,7 @@ fn build_pool_from_validated(
         .map_err(|error| format!("Could not create the PostgreSQL connection pool: {error}"))?;
     Ok(PoolEntry {
         pool,
+        tls: connector,
         plans: Mutex::new(HashMap::new()),
     })
 }
@@ -1723,6 +1854,46 @@ mod tests {
         let mut pools = HashMap::from([("only".to_string(), Arc::clone(&only))]);
         evict_idle_pools(&mut pools, &only);
         assert_eq!(pools.len(), 1);
+    }
+
+    #[test]
+    fn a_cancel_reaches_only_its_own_running_tile() {
+        let tiles = RenderingTiles::default();
+        let first = tiles.start("first".to_string());
+        let second = tiles.start("second".to_string());
+        tiles.cancel("first");
+        tiles.cancel("unknown");
+        assert!(first.check().is_err());
+        assert!(second.check().is_ok());
+        // Also seen by a wait that starts after the cancel.
+        tauri::async_runtime::block_on(first.cancelled());
+        drop(first);
+        drop(second);
+        assert!(tiles.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_canceled_query_is_stopped_and_awaited() {
+        use std::future::{pending, ready};
+        tauri::async_runtime::block_on(async {
+            let untouched = run_cancellable(ready(1), ready(()), async { panic!("stopped") });
+            assert_eq!(untouched.await, (1, false));
+
+            // The query ends only because `stop` ran, as when the server cancels it.
+            let (ended, end) = tokio::sync::oneshot::channel();
+            let stop = async { ended.send(2).unwrap() };
+            let stopped = run_cancellable(end, ready(()), stop);
+            assert_eq!(stopped.await, (Ok(2), true));
+
+            // A `stop` that hangs does not hold up a query that ends by itself.
+            let (finish, end) = tokio::sync::oneshot::channel();
+            let hanging = async {
+                finish.send(3).unwrap();
+                pending::<()>().await;
+            };
+            let finished = run_cancellable(end, ready(()), hanging);
+            assert_eq!(finished.await, (Ok(3), true));
+        });
     }
 
     #[test]
