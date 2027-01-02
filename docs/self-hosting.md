@@ -163,7 +163,7 @@ generated final policy; build-only grants do not configure its guards.
 | `GEOLIBRE_CLERK_WAITLIST` | unset, or `1` alongside a Clerk key | Adds Clerk's waitlist form to the sign-in screen, so visitors can request access and you approve each one from the Clerk Dashboard. Leave unset for an invite-only ("restricted") instance, where nothing would act on a request. |
 | `GEOLIBRE_AUTH0_DOMAIN` / `GEOLIBRE_AUTH0_CLIENT_ID` | unset, or both, if you use Auth0 instead of Clerk | The same sign-in gate backed by Auth0 Universal Login. Both are required together, and the container refuses to start if Clerk is configured as well — pick one provider. |
 | `GEOLIBRE_CONVERSION_ROOTS` | `/data` (the image default) | Confines every sidecar read and write to the mounted directory. The sidecar runs as the unprivileged `geolibre` user (uid/gid `1000`), so host directories bind-mounted at `/data` for conversion outputs must be writable by uid/gid `1000` (for example `chown -R 1000:1000` on an existing root-owned directory). |
-| `GEOLIBRE_CSP_ALLOW_LOOPBACK` | `0` on a public host | `0` or `false` removes the `localhost` and `127.0.0.1` sources from the app's Content-Security-Policy, so the page cannot connect to services on a visitor's own computer. Unset, `1`, or `true` keeps them for local development. Any other value stops the boot. |
+| `GEOLIBRE_CSP_ALLOW_LOOPBACK` | `0` on a public host | `0` or `false` removes the `localhost` and `127.0.0.1` sources from the app's Content-Security-Policy, so the page cannot connect over `http://` or `ws://` to services on a visitor's own computer. The policy still allows any `https://` address, including those two. Unset, `1`, or `true` keeps them for local development. Any other value stops the boot. |
 | `GEOLIBRE_SIDECAR_USER` | unset (`geolibre`, uid/gid `1000`) | Unprivileged container account used to run the bundled Python sidecar when the container starts as root. Must exist in the image and have a non-zero UID; unset defaults to `geolibre`. |
 | `GEOLIBRE_SIDECAR_TOKEN` | unset (random per boot) | Shared secret sent by nginx as `X-GeoLibre-Token` and verified by uvicorn on every `/sidecar/` request (never exposed to the browser). Unset auto-generates a fresh 32-character hex token (`secrets.token_hex(16)`) on every boot. An operator override must be non-empty and contain only `[A-Za-z0-9._-]`, or container startup fails. |
 | `GEOLIBRE_POSTGIS_HOSTS` | unset unless needed | The sidecar's PostGIS endpoints refuse every destination until this names the allowed databases, so a caller cannot aim them at hosts only the container can reach. |
@@ -192,8 +192,9 @@ See [Getting Started](getting-started.md#run-with-docker) for the full list.
     another port. On a public host that lets the served JavaScript probe each
     visitor's loopback interface. Set `GEOLIBRE_CSP_ALLOW_LOOPBACK=0` to drop
     those allowances, and their `ws://` equivalents, for a public deployment.
-    Visitors then cannot use a data server or an Ollama instance running on
-    their own computer.
+    Visitors then cannot use a data server or an Ollama instance that runs on
+    their own computer without HTTPS. `connect-src` still allows any `https://`
+    address, so a local service with an HTTPS certificate stays reachable.
 
 ### Container policy enforcement
 

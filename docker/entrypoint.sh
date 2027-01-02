@@ -560,7 +560,7 @@ case "$(trim "${GEOLIBRE_DISABLE_REGIONAL_BASEMAPS:-}" | tr '[:upper:]' '[:lower
 esac
 
 case "$(trim "${GEOLIBRE_CSP_ALLOW_LOOPBACK:-}" | tr '[:upper:]' '[:lower:]')" in
-  0 | false) echo "Content-Security-Policy: loopback connections blocked (GEOLIBRE_CSP_ALLOW_LOOPBACK)." ;;
+  0 | false) echo "Content-Security-Policy: http: and ws: connections to loopback blocked, https: still allowed (GEOLIBRE_CSP_ALLOW_LOOPBACK=0)." ;;
 esac
 
 if [ -n "$(trim "${GEOLIBRE_CLERK_PUBLISHABLE_KEY:-}")" ]; then

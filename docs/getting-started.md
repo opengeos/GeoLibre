@@ -337,8 +337,8 @@ such as `oauth2-proxy` or Authelia in front of the unmodified image instead (see
 [Self-Hosting & Private Data](self-hosting.md#putting-both-behind-one-auth-layer)
 for a worked example that also covers the data behind it).
 Before exposing the image publicly, also set `GEOLIBRE_CSP_ALLOW_LOOPBACK=0`, so
-the page cannot connect to services on a visitor's own computer (see
-[Self-Hosting & Private Data](self-hosting.md)).
+the page cannot connect over `http://` or `ws://` to services on a visitor's own
+computer (see [Self-Hosting & Private Data](self-hosting.md)).
 
 #### Clerk sign-in gate (optional)
 
