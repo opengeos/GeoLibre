@@ -20,9 +20,11 @@ import {
   LAYER_TYPES,
   getBuildEnvironment,
   hasRestorableLayerSource,
+  compareDateEndpoints,
+  normalizeAppParameters,
   validateMapExpression,
 } from "@geolibre/core";
-import type { GeoLibreLayer } from "@geolibre/core";
+import type { AppParameter, AppParameterValue, GeoLibreLayer } from "@geolibre/core";
 import { getDeploymentPolicy } from "./deployment-env";
 import { EMBED_API_SOURCE, EMBED_API_VERSION, type AddLayerSpec } from "@geolibre/embed";
 import { isFileHandlerDataType } from "@geolibre/plugins/file-handler-registry";
@@ -174,6 +176,9 @@ export type EmbedCommand =
   | { type: "exportImage" }
   | { type: "getLayerFeatures"; layerId: string }
   | { type: "getDrawnFeatures" }
+  | { type: "getAppParameters" }
+  | { type: "setAppParameter"; id: string; value: unknown }
+  | { type: "resetAppParameters" }
   | { type: "ping" };
 
 /** A parsed inbound message: the command plus the host's correlation id. */
@@ -720,6 +725,19 @@ export function parseEmbedRequest(
       return { command: { type: "getLayerFeatures", layerId: payload.layerId }, requestId };
     case "getDrawnFeatures":
       return { command: { type: "getDrawnFeatures" }, requestId };
+    case "getAppParameters":
+      return { command: { type: "getAppParameters" }, requestId };
+    case "setAppParameter":
+      if (typeof payload.id !== "string" || !payload.id) {
+        return fail("setAppParameter: id must be a non-empty string");
+      }
+      if (payload.value === undefined) return fail("setAppParameter: value is required");
+      return {
+        command: { type: "setAppParameter", id: payload.id, value: payload.value },
+        requestId,
+      };
+    case "resetAppParameters":
+      return { command: { type: "resetAppParameters" }, requestId };
     case "ping":
       return { command: { type: "ping" }, requestId };
     default:
@@ -779,6 +797,73 @@ export function requireEmbedLayer(layers: GeoLibreLayer[], layerId: string): Geo
   const layer = layers.find((item) => item.id === layerId);
   if (!layer) throw new Error(`No layer with id "${layerId}"`);
   return layer;
+}
+
+function isIsoDate(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+/** Why an app parameter cannot hold `value`, or null when it can. */
+function appParameterValueProblem(parameter: AppParameter, value: unknown): string | null {
+  switch (parameter.type) {
+    case "number": {
+      const number = finiteNumber(value);
+      return number !== null && number >= parameter.min && number <= parameter.max
+        ? null
+        : `expected a number from ${parameter.min} to ${parameter.max}`;
+    }
+    case "select":
+      return parameter.options.some((option) => option.value === value)
+        ? null
+        : `expected one of ${parameter.options.map((option) => `"${option.value}"`).join(", ")}`;
+    case "boolean":
+      return typeof value === "boolean" ? null : "expected true or false";
+    case "date-range":
+      // `minDate` and `maxDate` are hints for a date picker. The store does not
+      // enforce them, but it does swap a reversed pair.
+      return Array.isArray(value) &&
+        value.length === 2 &&
+        value.every(isIsoDate) &&
+        compareDateEndpoints(value[0], value[1]) <= 0
+        ? null
+        : "expected a [start, end] pair of ISO 8601 dates, the earlier one first";
+    case "aoi": {
+      if (value === null) return null;
+      // The store falls back to the default area for a geometry it cannot read,
+      // so ask it with no default to fall back to.
+      const [read] = normalizeAppParameters([{ ...parameter, value, defaultValue: null }]) ?? [];
+      return read?.value ? null : "expected a Polygon or MultiPolygon geometry, or null";
+    }
+  }
+}
+
+/**
+ * Check a `setAppParameter` value against the parameter it names, or throw the
+ * message the host receives in its `ack`.
+ *
+ * The store repairs a bad value (it clamps a number, and keeps the default for
+ * an unknown option), which suits a project file but would tell the host `ok`
+ * for a value that was never applied.
+ *
+ * @param parameters - The store's app parameters.
+ * @param id - The parameter id the host sent.
+ * @param value - The value the host sent.
+ * @returns The value, safe to hand to the store.
+ */
+export function requireAppParameterValue(
+  parameters: readonly AppParameter[],
+  id: string,
+  value: unknown,
+): AppParameterValue {
+  const parameter = parameters.find((item) => item.id === id);
+  if (!parameter) throw new Error(`No app parameter with id "${id}"`);
+  const problem = appParameterValueProblem(parameter, value);
+  if (problem) throw new Error(`Invalid value for app parameter "${id}": ${problem}`);
+  return value as AppParameterValue;
 }
 
 /** One entry of the `listLayers` result. */

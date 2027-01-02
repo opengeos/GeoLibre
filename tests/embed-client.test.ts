@@ -109,6 +109,39 @@ describe("@geolibre/embed client", () => {
     client.disconnect();
   });
 
+  it("reads, sets and resets app parameters", async () => {
+    const { iframe, receive, sent } = harness();
+    const pending = connect(iframe, { origin: "https://app.test" });
+    receive("ready", {});
+    const client = await pending;
+    const answer = (result?: unknown) =>
+      receive("ack", { requestId: sent.at(-1)!.message.requestId, ok: true, result });
+
+    const read = client.getAppParameters();
+    assert.equal(sent.at(-1)!.message.type, "getAppParameters");
+    const labels = {
+      id: "labels",
+      label: "Labels",
+      type: "boolean",
+      value: true,
+      defaultValue: true,
+    };
+    answer([labels]);
+    assert.deepEqual(await read, [labels]);
+
+    const set = client.setAppParameter("labels", false);
+    assert.equal(sent.at(-1)!.message.type, "setAppParameter");
+    assert.deepEqual(sent.at(-1)!.message.payload, { id: "labels", value: false });
+    answer();
+    await set;
+
+    const reset = client.resetAppParameters();
+    assert.equal(sent.at(-1)!.message.type, "resetAppParameters");
+    answer();
+    await reset;
+    client.disconnect();
+  });
+
   it("reads features back and subscribes to featuresChanged", async () => {
     const { iframe, receive, sent } = harness();
     const pending = connect(iframe, { origin: "https://app.test" });

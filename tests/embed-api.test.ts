@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
+import { normalizeAppParameters } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { SKETCHES_SOURCE_KIND } from "@geolibre/plugins/geo-editor-geometry";
 import type { AddLayerSpec } from "@geolibre/embed";
@@ -25,6 +26,7 @@ import {
   parseEmbedOrigins,
   parseEmbedRequest,
   readEmbedOrigins,
+  requireAppParameterValue,
   requireEmbedLayer,
   resolveHighlightIds,
   type EmbedHighlightTarget,
@@ -507,6 +509,101 @@ describe("requireEmbedLayer", () => {
     // report when the host names a layer the project no longer has.
     assert.throws(() => requireEmbedLayer([layer()], "missing"), /No layer with id "missing"/);
     assert.throws(() => requireEmbedLayer([], "roads"), /No layer with id "roads"/);
+  });
+});
+
+describe("requireAppParameterValue", () => {
+  const ring = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 0],
+  ];
+  const area = { type: "Polygon", coordinates: [ring] };
+  const parameters = normalizeAppParameters([
+    { id: "distance", type: "number", min: 10, max: 50, value: 20 },
+    { id: "class", type: "select", options: ["road", "rail"], value: "road" },
+    { id: "labels", type: "boolean", value: false },
+    { id: "period", type: "date-range", value: ["2025-01-01", "2025-02-01"] },
+    { id: "area", type: "aoi", value: null, defaultValue: area },
+  ])!;
+  const check = (id: string, value: unknown) => requireAppParameterValue(parameters, id, value);
+
+  it("returns a value its parameter can hold", () => {
+    for (const [id, value] of [
+      ["distance", 10],
+      ["distance", 50],
+      ["class", "rail"],
+      ["labels", true],
+      ["period", ["2025-03-01", "2025-04-01"]],
+      ["period", ["2025-03-01T00:00:00Z", "2025-03-01T00:00:00Z"]],
+      ["area", { type: "MultiPolygon", coordinates: [[ring]] }],
+      ["area", null],
+    ] as const) {
+      assert.equal(check(id, value), value);
+    }
+  });
+
+  it("rejects what the store would quietly replace", () => {
+    for (const value of [9, 51, "20", Number.NaN, null]) {
+      assert.throws(() => check("distance", value), /"distance": expected a number from 10 to 50/);
+    }
+    assert.throws(() => check("class", "river"), /expected one of "road", "rail"/);
+    assert.throws(() => check("labels", "true"), /expected true or false/);
+    for (const value of [
+      "2025-01-01",
+      ["2025-01-01"],
+      ["soon", "later"],
+      ["March 1 2025", "March 2 2025"],
+      ["2025-03-01", "2025-01-01"],
+      null,
+    ]) {
+      assert.throws(() => check("period", value), /expected a \[start, end\] pair/);
+    }
+    for (const value of [
+      { type: "Point", coordinates: [0, 0] },
+      { ...area, coordinates: [] },
+    ]) {
+      assert.throws(() => check("area", value), /expected a Polygon or MultiPolygon/);
+    }
+  });
+
+  it("names an unknown parameter", () => {
+    assert.throws(() => check("size", 1), /No app parameter with id "size"/);
+    assert.throws(() => check("constructor", 1), /No app parameter with id "constructor"/);
+  });
+});
+
+describe("parseEmbedRequest: app parameters", () => {
+  const parse = (type: string, payload?: unknown) =>
+    parseEmbedRequest(message(type, payload, { requestId: "r" }));
+
+  it("accepts the three commands", () => {
+    assert.deepEqual(parse("getAppParameters"), {
+      command: { type: "getAppParameters" },
+      requestId: "r",
+    });
+    assert.deepEqual(parse("resetAppParameters"), {
+      command: { type: "resetAppParameters" },
+      requestId: "r",
+    });
+    for (const value of [0, false, null]) {
+      assert.deepEqual(parse("setAppParameter", { id: "distance", value }), {
+        command: { type: "setAppParameter", id: "distance", value },
+        requestId: "r",
+      });
+    }
+  });
+
+  it("needs an id and a value", () => {
+    assert.deepEqual(parse("setAppParameter", { value: 1 }), {
+      error: "setAppParameter: id must be a non-empty string",
+      requestId: "r",
+    });
+    assert.deepEqual(parse("setAppParameter", { id: "distance" }), {
+      error: "setAppParameter: value is required",
+      requestId: "r",
+    });
   });
 });
 

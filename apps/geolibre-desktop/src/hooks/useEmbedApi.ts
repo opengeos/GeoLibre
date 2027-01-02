@@ -13,6 +13,7 @@ import {
   isEmbedOriginAllowed,
   parseEmbedRequest,
   readEmbedOrigins,
+  requireAppParameterValue,
   requireEmbedLayer,
   resolveHighlightIds,
   type EmbedCommand,
@@ -69,7 +70,8 @@ function readyPayload(): {
  * `postMessage` protocol.
  *
  * Host → app: `loadProject`, `setView`, `highlightFeature`, `openTool`,
- * `getLayerFeatures`, `getDrawnFeatures`.
+ * `getLayerFeatures`, `getDrawnFeatures`, `getAppParameters`,
+ * `setAppParameter`, `resetAppParameters`.
  * App → host: `ready`, `ack`, `projectLoaded`, `selectionChanged`,
  * `viewChanged`, `toolCompleted`, `serverFileWritten`, `featuresChanged`.
  *
@@ -336,6 +338,20 @@ export function useEmbedApi(
         case "getDrawnFeatures":
           assertEmbedCapability(useAppStore.getState().deploymentCapabilities, "export:data");
           return readDrawnFeatures(useAppStore.getState().layers);
+        // Ungated, like the App Controls panel, which a read-only viewer shows too.
+        case "getAppParameters":
+          return useAppStore.getState().appParameters;
+        case "setAppParameter": {
+          const state = useAppStore.getState();
+          state.setAppParameterValue(
+            command.id,
+            requireAppParameterValue(state.appParameters, command.id, command.value),
+          );
+          return;
+        }
+        case "resetAppParameters":
+          useAppStore.getState().resetAppParameters();
+          return;
         case "ping": {
           const engine = controller();
           const ready = Boolean(engine && engine.kind === useAppStore.getState().primaryRenderer);
