@@ -1365,6 +1365,103 @@ def set_map_layout(
     return panes
 
 
+# Mirrors DEFAULT_OVERVIEW_MAP_CONFIG and the OVERVIEW_MAP_*_BOUNDS in
+# packages/core/src/types/view.ts.
+_OVERVIEW_MAP_DEFAULTS: dict[str, Any] = {
+    "visible": False,
+    "collapsed": False,
+    "position": "bottom-left",
+    "width": 250,
+    "height": 180,
+    "zoomOffset": -4,
+    "datasetMode": "same",
+    "layerIds": [],
+}
+_OVERVIEW_MAP_BOUNDS = {"width": (140, 600), "height": (100, 480), "zoom_offset": (-12, 4)}
+
+
+def set_overview_map(
+    project: dict[str, Any],
+    *,
+    visible: bool = True,
+    collapsed: bool | None = None,
+    position: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    zoom_offset: float | None = None,
+    layers: str | Iterable[str] | None = None,
+    basemap: str | None = None,
+) -> dict[str, Any]:
+    """Configure the overview map, the small locator map in a corner of the map.
+
+    Each call shows the map unless ``visible`` is ``False``. Settings left at
+    ``None`` keep their saved value, or the app's default when the project has no
+    overview map yet.
+
+    Args:
+        project: The project dict (mutated in place).
+        visible: Whether the overview map is shown.
+        collapsed: Whether it opens folded to its corner button.
+        position: One of :data:`CONTROL_POSITIONS`.
+        width: Width in pixels, 140 to 600.
+        height: Height in pixels, 100 to 480.
+        zoom_offset: Zoom levels relative to the main map, -12 to 4. Negative
+            values show a wider area.
+        layers: ``"same"`` for the main map's visible layers, ``"none"`` for the
+            basemap alone, or a list of layer ids or names, which are drawn even
+            when they are hidden on the main map.
+        basemap: A basemap name or style URL, or ``"same"`` to follow the
+            project's basemap.
+
+    Returns:
+        The project's ``overviewMap`` after the change.
+
+    Raises:
+        ValueError: If a setting is invalid or a layer reference matches no
+            layer or several.
+    """
+    saved = project.get("overviewMap")
+    config = copy.deepcopy(_OVERVIEW_MAP_DEFAULTS)
+    if isinstance(saved, dict):
+        config.update(copy.deepcopy(saved))
+    config["visible"] = bool(visible)
+    if collapsed is not None:
+        config["collapsed"] = bool(collapsed)
+    if position is not None:
+        if position not in CONTROL_POSITIONS:
+            raise ValueError(
+                f"position must be one of {sorted(CONTROL_POSITIONS)}, got {position!r}"
+            )
+        config["position"] = position
+    for field, key, value in (
+        ("width", "width", width),
+        ("height", "height", height),
+        ("zoom_offset", "zoomOffset", zoom_offset),
+    ):
+        if value is None:
+            continue
+        number = _finite(value, field)
+        low, high = _OVERVIEW_MAP_BOUNDS[field]
+        if not low <= number <= high:
+            raise ValueError(f"{field} must be between {low} and {high}, got {value!r}")
+        config[key] = number if key == "zoomOffset" else round(number)
+    if isinstance(layers, str):
+        if layers not in ("same", "none"):
+            raise ValueError(f"layers must be 'same', 'none', or a list of layers, got {layers!r}")
+        config["datasetMode"] = "same" if layers == "same" else "basemap"
+        config["layerIds"] = []
+    elif layers is not None:
+        ids = [str(find_layer(project, ref)["id"]) for ref in layers]
+        config["datasetMode"] = "custom"
+        config["layerIds"] = list(dict.fromkeys(ids))
+    if basemap == "same":
+        config.pop("basemapStyleUrl", None)
+    elif basemap is not None:
+        config["basemapStyleUrl"] = resolve_basemap(basemap)
+    project["overviewMap"] = config
+    return config
+
+
 def set_view(
     project: dict[str, Any],
     *,

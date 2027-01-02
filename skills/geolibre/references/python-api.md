@@ -148,6 +148,8 @@ controls; `m.show_control("measure", collapsed=True, distance_unit="feet",
 area_unit="acres")` shows Measure as just its ruler button (tool idle) in US
 units, and `collapsed=True` does the same for `"minimap"`.
 `m.set_projection("mercator")` draws a flat map instead of a globe.
+`m.set_overview_map(position="top-right", layers=["boundaries"])` shows a small
+locator map in a corner.
 `save_project`, `to_project` and `to_html` keep the Identify and control choices
 (the project's `interaction` block).
 

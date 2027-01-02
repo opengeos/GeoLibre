@@ -433,6 +433,7 @@ what `describe_project` showed it without tracking UUIDs.
 | `set_projection` | Switch the project map projection (`globe` or `mercator`). |
 | `set_renderer` / `set_map_layout` | Select the map renderer (`maplibre`, `mapbox`, `cesium`, `arcgis`) and configure multi-pane map layouts (`rows`, `cols`, `view_kinds`). |
 | `set_basemap` | Switch the background style. |
+| `set_overview_map` | Show a small locator map in a corner: position, size, zoom offset, which layers it draws, and its basemap. |
 | `set_map_legend` | Show the map legend, built from the layers' own symbology. |
 | `add_legend` | Add a legend from a preset, a `{label: color}` map, or paired lists. |
 | `add_colorbar` | Add a colorbar for continuous data. |
