@@ -13,7 +13,7 @@ DOCKER = ROOT / "docker"
 
 
 def _documented(name: str, page: str) -> bool:
-    return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", page) is not None
+    return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", page) is not None
 
 
 def _settings(source: str) -> set[str]:
@@ -41,9 +41,11 @@ def test_every_container_setting_is_in_the_self_hosting_guide() -> None:
     assert not missing, f"Document in docs/self-hosting.md: {missing}"
 
 
-@pytest.mark.parametrize("policies", [_nginx_policies, _desktop_policies])
+@pytest.mark.parametrize("policies", [_nginx_policies, _desktop_policies], ids=["web", "desktop"])
 def test_every_csp_host_is_in_the_network_endpoints_page(policies) -> None:
-    hosts = set(re.findall(r"(?:https|wss)://([a-z0-9.-]+)", " ".join(policies())))
+    found = re.findall(r"(?:https?|wss?)://([a-z0-9.-]+)", " ".join(policies()))
+    # Loopback, and Tauri's own protocols such as http://ipc.localhost.
+    hosts = {h for h in found if h != "127.0.0.1" and not f".{h}".endswith(".localhost")}
     assert "cdn.jsdelivr.net" in hosts
     page = (ROOT / "docs" / "network-endpoints.md").read_text(encoding="utf-8")
     missing = sorted(host for host in hosts if not _documented(host, page))
