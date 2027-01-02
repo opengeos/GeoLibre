@@ -1513,6 +1513,18 @@ def test_renderer_tools_persist_pane_kinds(server, tmp_path):
     assert saved["secondaryMapViews"][0]["viewKind"] == "cesium"
 
 
+def test_set_overview_map_keeps_unspecified_settings(server, tmp_path):
+    path = str(tmp_path / "overview.geolibre.json")
+    call(server, "create_project", path=path)
+    call(server, "set_overview_map", path=path, position="top-right", layers="none", width=300)
+    call(server, "set_overview_map", path=path, zoom_offset=-6)
+    saved = json.loads(Path(path).read_text())["overviewMap"]
+    assert saved["visible"] is True
+    assert (saved["position"], saved["width"], saved["zoomOffset"]) == ("top-right", 300, -6)
+    assert saved["datasetMode"] == "basemap"
+    assert "No layer" in call_error(server, "set_overview_map", path=path, layers=["missing"])
+
+
 def test_add_spaceborne_lidar_layer_reads_a_workspace_granule(server, project_path, tmp_path):
     """Add GEDI L4A footprints from a local granule, confined to the workspace."""
     h5py = pytest.importorskip("h5py")

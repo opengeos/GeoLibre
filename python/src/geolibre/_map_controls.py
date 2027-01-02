@@ -61,6 +61,56 @@ class _MapControlsMixin:
             )
         )
 
+    def set_overview_map(
+        self,
+        visible: bool = True,
+        *,
+        collapsed: bool | None = None,
+        position: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        zoom_offset: float | None = None,
+        layers: str | Sequence[str | Layer] | None = None,
+        basemap: str | None = None,
+    ) -> None:
+        """Show the overview map, a small locator map in a corner, or hide it.
+
+        Settings left at ``None`` keep their saved value.
+
+        Args:
+            visible: ``False`` hides the overview map and keeps its settings.
+            collapsed: Whether it opens folded to its corner button.
+            position: ``"top-left"``, ``"top-right"``, ``"bottom-left"`` (the
+                default), or ``"bottom-right"``.
+            width: Width in pixels, 140 to 600.
+            height: Height in pixels, 100 to 480.
+            zoom_offset: Zoom levels relative to the main map, -12 to 4.
+                Negative values show a wider area.
+            layers: ``"same"`` for the main map's visible layers, ``"none"`` for
+                the basemap alone, or a list of layers (ids, names, or handles),
+                which are drawn even when they are hidden on the main map.
+            basemap: A basemap name or style URL, or ``"same"`` to follow the
+                map's basemap.
+
+        Raises:
+            ValueError: If a setting is invalid or a layer cannot be found.
+        """
+        if layers is not None and not isinstance(layers, str):
+            layers = [self._resolve_layer(layer).id for layer in layers]
+        self._update_project(
+            lambda p: _authoring.set_overview_map(
+                p,
+                visible=visible,
+                collapsed=collapsed,
+                position=position,
+                width=width,
+                height=height,
+                zoom_offset=zoom_offset,
+                layers=layers,
+                basemap=basemap,
+            )
+        )
+
     @property
     def basemap(self) -> str | None:
         """The current basemap style URL, embedded credentials redacted.

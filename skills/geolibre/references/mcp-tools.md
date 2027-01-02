@@ -409,6 +409,8 @@ set_projection(path, projection)
 set_map_layout(path, rows, cols, view_kinds=None, sync_view=True)
 set_view(path, center=None, zoom=None, bearing=None, pitch=None, bbox=None)
 set_basemap(path, basemap)
+set_overview_map(path, visible=True, collapsed=None, position=None, width=None,
+                 height=None, zoom_offset=None, layers=None, basemap=None)
 set_map_legend(path, title=None, position=None, group_by_layer=None,
                visible=None, collapsed=None)
 add_legend(path, title=None, legend_dict=None, labels=None, colors=None,
@@ -423,6 +425,9 @@ add_swipe(path, left_layers, right_layers, orientation="vertical",
 - `set_map_layout`: rows/cols are integers 1–4. `view_kinds` lists every pane renderer, primary first. Read secondary IDs from the returned `secondaryMapViews` before changing a named pane.
 - `set_view`: `zoom` is clamped to 0–24. `bbox` is `[west, south, east, north]`
   and is resolved to a camera approximately — see the SKILL's gotcha list.
+- `set_overview_map`: `layers` is `"same"`, `"none"`, or a list of layer ids or
+  names; `basemap="same"` follows the project's basemap. Settings left out keep
+  their saved value.
 - `set_basemap` takes a named basemap or a MapLibre style JSON URL. An XYZ
   raster basemap (OpenStreetMap, Esri imagery) is **not** a basemap style — add
   it with `add_tile_layer` at `index=0`.

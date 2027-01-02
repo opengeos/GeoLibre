@@ -651,6 +651,19 @@ def test_set_labels_preserves_configured_hidden_style(proj):
 
 
 @needs_repo
+def test_overview_map_defaults_and_bounds_match_types_ts():
+    source = read_core_types_source(REPO)
+    body = source.split("DEFAULT_OVERVIEW_MAP_CONFIG: OverviewMapConfig = ", 1)[1].split("});")[0]
+    for key, value in authoring._OVERVIEW_MAP_DEFAULTS.items():
+        if key != "layerIds":
+            assert f"{key}: {json.dumps(value)}," in body
+    for field, (low, high) in authoring._OVERVIEW_MAP_BOUNDS.items():
+        name = f"OVERVIEW_MAP_{field.upper()}_BOUNDS"
+        assert f"{name} = Object.freeze({{ min: {low}, max: {high} }})" in source
+    assert _ts_union("OverviewMapPosition") == set(authoring.CONTROL_POSITIONS)
+
+
+@needs_repo
 def test_label_and_story_vocabularies_match_types_ts():
     """The enum sets the builders validate against are the app's own."""
     assert _ts_union("LabelAnchor") == project.LABEL_ANCHORS

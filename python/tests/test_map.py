@@ -1392,6 +1392,18 @@ def test_legend_and_colorbar_coexist(m):
     assert "colorbar" in components
 
 
+def test_set_overview_map_takes_layer_handles(m):
+    layer = m.get_layer(m.add_geojson({"type": "FeatureCollection", "features": []}))
+    m.set_overview_map(layers=[layer], collapsed=True)
+    config = m.project["overviewMap"]
+    assert config["layerIds"] == [layer.id]
+    m.set_overview_map(False)
+    assert m.project["overviewMap"] == {**config, "visible": False}
+    with pytest.raises(ValueError, match="width"):
+        m.set_overview_map(width=10)
+    assert m.project["overviewMap"]["visible"] is False
+
+
 def test_renderer_and_mixed_layout_roundtrip(m, tmp_path):
     m.set_map_layout(1, 2, view_kinds=["cesium", "maplibre"])
     assert m.get_renderer() == "cesium"

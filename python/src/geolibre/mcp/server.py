@@ -1910,6 +1910,55 @@ def build_server(workspace: Workspace) -> MCPServer:
         return _summarize(file, project, secondaryMapViews=panes)
 
     @tool(kind="update")
+    def set_overview_map(
+        path: str,
+        visible: bool = True,
+        collapsed: bool | None = None,
+        position: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        zoom_offset: float | None = None,
+        layers: list[str] | str | None = None,
+        basemap: str | None = None,
+    ) -> dict[str, Any]:
+        """Show a small locator map in a corner of the main map, or hide it.
+
+        Settings left out keep their saved value.
+
+        Args:
+            path: Path to the `.geolibre.json` file.
+            visible: False hides the overview map and keeps its settings.
+            collapsed: Open folded to the corner button.
+            position: `top-left`, `top-right`, `bottom-left` (the default), or
+                `bottom-right`.
+            width: Width in pixels, 140-600 (default 250).
+            height: Height in pixels, 100-480 (default 180).
+            zoom_offset: Zoom levels relative to the main map, -12 to 4
+                (default -4). Negative values show a wider area.
+            layers: `same` (the default) for the main map's visible layers,
+                `none` for the basemap alone, or a list of layer ids or names,
+                which are drawn even when hidden on the main map.
+            basemap: A basemap name or style URL, or `same` (the default) to
+                follow the project's basemap.
+
+        Returns:
+            The overview map configuration that was written.
+        """
+        with edit(path) as (file, project):
+            config = authoring.set_overview_map(
+                project,
+                visible=visible,
+                collapsed=collapsed,
+                position=position,
+                width=width,
+                height=height,
+                zoom_offset=zoom_offset,
+                layers=layers,
+                basemap=basemap,
+            )
+        return _summarize(file, project, overviewMap=config)
+
+    @tool(kind="update")
     def set_view(
         path: str,
         center: list[float] | None = None,

@@ -693,3 +693,45 @@ def test_clear_popup_removes_the_config(proj):
 def test_clear_popup_is_a_no_op_without_a_config(proj):
     summary = authoring.clear_popup(proj, "Cities")
     assert summary["name"] == "Cities"
+
+
+def test_set_overview_map_writes_what_the_app_reads():
+    project = {"layers": [{"id": "a", "name": "Roads"}, {"id": "b", "name": "Area"}]}
+    config = authoring.set_overview_map(
+        project, layers=["Area", "b", "a"], basemap="positron", zoom_offset=-5.5
+    )
+    assert project["overviewMap"] is config
+    assert config == {
+        "visible": True,
+        "collapsed": False,
+        "position": "bottom-left",
+        "width": 250,
+        "height": 180,
+        "zoomOffset": -5.5,
+        "datasetMode": "custom",
+        "layerIds": ["b", "a"],
+        "basemapStyleUrl": authoring.resolve_basemap("positron"),
+    }
+    config = authoring.set_overview_map(project, layers="same", basemap="same")
+    assert (config["datasetMode"], config["layerIds"]) == ("same", [])
+    assert "basemapStyleUrl" not in config
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"position": "center"},
+        {"width": 139},
+        {"height": 481},
+        {"zoom_offset": float("nan")},
+        {"zoom_offset": 5},
+        {"layers": "Roads"},
+        {"layers": ["missing"]},
+        {"basemap": "missing"},
+    ],
+)
+def test_set_overview_map_rejects_bad_settings(bad):
+    project = {"layers": []}
+    with pytest.raises(ValueError):
+        authoring.set_overview_map(project, **bad)
+    assert "overviewMap" not in project
