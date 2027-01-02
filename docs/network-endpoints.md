@@ -318,3 +318,7 @@ grep -rhoE "(https?|wss?)://[a-zA-Z0-9.-]+" packages apps/geolibre-desktop/src w
 plus `workers/tiles/src/allowlisted-fetch.ts` for relay upstreams and the
 `maplibre-gl-*` packages in `packages/plugins/package.json`, which carry hosts
 of their own.
+
+`docker/tests/test_docs_drift.py` fails when a host named in the web image's or
+the desktop app's content security policy is missing from this page. Both
+policies allow any `https:` connection, so it does not catch other new hosts.

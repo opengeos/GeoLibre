@@ -173,7 +173,7 @@ are listed below.
 | Test type check    | `npm run typecheck:tests`          | `tsc` over `tests/`, gated on a [type-error ratchet](maintenance.md#test-type-check-ratchet)                           |
 | Backend tests      | `npm run test:backend:coverage`    | `pytest` for the Python sidecar, gated on a [coverage floor](maintenance.md#coverage-floors)                           |
 | Server API tests   | `npm run test:server-api:coverage` | `pytest` for `backend/geolibre_server_api/tests`, gated on a [coverage floor](maintenance.md#coverage-floors)          |
-| Docker tests       | `npm run test:docker`              | `pytest` for the container's deployment and sidecar policy scripts under `docker/tests`                                |
+| Docker tests       | `npm run test:docker`              | `pytest` for the container's deployment and sidecar policy scripts, and for the docs on its settings and hosts         |
 | Rust check         | `npm run check:rust`               | `cargo check` for the Tauri shell                                                                                      |
 
 The middle of the table is grouped into two scripts, which you can also run on
