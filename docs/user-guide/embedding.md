@@ -645,6 +645,28 @@ reporting whether it worked.
 | `toolCompleted`     | `{ id, name, status, engine, durationMs, outputLayerNames }`   | A processing run finished, successfully or not.                   |
 | `serverFileWritten` | `{ path, toolId }`                                             | A file-based tool wrote an output (conversion and raster tools).  |
 | `featuresChanged`   | `{ layerId, featureCount, removed? }`                          | A layer's features were replaced or removed (debounced, see below). |
+| `streamingStatusChanged` | `{ layerId, status, paused }`                             | A live streaming layer connected, failed, or closed, or was paused or resumed. |
+| `geofenceAlert`     | `{ layerId, layerName, geofenceId, geofenceName, entityId, transition, lon, lat, timestampMs }` | A tracked entity entered or left a geofence (see below). |
+
+### Following live streams
+
+A [streaming layer](../features.md) can watch geofences. `geofenceAlert` tells
+your page when an entity crosses one: `transition` is `"enter"` or `"exit"`, `lon`
+and `lat` are the position that caused it, and `timestampMs` is the time of that
+position. It carries a position from the layer's data, so it is only sent when the
+deployment grants `export:data`, like `featuresChanged`.
+
+`streamingStatusChanged` reports the connection: `status` is `"idle"`,
+`"connecting"`, `"connected"`, `"error"`, or `"closed"`. A stream from a loaded
+project starts with `paused: true` and does not connect until the user resumes it
+in the map. The reason of an error is not sent, because it can contain the
+stream's address. Removing the layer does not send a status.
+
+```ts
+map.on("geofenceAlert", ({ entityId, geofenceName, transition }) => {
+  notifyDispatcher(`${entityId} ${transition === "enter" ? "entered" : "left"} ${geofenceName}`);
+});
+```
 
 ### Reading features back
 
@@ -675,7 +697,7 @@ and the Python widget's `get_features` and `get_drawn_features`.
   layer is rejected like an unknown one.
 - **Capability:** `export:data`, because data leaves the app. A denied call
   rejects with `Missing export:data capability`, like `exportImage`, and
-  `featuresChanged` is not sent either.
+  `featuresChanged` and `geofenceAlert` are not sent either.
 
 `featuresChanged` tells you when to read. It fires when a layer's in-memory
 feature collection is replaced: drawings (including the first one, which creates

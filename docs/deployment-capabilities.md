@@ -128,7 +128,7 @@ docker run --rm -p 8080:80 \
 An embedded map can use an empty grant to refuse commands such as
 `loadProject`, `addLayer`, `addData`, `openTool`, `exportImage`,
 `getLayerFeatures`, and `getDrawnFeatures` (an empty grant also suppresses
-`featuresChanged` events), while `setView`, `highlightFeature`, and
+`featuresChanged` and `geofenceAlert` events), while `setView`, `highlightFeature`, and
 layer-visibility commands remain available.
 
 ## Embed API behavior

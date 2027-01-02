@@ -24,7 +24,12 @@ import {
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { getDeploymentPolicy } from "./deployment-env";
-import { EMBED_API_SOURCE, EMBED_API_VERSION, type AddLayerSpec } from "@geolibre/embed";
+import {
+  EMBED_API_SOURCE,
+  EMBED_API_VERSION,
+  type AddLayerSpec,
+  type EmbedEventMap,
+} from "@geolibre/embed";
 import { isFileHandlerDataType } from "@geolibre/plugins/file-handler-registry";
 
 export { EMBED_API_SOURCE, EMBED_API_VERSION };
@@ -193,7 +198,9 @@ export type EmbedEventType =
   | "viewChanged"
   | "toolCompleted"
   | "serverFileWritten"
-  | "featuresChanged";
+  | "featuresChanged"
+  | "streamingStatusChanged"
+  | "geofenceAlert";
 
 /** An app → host message, ready to hand to `postMessage`. */
 export interface EmbedEvent {
@@ -864,6 +871,55 @@ export function assertEmbedCapability(
   capability: string,
 ): void {
   if (!capabilities.has(capability)) throw new Error(`Missing ${capability} capability`);
+}
+
+/** The parts of the streaming runtime store that hosts hear about. */
+export interface EmbedStreamingState {
+  layers: Readonly<Record<string, EmbedEventMap["streamingStatusChanged"]>>;
+  /** Newest first. */
+  alerts: readonly EmbedEventMap["geofenceAlert"][];
+}
+
+/**
+ * What changed for a host between two states of the streaming runtime store.
+ *
+ * The throughput counters change every second and are left out, and so is the
+ * error text: a browser can quote the stream's URL in it, which may hold a token.
+ *
+ * @param state - The current state.
+ * @param previous - The state the host was last told about.
+ * @returns Status changes, and new geofence alerts with the oldest first.
+ */
+export function diffEmbedStreamingState(
+  state: EmbedStreamingState,
+  previous: EmbedStreamingState,
+): {
+  statuses: EmbedEventMap["streamingStatusChanged"][];
+  alerts: EmbedEventMap["geofenceAlert"][];
+} {
+  const statuses = Object.values(state.layers)
+    .filter(({ layerId, status, paused }) => {
+      const before = previous.layers[layerId];
+      return before?.status !== status || before.paused !== paused;
+    })
+    .map(({ layerId, status, paused }) => ({ layerId, status, paused }));
+  if (state.alerts === previous.alerts) return { statuses, alerts: [] };
+  const told = new Set(previous.alerts);
+  const alerts = state.alerts
+    .filter((alert) => !told.has(alert))
+    .reverse()
+    .map((alert) => ({
+      layerId: alert.layerId,
+      layerName: alert.layerName,
+      geofenceId: alert.geofenceId,
+      geofenceName: alert.geofenceName,
+      entityId: alert.entityId,
+      transition: alert.transition,
+      lon: alert.lon,
+      lat: alert.lat,
+      timestampMs: alert.timestampMs,
+    }));
+  return { statuses, alerts };
 }
 
 /** What {@link createFeaturesChangeTracker} reports for one layer. */
