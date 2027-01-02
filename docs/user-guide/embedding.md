@@ -501,7 +501,7 @@ policy. A denied command rejects with `Missing <capability> capability` rather
 than silently doing nothing: `loadProject` needs `project:edit`, `addLayer` and
 `addData` need `data:add`, `openTool` needs `processing:run`, and
 `exportImage`, `getLayerFeatures`, and `getDrawnFeatures` need `export:data`.
-The rest — `setView`, `highlight`, layer visibility — are unprivileged and
+The rest — `setView`, `highlight`, layer visibility, app parameters — are unprivileged and
 always available.
 
 ### The typed client
@@ -550,6 +550,9 @@ other frame or origin is ignored. Pass the *app's* origin, not your own.
 | `exportImage()`                        | a PNG `data:` URL       | The map as currently rendered.                                          |
 | `getLayerFeatures(layerId)`            | `Feature[]`             | A layer's features. See [Reading features back](#reading-features-back). |
 | `getDrawnFeatures()`                   | `Feature[]`             | The user's drawings (all Sketches layers). See [Reading features back](#reading-features-back). |
+| `getAppParameters()`                   | `AppParameter[]`        | The project's controls and their values. See [App parameters](#app-parameters). |
+| `setAppParameter(id, value)`           | `void`                  | Sets one control. See [App parameters](#app-parameters).                |
+| `resetAppParameters()`                 | `void`                  | Sets every control back to its default.                                 |
 | `on(event, listener)`                  | an unsubscribe function | Not a promise; events are the set the app posts (see below).            |
 | `disconnect()`                         | not a promise           | Removes the listener and rejects anything still in flight.              |
 
@@ -601,6 +604,9 @@ them out of the other `postMessage` traffic on your page.
 | `exportImage`      | `{}`                                                       | Returns the rendered map as a PNG data URL in `result`.                               |
 | `getLayerFeatures` | `{ layerId }`                                              | Returns a layer's GeoJSON features as an array in `result`. See [Reading features back](#reading-features-back). |
 | `getDrawnFeatures` | `{}`                                                       | Returns the features of all Sketches layers as an array in `result`. See [Reading features back](#reading-features-back). |
+| `getAppParameters` | `{}`                                                       | Returns the project's app parameters as an array in `result`. See [App parameters](#app-parameters). |
+| `setAppParameter`  | `{ id, value }`                                            | Sets one app parameter. See [App parameters](#app-parameters).                        |
+| `resetAppParameters` | `{}`                                                     | Sets every app parameter back to its default value.                                   |
 
 Send `{ layerId }` alone to `highlightFeature` to clear the highlight. A request
 that names features (or a filter) but matches none is rejected rather than
@@ -704,6 +710,47 @@ map.on("featuresChanged", async ({ layerId, featureCount, removed }) => {
 });
 
 const drawings = await map.getDrawnFeatures(); // all Sketches layers, combined
+```
+
+### App parameters
+
+A project can declare app parameters: a number, a select list, a switch, a date
+range, or an area of interest that derived layers are computed from. By default
+the user changes them in the map's own **App Controls**. With these commands your
+page can hold the controls instead, and the same layers recompute.
+
+`getAppParameters` returns each parameter's `id`, `label`, `type`, `value`, and
+`defaultValue`, plus what its control needs: `min`, `max`, `step`, and `unit` for
+a number, `options` for a select list, `minDate` and `maxDate` for a date range.
+The array is empty when the project declares none, so call it after
+`projectLoaded` if you switch projects.
+
+`setAppParameter` takes the `value` its type holds:
+
+| `type`       | `value`                                                     |
+| ------------ | ----------------------------------------------------------- |
+| `number`     | A number from `min` to `max`.                               |
+| `select`     | The `value` of one of the `options`.                        |
+| `boolean`    | `true` or `false`.                                          |
+| `date-range` | A `[start, end]` pair of ISO 8601 dates.                    |
+| `aoi`        | A GeoJSON `Polygon` or `MultiPolygon`, or `null` to clear it. |
+
+An unknown `id` or any other value is rejected and changes nothing. The `ack`
+says the value is stored; derived layers recompute after it. A `featuresChanged`
+event follows for each layer that was recomputed, if the deployment grants
+`export:data`.
+
+```ts
+const parameters = await map.getAppParameters();
+const distance = parameters.find(({ id }) => id === "buffer_distance");
+if (distance?.type === "number") {
+  slider.min = String(distance.min);
+  slider.max = String(distance.max);
+  slider.value = String(distance.value);
+  slider.addEventListener("change", () => {
+    void map.setAppParameter("buffer_distance", Number(slider.value));
+  });
+}
 ```
 
 ### A host page

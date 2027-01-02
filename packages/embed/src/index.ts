@@ -38,6 +38,52 @@ export interface LayerSummary {
   opacity: number;
 }
 
+/** A polygon geometry, the value of an `"aoi"` app parameter. */
+export type AreaOfInterest =
+  | { type: "Polygon"; coordinates: number[][][] }
+  | { type: "MultiPolygon"; coordinates: number[][][][] };
+
+interface AppParameterBase {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+/** A control the project declares, as returned by `getAppParameters`. */
+export type AppParameter =
+  | (AppParameterBase & {
+      type: "number";
+      value: number;
+      defaultValue: number;
+      min: number;
+      max: number;
+      step?: number;
+      unit?: string;
+    })
+  | (AppParameterBase & {
+      type: "select";
+      value: string;
+      defaultValue: string;
+      options: Array<{ value: string; label?: string }>;
+    })
+  | (AppParameterBase & { type: "boolean"; value: boolean; defaultValue: boolean })
+  | (AppParameterBase & {
+      type: "date-range";
+      /** Inclusive `[start, end]` pair of ISO 8601 dates. */
+      value: [string, string];
+      defaultValue: [string, string];
+      minDate?: string;
+      maxDate?: string;
+    })
+  | (AppParameterBase & {
+      type: "aoi";
+      /** `null` means no area is set. */
+      value: AreaOfInterest | null;
+      defaultValue: AreaOfInterest | null;
+    });
+
+export type AppParameterValue = AppParameter["value"];
+
 export interface AddLayerSpec {
   id: string;
   name: string;
@@ -164,6 +210,20 @@ export interface GeoLibreEmbedClient {
    * nothing is drawn yet.
    */
   getDrawnFeatures(options?: RequestOptions): Promise<EmbedFeature[]>;
+  /**
+   * Read the project's app parameters with their current values. Resolves to an
+   * empty array when the project declares none.
+   */
+  getAppParameters(options?: RequestOptions): Promise<AppParameter[]>;
+  /**
+   * Set one app parameter, as moving its control does. Resolves once the value
+   * is stored; derived layers recompute afterwards. Rejects for an unknown id
+   * and for a value the parameter cannot hold (wrong type, out of range, not
+   * one of the options).
+   */
+  setAppParameter(id: string, value: AppParameterValue, options?: RequestOptions): Promise<void>;
+  /** Set every app parameter back to its default value. */
+  resetAppParameters(options?: RequestOptions): Promise<void>;
   on<K extends EventName>(type: K, listener: Listener<K>): () => void;
   disconnect(): void;
 }
@@ -496,6 +556,9 @@ export function connect(
     getLayerFeatures: (layerId, reqOptions) =>
       send<EmbedFeature[]>("getLayerFeatures", { layerId }, reqOptions),
     getDrawnFeatures: (reqOptions) => send<EmbedFeature[]>("getDrawnFeatures", {}, reqOptions),
+    getAppParameters: (reqOptions) => send<AppParameter[]>("getAppParameters", {}, reqOptions),
+    setAppParameter: (id, value, reqOptions) => send("setAppParameter", { id, value }, reqOptions),
+    resetAppParameters: (reqOptions) => send("resetAppParameters", {}, reqOptions),
     on: (type, listener) => {
       const set = listeners.get(type) ?? new Set();
       set.add(listener as (payload: never) => void);

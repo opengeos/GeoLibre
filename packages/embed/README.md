@@ -70,6 +70,9 @@ the target of every outbound message and the filter on inbound ones.
 | `exportImage()`                        | a PNG `data:` URL       |
 | `getLayerFeatures(layerId)`            | `EmbedFeature[]`        |
 | `getDrawnFeatures()`                   | `EmbedFeature[]`        |
+| `getAppParameters()`                   | `AppParameter[]`        |
+| `setAppParameter(id, value)`           | `void`                  |
+| `resetAppParameters()`                 | `void`                  |
 | `on(event, listener)`                  | an unsubscribe function |
 | `disconnect()`                         | not a promise           |
 
@@ -112,6 +115,11 @@ map.on("featuresChanged", async ({ layerId, removed }) => {
   const features = await map.getLayerFeatures(layerId);
 });
 ```
+
+`getAppParameters()` lists the controls a project declares (number, select,
+boolean, date range, area of interest) with their current values, and
+`setAppParameter(id, value)` sets one, so your own page can hold the slider that
+recomputes the map's derived layers. A value the parameter cannot hold rejects.
 
 ## The API is off unless the deployment opts in
 
